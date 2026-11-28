@@ -46,7 +46,7 @@ type DiagnosticCheck={name:string;detail:string;passed:boolean;count:number};
 export function DiagnosticsPage({devices}:{devices:Device[]}) {
  const [hasRun,setHasRun]=useState(false);
  const checks=useMemo<DiagnosticCheck[]>(()=>{
-  const validIp=(value:string)=>{const parts=value.split('.');return parts.length===4&&parts.every(part=>/^\\d{1,3}$/.test(part)&&Number(part)>=0&&Number(part)<=255)};
+  const validIp=(value:string)=>{const parts=value.split('.');return parts.length===4&&parts.every(part=>/^\d{1,3}$/.test(part)&&Number(part)>=0&&Number(part)<=255)};
   const duplicateIps=devices.filter((d,i)=>devices.findIndex(x=>x.ip===d.ip)!==i);
   const duplicateIds=devices.filter((d,i)=>devices.findIndex(x=>x.id===d.id)!==i);
   const invalidIps=devices.filter(d=>!validIp(d.ip));
@@ -78,7 +78,7 @@ export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
  const exportCsv=()=>{
   const rows=[['Device ID','Name','Type','Branch','IP Address','Status','Last Update'],...devices.map(d=>[d.id,d.name,d.type,d.branch,d.ip,d.status,d.updated])];
   const quote=(value:string)=>'"'+value.replace(/"/g,'""')+'"';
-  const csv='\\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\\r\\n');
+  const csv='\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\r\n');
   const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
   const link=document.createElement('a');link.href=url;link.download='hyperfamily-device-inventory-demo.csv';link.click();URL.revokeObjectURL(url);
  };
