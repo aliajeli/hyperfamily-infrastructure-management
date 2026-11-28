@@ -16,6 +16,11 @@
 
 ## Current development increment — v0.4.0 Demo
 
+- Implement Electron in-app updates from the dedicated GitHub `develop` prerelease channel.
+- Download updates in the background and prompt before restart/install; preserve local application data.
+- Publish Electron updater metadata and blockmap assets alongside each develop installer.
+- Keep beta/main builds isolated from the develop update feed.
+
 - Add local device record editing and deletion with confirmation; changes remain in the browser demo inventory.
 - Add compound inventory filtering by status, branch and device type, with a one-click filter reset.
 - Keep device operations local-only and explicitly labelled DEMO; no agent, SNMP or remote configuration is invoked.

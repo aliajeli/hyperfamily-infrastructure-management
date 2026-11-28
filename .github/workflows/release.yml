@@ -1,40 +1,28 @@
-name: Publish Existing Windows Release (Manual Recovery)
-
+name: Build Existing Windows Release (Manual Recovery)
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing semantic-version tag to build and publish"
+        description: "Existing tag to rebuild as a recovery artifact"
         required: true
         type: string
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  build-and-release:
-    name: Build and publish Windows x64
+  build-recovery:
     runs-on: windows-latest
     steps:
-      - name: Checkout tagged source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag }}
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
-        run: npm install
-      - name: Build Windows x64 installer
-        run: npm run dist
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - run: npm install
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.tag }}
-          name: HyperFamily ${{ inputs.tag }}
-          generate_release_notes: true
-          prerelease: ${{ contains(inputs.tag, '-') }}
-          make_latest: ${{ contains(inputs.tag, '-') && 'false' || 'true' }}
-          files: release/*.exe
-          fail_on_unmatched_files: true
+          name: HyperFamily-Recovery-${{ inputs.tag }}
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 30

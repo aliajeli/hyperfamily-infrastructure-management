@@ -1,4 +1,4 @@
-name: Windows Installer and Develop Preview
+name: Windows Installer and Develop Auto Update
 
 on:
   push:
@@ -25,32 +25,26 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
-      - name: Build and package Windows x64 installer
-        run: npm run dist
-      - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: HyperFamily-Windows-x64-${{ github.ref_name }}-${{ github.run_number }}
-          path: release/*.exe
-          if-no-files-found: error
-          retention-days: 30
-      - name: Calculate unique develop preview tag
+      - name: Set unique develop channel version
         if: github.ref == 'refs/heads/develop'
-        id: preview
         shell: pwsh
         run: |
           $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $tag = "v$($package.version)-demo.$env:GITHUB_RUN_NUMBER"
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-      - name: Publish develop preview release
+          $baseVersion = $package.version -replace '-.*$', ''
+          $previewVersion = "$baseVersion-develop.$env:GITHUB_RUN_NUMBER"
+          npm version $previewVersion --no-git-tag-version --allow-same-version
+      - name: Build and publish develop update
         if: github.ref == 'refs/heads/develop'
-        uses: softprops/action-gh-release@v2
+        run: npm run dist:publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build beta/main installer
+        if: github.ref != 'refs/heads/develop'
+        run: npm run dist
+      - name: Upload installer and updater metadata
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.preview.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: HyperFamily ${{ steps.preview.outputs.tag }}
-          generate_release_notes: true
-          prerelease: true
-          make_latest: false
-          files: release/*.exe
-          fail_on_unmatched_files: true
+          name: HyperFamily-Windows-x64-${{ github.ref_name }}-${{ github.run_number }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30

@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "HyperFamily LAN infrastructure management demo",
   "main": "electron/main.cjs",
@@ -8,9 +8,11 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "dist": "npm run build && electron-builder --win nsis --publish never"
+    "dist": "npm run build && electron-builder --win nsis --publish never",
+    "dist:publish": "npm run build && electron-builder --win nsis --publish always"
   },
   "dependencies": {
+    "electron-updater": "^6.6.2",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -54,6 +56,15 @@
       "createStartMenuShortcut": true,
       "shortcutName": "HyperFamily Infrastructure",
       "deleteAppDataOnUninstall": false
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "aliajeli",
+        "repo": "hyperfamily-infrastructure-management",
+        "releaseType": "prerelease",
+        "channel": "develop"
+      }
+    ]
   }
 }
