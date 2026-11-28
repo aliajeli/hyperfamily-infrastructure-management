@@ -2,9 +2,13 @@
 
 A LAN-first infrastructure management platform for Hyper Family branches.
 
-> **Current delivery: Phase 0 — UI Demo.** All device data and operational actions are simulated. No ICMP, SNMP, SSH, RDP, Winbox, TeamViewer, NVR API, or endpoint commands are executed in this phase.
+## Current delivery: Phase 0 UI Demo
 
-## Quick start
+The current build is an installable Windows x64 desktop UI prototype built with Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, demo device creation, local demo-data persistence and reset, and a visible DEMO mode disclosure.
+
+**Important:** this is not yet the production infrastructure management service. All data is simulated. The Phase 0 app does not execute ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, or remote commands. The current demo stores its sample inventory in the local Electron browser profile, not in the planned SQLite production database.
+
+## Run locally
 
 Requirements: Node.js 22 LTS and npm.
 
@@ -13,13 +17,13 @@ npm install
 npm run dev
 ```
 
-## Build the Windows installer
+## Windows x64 installer
 
-Push to `develop` to trigger the Windows x64 demo installer workflow. The workflow builds the application and publishes an installable EXE as a GitHub Actions artifact. Stable releases are reserved for `main`.
+Pushes to `develop`, `beta`, and `main` trigger the Windows x64 NSIS packaging workflow. The resulting EXE is uploaded as a GitHub Actions artifact. Open the repository's Actions tab, select the latest successful "Demo Windows Installer" run, and download the installer artifact.
 
-## Repository workflow
+## Branch policy
 
-- `main`: stable baseline and approved releases
+- `main`: stable baseline
 - `beta`: beta validation
 - `develop`: active development
 
@@ -27,7 +31,7 @@ Only these three long-lived branches are permitted. Keep at most one open pull r
 
 ## Documentation
 
-See [guideline/](guideline/MASTER_SPECIFICATION.md) for the product specification, architecture, decisions, roadmap, and Phase 0 acceptance criteria.
+See [guideline/MASTER_SPECIFICATION.md](guideline/MASTER_SPECIFICATION.md), [guideline/ARCHITECTURE.md](guideline/ARCHITECTURE.md), [guideline/ROADMAP.md](guideline/ROADMAP.md), and [guideline/RULES.md](guideline/RULES.md).
 
 ## License
 
