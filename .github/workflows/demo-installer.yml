@@ -4,7 +4,7 @@ on:
     branches: [develop, beta, main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build-windows-x64:
     runs-on: windows-latest
@@ -24,3 +24,23 @@ jobs:
           path: release/*.exe
           if-no-files-found: error
           retention-days: 30
+      - name: Calculate develop preview tag
+        if: github.ref == 'refs/heads/develop'
+        id: preview
+        shell: pwsh
+        run: |
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $tag = "v$($package.version)-demo.$env:GITHUB_RUN_NUMBER"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - name: Publish develop preview release
+        if: github.ref == 'refs/heads/develop'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.preview.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: HyperFamily ${{ steps.preview.outputs.tag }}
+          generate_release_notes: true
+          prerelease: true
+          make_latest: false
+          files: release/*.exe
+          fail_on_unmatched_files: true
