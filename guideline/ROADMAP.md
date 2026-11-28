@@ -4,7 +4,7 @@
 |---|---|---|
 | 0.1 | Project foundation and CI | DONE |
 | 0.2 | Design system, application shell and motion system | DONE |
-| 0.3 | Dashboard and core management pages | IN PROGRESS |
+| 0.3 | Dashboard and core management pages, diagnostics and reporting | IN PROGRESS |
 | 0.4 | Demo data, interactions and reset | IN PROGRESS |
 | 0.5 | Quality assurance and Windows installer | IN PROGRESS |
 | 1 | Core backend, SQLite and authentication | TODO |
@@ -14,11 +14,14 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current development increment — v0.2.0 Demo
+## Current development increment — v0.3.0 Demo
 
 - Add an interactive logical topology view grouped by manually registered branch and device inventory.
 - Add a local notification inbox derived from demo device states and job queue records.
 - Support branch filtering, device selection, unread filtering and mark-as-read interactions.
 - Keep topology and notification data explicitly simulated; no network discovery or external notification delivery.
+- Add inventory diagnostics for IP syntax, duplicate addresses/IDs and required fields; do not send network probes.
+- Add device inventory CSV export and status summary using local demo records.
+- Consolidate automatic develop preview tag/release publication into the successful installer workflow; keep tag-based rebuild as manual recovery only.
 
 A phase is DONE only after implementation, tests, documentation and acceptance criteria pass.

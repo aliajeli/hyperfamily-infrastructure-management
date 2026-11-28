@@ -1,10 +1,20 @@
-name: Demo Windows Installer
+name: Windows Installer and Develop Preview
+
 on:
   push:
     branches: [develop, beta, main]
+    paths-ignore:
+      - "README.md"
+      - "guideline/**"
   workflow_dispatch:
+
 permissions:
   contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows-x64:
     runs-on: windows-latest
@@ -17,14 +27,14 @@ jobs:
         run: npm install
       - name: Build and package Windows x64 installer
         run: npm run dist
-      - name: Upload installer
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: HyperFamily-Windows-x64-${{ github.ref_name }}-${{ github.run_number }}
           path: release/*.exe
           if-no-files-found: error
           retention-days: 30
-      - name: Calculate develop preview tag
+      - name: Calculate unique develop preview tag
         if: github.ref == 'refs/heads/develop'
         id: preview
         shell: pwsh
