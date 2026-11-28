@@ -26,20 +26,20 @@ jobs:
       - name: Install dependencies
         run: npm install
       - name: Set unique develop channel version
-        if: github.ref == 'refs/heads/develop'
+        if: github.ref == 'refs/heads/develop' && (startsWith(github.event.head_commit.message, 'feat:') || startsWith(github.event.head_commit.message, 'feat('))
         shell: pwsh
         run: |
           $package = Get-Content package.json -Raw | ConvertFrom-Json
           $baseVersion = $package.version -replace '-.*$', ''
           $previewVersion = "$baseVersion-develop.$env:GITHUB_RUN_NUMBER"
           npm version $previewVersion --no-git-tag-version --allow-same-version
-      - name: Build and publish develop update
-        if: github.ref == 'refs/heads/develop'
+      - name: Publish develop feature update
+        if: github.ref == 'refs/heads/develop' && (startsWith(github.event.head_commit.message, 'feat:') || startsWith(github.event.head_commit.message, 'feat('))
         run: npm run dist:publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build beta/main installer
-        if: github.ref != 'refs/heads/develop'
+      - name: Build without publishing
+        if: github.ref != 'refs/heads/develop' || (!startsWith(github.event.head_commit.message, 'feat:') && !startsWith(github.event.head_commit.message, 'feat('))
         run: npm run dist
       - name: Upload installer and updater metadata
         uses: actions/upload-artifact@v4

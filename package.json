@@ -65,6 +65,7 @@
         "releaseType": "prerelease",
         "channel": "develop"
       }
-    ]
+    ],
+    "generateUpdatesFilesForAllChannels": true
   }
 }
