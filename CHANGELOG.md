@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2 — Update status and version accuracy
+
+### Improved
+- Display the actual packaged application version reported by Electron instead of a hard-coded demo version.
+- Keep the selected update channel unchanged if the main process rejects a channel switch.
+- Prevent channel changes while an update check, download, or installation handoff is in progress.
+- Show a clear unsupported-state message when update controls are unavailable in an unpackaged build.
+- Clean up the updater status subscription when the settings view is unmounted.
+
 ## 0.5.1 — Command palette and interaction polish
 
 ### Added
