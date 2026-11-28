@@ -5,7 +5,7 @@ const { autoUpdater } = require('electron-updater');
 
 const CHANNELS = ['main', 'beta', 'develop'];
 const CHECK_INTERVAL = 60 * 60 * 1000;
-let mainWindow, timer, settings = { channel: 'develop', autoCheck: true }, checking = false, downloaded = false;
+let mainWindow, timer, settings = { channel: 'develop', autoCheck: true }, checking = false, downloaded = false, updateAvailable = false;
 const settingsPath = () => path.join(app.getPath('userData'), 'updater-settings.json');
 function loadSettings() {
   try {
@@ -19,6 +19,7 @@ function emit(state, extra = {}) { mainWindow?.webContents.send('updates:status'
 function configureChannel(channel) {
   if (!CHANNELS.includes(channel)) throw new Error('Invalid update channel.');
   settings.channel = channel;
+  updateAvailable = false;
   autoUpdater.channel = channel;
   autoUpdater.allowPrerelease = channel !== 'main';
   autoUpdater.allowDowngrade = true;
@@ -26,20 +27,31 @@ function configureChannel(channel) {
   autoUpdater.autoInstallOnAppQuit = false;
 }
 async function checkUpdates() {
-  if (!app.isPackaged || process.platform !== 'win32' || checking || downloaded) return;
+  if (!app.isPackaged || process.platform !== 'win32') {
+    emit('unsupported', { message: 'Updates are available only in the packaged Windows application.' });
+    return false;
+  }
+  if (checking || downloaded) return false;
   checking = true; emit('checking', { channel: settings.channel });
-  try { await autoUpdater.checkForUpdates(); }
-  catch (error) { checking = false; emit('error', { message: error.message }); }
+  try {
+    await autoUpdater.checkForUpdates();
+    return true;
+  } catch (error) {
+    checking = false;
+    emit('error', { message: error.message });
+    return false;
+  }
 }
 autoUpdater.on('checking-for-update', () => emit('checking'));
-autoUpdater.on('update-available', info => { checking = false; emit('available', { version: info.version }); });
-autoUpdater.on('update-not-available', info => { checking = false; emit('current', { version: info.version }); });
+autoUpdater.on('update-available', info => { checking = false; updateAvailable = true; emit('available', { version: info.version }); });
+autoUpdater.on('update-not-available', info => { checking = false; updateAvailable = false; emit('current', { version: info.version }); });
 autoUpdater.on('download-progress', progress => emit('downloading', { percent: Math.round(progress.percent) }));
-autoUpdater.on('update-downloaded', info => { checking = false; downloaded = true; emit('downloaded', { version: info.version }); });
+autoUpdater.on('update-downloaded', info => { checking = false; downloaded = true; updateAvailable = false; emit('downloaded', { version: info.version }); });
 autoUpdater.on('error', error => { checking = false; emit('error', { message: error.message }); console.warn('[Updater]', error.message); });
 
 ipcMain.handle('updates:get-settings', () => ({ ...settings, intervalMinutes: 60, version: app.getVersion(), supported: app.isPackaged && process.platform === 'win32' }));
 ipcMain.handle('updates:set-channel', async (_, channel) => {
+  if (checking || downloaded) throw new Error('Wait for the current update operation to finish before changing channels.');
   configureChannel(channel); saveSettings(); emit('idle', { channel });
   if (app.isPackaged) await checkUpdates();
   return settings.channel;
@@ -50,9 +62,9 @@ ipcMain.handle('updates:set-auto', (_, enabled) => {
   timer = settings.autoCheck ? setInterval(checkUpdates, CHECK_INTERVAL) : null;
   return settings.autoCheck;
 });
-ipcMain.handle('updates:check', async () => { await checkUpdates(); return true; });
+ipcMain.handle('updates:check', async () => checkUpdates());
 ipcMain.handle('updates:download', async () => {
-  if (!app.isPackaged || checking || downloaded) return false;
+  if (!app.isPackaged || !updateAvailable || checking || downloaded) return false;
   try { checking = true; emit('downloading', { percent: 0 }); await autoUpdater.downloadUpdate(); return true; }
   catch (error) { checking = false; emit('error', { message: error.message }); throw error; }
 });
