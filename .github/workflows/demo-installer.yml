@@ -1,0 +1,27 @@
+name: Demo Windows Installer
+on:
+  push:
+    branches: [develop, beta, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm install
+      - name: Build and package Windows x64 installer
+        run: npm run dist
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperFamily-Windows-x64-${{ github.ref_name }}-${{ github.run_number }}
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 30
