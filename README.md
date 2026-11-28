@@ -2,7 +2,7 @@
 
 A LAN-first infrastructure management platform for Hyper Family branches.
 
-## Current delivery: Phase 0 UI Demo — v0.4.0
+## Current delivery: Phase 0 UI Demo — v0.5.0
 
 The installable Windows x64 desktop prototype uses Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, logical topology preview, local notification inbox, diagnostics, CSV reporting, editable local device inventory with compound filters, simulated monitoring and demo job center.
 
@@ -19,7 +19,7 @@ npm run dev
 
 ## Windows x64 installer and automatic updates
 
-Pushes to `develop` create a uniquely versioned GitHub Pre-release on the dedicated `develop` update channel. The release includes the NSIS installer, Electron updater metadata and blockmap assets required for in-app updates. Packaged Windows clients check the channel shortly after startup and every six hours while running, download updates in the background and prompt the operator to restart and install. No manual installer download is required for normal develop-channel updates.
+Feature commits on `main`, `beta`, and `develop` publish channel-specific GitHub releases with NSIS installers, update metadata and blockmaps. In Settings, choose Main (stable), Beta (preview), or Develop (latest), check manually, download on demand, and restart to install. Automatic checks run at startup and every 60 minutes when enabled. Channel choice and auto-check preference persist locally.
 
 The updater requires the client to reach GitHub Releases. If the workstation is offline or GitHub is blocked, the application continues to work on its installed version and retries on a later launch. `beta` and `main` builds remain artifact-only and do not enter the develop update channel.
 

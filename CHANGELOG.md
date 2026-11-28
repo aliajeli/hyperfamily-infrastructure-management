@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 — Three-channel update manager
+
+### Added
+- Select Main, Beta, or Develop from Settings; selection persists across restarts.
+- Manually check for updates, inspect availability, start download, monitor progress, and explicitly restart to install.
+- Enable or disable automatic update checks; the interval is 60 minutes.
+- Store updater preferences in the Electron user-data directory, outside the application installation.
+- Publish feature releases from all three branches to their matching update channels.
+
+### Notes
+- Main is the stable stream; Beta and Develop are prerelease streams.
+- Switching channels may offer a lower version number; the updater is configured to permit intentional channel changes.
+- Update checks require outbound HTTPS access to GitHub Releases. The demo app remains usable when offline.
+
+# Changelog
+
 ## 0.4.0 — Develop preview
 
 This release introduces the first in-app update path and improves device inventory management.

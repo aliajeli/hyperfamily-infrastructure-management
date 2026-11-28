@@ -14,7 +14,7 @@
 12. Every develop-channel release must contain at least one user-visible feature or capability; release notes must explain what changed and how to use it.
 13. Automatic develop releases are gated to Conventional Commit feature messages (`feat:` or `feat(...):`). Fixes and maintenance commits run build validation but do not publish a featureless release.
 14. Develop releases use SemVer prerelease versions in the form 0.X.Y-develop.RUN_NUMBER and include installer, updater metadata and blockmap assets.
-15. The packaged Windows app checks the dedicated develop channel at startup, downloads updates in the background and asks before restarting to install. Update failures must never block normal app startup or local operation.
+15. The packaged Windows app checks the selected main, beta, or develop channel at startup, downloads updates in the background and asks before restarting to install. Update failures must never block normal app startup or local operation.
 16. Beta and main builds must not publish to the develop update channel.
 17. The manual recovery workflow is artifact-only and must not create a second automatic release path.
 18. Release workflows require contents: write permission and must not publish if the installer or update metadata is missing.

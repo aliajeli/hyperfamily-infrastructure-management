@@ -1,55 +1,81 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 
-let mainWindow;
-let updateCheckTimer;
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CHANNELS = ['main', 'beta', 'develop'];
+const CHECK_INTERVAL = 60 * 60 * 1000;
+let mainWindow, timer, settings = { channel: 'develop', autoCheck: true }, checking = false, downloaded = false;
+const settingsPath = () => path.join(app.getPath('userData'), 'updater-settings.json');
+function loadSettings() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
+    if (CHANNELS.includes(saved.channel)) settings.channel = saved.channel;
+    settings.autoCheck = saved.autoCheck !== false;
+  } catch {}
+}
+function saveSettings() { fs.mkdirSync(path.dirname(settingsPath()), { recursive: true }); fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), 'utf8'); }
+function emit(state, extra = {}) { mainWindow?.webContents.send('updates:status', { state, ...extra }); }
+function configureChannel(channel) {
+  if (!CHANNELS.includes(channel)) throw new Error('Invalid update channel.');
+  settings.channel = channel;
+  autoUpdater.channel = channel;
+  autoUpdater.allowPrerelease = channel !== 'main';
+  autoUpdater.allowDowngrade = true;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+}
+async function checkUpdates() {
+  if (!app.isPackaged || process.platform !== 'win32' || checking || downloaded) return;
+  checking = true; emit('checking', { channel: settings.channel });
+  try { await autoUpdater.checkForUpdates(); }
+  catch (error) { checking = false; emit('error', { message: error.message }); }
+}
+autoUpdater.on('checking-for-update', () => emit('checking'));
+autoUpdater.on('update-available', info => { checking = false; emit('available', { version: info.version }); });
+autoUpdater.on('update-not-available', info => { checking = false; emit('current', { version: info.version }); });
+autoUpdater.on('download-progress', progress => emit('downloading', { percent: Math.round(progress.percent) }));
+autoUpdater.on('update-downloaded', info => { checking = false; downloaded = true; emit('downloaded', { version: info.version }); });
+autoUpdater.on('error', error => { checking = false; emit('error', { message: error.message }); console.warn('[Updater]', error.message); });
 
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = false;
-autoUpdater.allowPrerelease = true;
-autoUpdater.channel = 'develop';
+ipcMain.handle('updates:get-settings', () => ({ ...settings, intervalMinutes: 60, version: app.getVersion(), supported: app.isPackaged && process.platform === 'win32' }));
+ipcMain.handle('updates:set-channel', async (_, channel) => {
+  configureChannel(channel); saveSettings(); emit('idle', { channel });
+  if (app.isPackaged) await checkUpdates();
+  return settings.channel;
+});
+ipcMain.handle('updates:set-auto', (_, enabled) => {
+  settings.autoCheck = !!enabled; saveSettings();
+  if (timer) clearInterval(timer);
+  timer = settings.autoCheck ? setInterval(checkUpdates, CHECK_INTERVAL) : null;
+  return settings.autoCheck;
+});
+ipcMain.handle('updates:check', async () => { await checkUpdates(); return true; });
+ipcMain.handle('updates:download', async () => {
+  if (!app.isPackaged || checking || downloaded) return false;
+  try { checking = true; emit('downloading', { percent: 0 }); await autoUpdater.downloadUpdate(); return true; }
+  catch (error) { checking = false; emit('error', { message: error.message }); throw error; }
+});
+ipcMain.handle('updates:install', () => { if (downloaded) autoUpdater.quitAndInstall(false, true); });
 
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500, height: 940, minWidth: 1120, minHeight: 720,
-    backgroundColor: '#f5f7f9', title: 'HyperFamily Infrastructure',
-    autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    backgroundColor: '#f5f7f9', title: 'HyperFamily Infrastructure', autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
   const index = path.join(__dirname, '..', 'dist', 'index.html');
   if (fs.existsSync(index)) mainWindow.loadFile(index);
   else dialog.showErrorBox('Application files missing', 'The application UI was not found. Reinstall HyperFamily Infrastructure.');
 }
-
-function configureAutoUpdates() {
-  if (!app.isPackaged || process.platform !== 'win32') return;
-  autoUpdater.on('error', error => console.warn('[Updater] Update failed:', error.message));
-  autoUpdater.on('update-available', info => console.info('[Updater] Update available:', info.version));
-  autoUpdater.on('update-not-available', info => console.info('[Updater] Up to date:', info.version));
-  autoUpdater.on('update-downloaded', async info => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'info', title: 'HyperFamily update ready',
-      message: `Version ${info.version} has been downloaded.`,
-      detail: 'Restart HyperFamily now to install the update. Your local demo data is preserved.',
-      buttons: ['Restart and install', 'Later'], defaultId: 0, cancelId: 1, noLink: true
-    });
-    if (result.response === 0) autoUpdater.quitAndInstall(false, true);
-  });
-  const checkForUpdates = () => autoUpdater.checkForUpdates().catch(error => console.warn('[Updater] Check failed:', error.message));
-  setTimeout(checkForUpdates, 10000);
-  // Also discover releases while the app remains open; a failed/offline check is retried later.
-  updateCheckTimer = setInterval(checkForUpdates, UPDATE_CHECK_INTERVAL_MS);
-}
-
 app.whenReady().then(() => {
-  createWindow();
-  configureAutoUpdates();
+  loadSettings(); configureChannel(settings.channel); createWindow();
+  if (app.isPackaged && process.platform === 'win32') {
+    if (settings.autoCheck) setTimeout(checkUpdates, 10000);
+    if (settings.autoCheck) timer = setInterval(checkUpdates, CHECK_INTERVAL);
+  }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('before-quit', () => { if (updateCheckTimer) clearInterval(updateCheckTimer); });
+app.on('before-quit', () => { if (timer) clearInterval(timer); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
