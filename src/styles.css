@@ -46,3 +46,5 @@ input,select{transition:border-color var(--motion-fast) ease,box-shadow var(--mo
 input:focus,select:focus{box-shadow:0 0 0 3px #00a5b51c}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #00a5b5;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+.job-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:15px 16px;border-bottom:1px solid #f0f2f4}.job-summary span{display:flex;flex-direction:column;gap:4px}.job-summary b{font-size:20px;color:#344650}.job-summary small{font-size:9px;color:#89969e}
