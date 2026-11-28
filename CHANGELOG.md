@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 — Command palette and interaction polish
+
+### Added
+- Open a searchable navigation command palette with Ctrl+K (or Cmd+K on macOS); press Enter to open the first matching page and Escape to close.
+- Added animated command-palette entry, staggered content transitions and refined hover/press feedback across key demo views.
+- Respected reduced-motion preferences so users who disable animation retain accessible interactions.
+
+### Fixed
+- Aligned the package base version and visible application version with the 0.5.x changelog.
+
+
 ## 0.5.0 — Three-channel update manager
 
 ### Added
