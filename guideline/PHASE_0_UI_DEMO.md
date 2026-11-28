@@ -7,6 +7,8 @@ A Windows x64 installable desktop demo that allows the operator to navigate a co
 - Electron desktop shell and Vite + React + TypeScript frontend.
 - Brand-aligned sidebar, top bar, dashboard metrics, availability chart, branch health, activity feed and quick actions.
 - Device inventory with text search and status filters.
+- Monitoring overview with simulated ICMP, SNMP, Windows Agent and NVR check states.
+- Job center with a local demo job queue and safe job-creation interaction.
 - Branch overview cards.
 - Settings view with central address/port and local demo reset.
 - Add-device dialog that adds a local sample record.

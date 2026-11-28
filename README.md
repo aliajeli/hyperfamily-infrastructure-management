@@ -4,7 +4,7 @@ A LAN-first infrastructure management platform for Hyper Family branches.
 
 ## Current delivery: Phase 0 UI Demo
 
-The current build is an installable Windows x64 desktop UI prototype built with Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, demo device creation, local demo-data persistence and reset, a consistent motion system, and a visible DEMO mode disclosure. Motion includes page/card entrances, chart drawing, dialog/toast transitions and interaction feedback, with support for Windows reduced-motion accessibility settings.
+The current build is an installable Windows x64 desktop UI prototype built with Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, simulated monitoring checks, a local demo job center, demo device creation, local demo-data persistence and reset, a consistent motion system, and a visible DEMO mode disclosure. Motion includes page/card entrances, chart drawing, dialog/toast transitions and interaction feedback, with support for Windows reduced-motion accessibility settings.
 
 **Important:** this is not yet the production infrastructure management service. All data is simulated. The Phase 0 app does not execute ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, or remote commands. The current demo stores its sample inventory in the local Electron browser profile, not in the planned SQLite production database.
 
