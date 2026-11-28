@@ -20,6 +20,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Detect whether this push should publish a release
         id: release_gate
         shell: pwsh
@@ -29,11 +31,12 @@ jobs:
         run: |
           $featureCommit = $env:HEAD_MESSAGE.StartsWith('feat:') -or $env:HEAD_MESSAGE.StartsWith('feat(')
           $versionChanged = $false
-          try {
+          git cat-file -e 'HEAD^:package.json' 2>$null
+          if ($LASTEXITCODE -eq 0) {
             $previousPackage = (git show 'HEAD^:package.json' | ConvertFrom-Json)
             $currentPackage = (Get-Content package.json -Raw | ConvertFrom-Json)
             $versionChanged = $previousPackage.version -ne $currentPackage.version
-          } catch {
+          } else {
             Write-Host 'No parent package version available; using commit/manual release signal.'
           }
           $publish = $featureCommit -or $versionChanged -or ($env:MANUAL_PUBLISH -eq 'true')
