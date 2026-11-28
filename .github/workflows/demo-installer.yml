@@ -4,6 +4,12 @@ on:
     branches: [develop, beta, main]
     paths-ignore: ["README.md", "guideline/**"]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a release from the selected branch'
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -14,13 +20,32 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Detect whether this push should publish a release
+        id: release_gate
+        shell: pwsh
+        env:
+          HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          MANUAL_PUBLISH: ${{ inputs.publish_release || false }}
+        run: |
+          $featureCommit = $env:HEAD_MESSAGE.StartsWith('feat:') -or $env:HEAD_MESSAGE.StartsWith('feat(')
+          $versionChanged = $false
+          try {
+            $previousPackage = (git show 'HEAD^:package.json' | ConvertFrom-Json)
+            $currentPackage = (Get-Content package.json -Raw | ConvertFrom-Json)
+            $versionChanged = $previousPackage.version -ne $currentPackage.version
+          } catch {
+            Write-Host 'No parent package version available; using commit/manual release signal.'
+          }
+          $publish = $featureCommit -or $versionChanged -or ($env:MANUAL_PUBLISH -eq 'true')
+          "publish=$($publish.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Release publish gate: $publish (feature=$featureCommit, versionChanged=$versionChanged)"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install dependencies
         run: npm install
       - name: Configure release channel and version
-        if: startsWith(github.event.head_commit.message, 'feat:') || startsWith(github.event.head_commit.message, 'feat(')
+        if: steps.release_gate.outputs.publish == 'true'
         shell: pwsh
         run: |
           $package = Get-Content package.json -Raw | ConvertFrom-Json
@@ -43,12 +68,12 @@ jobs:
           $package.build.publish[0].releaseType = $releaseType
           $package | ConvertTo-Json -Depth 100 | Set-Content package.json
       - name: Publish feature release to selected branch channel
-        if: startsWith(github.event.head_commit.message, 'feat:') || startsWith(github.event.head_commit.message, 'feat(')
+        if: steps.release_gate.outputs.publish == 'true'
         run: npm run dist:publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build validation without publishing
-        if: ${{ !startsWith(github.event.head_commit.message, 'feat:') && !startsWith(github.event.head_commit.message, 'feat(') }}
+        if: steps.release_gate.outputs.publish != 'true'
         run: npm run dist
       - name: Upload installer and update metadata
         uses: actions/upload-artifact@v4
