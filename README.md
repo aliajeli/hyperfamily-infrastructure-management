@@ -19,7 +19,20 @@ npm run dev
 
 ## Windows x64 installer
 
-Pushes to `develop`, `beta`, and `main` trigger the Windows x64 NSIS packaging workflow. The resulting EXE is uploaded as a GitHub Actions artifact. Open the repository's Actions tab, select the latest successful "Demo Windows Installer" run, and download the installer artifact.
+Pushes to `develop`, `beta`, and `main` trigger the Windows x64 NSIS packaging workflow. The resulting EXE is uploaded as a GitHub Actions artifact for CI/testing.
+
+## Official GitHub Releases
+
+Push a semantic-version tag to publish an official Windows x64 release:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `Publish Windows Release` workflow builds the tagged source and attaches `release/*.exe` to a GitHub Release. Tags containing a hyphen (for example `v0.1.0-beta.1` or `v0.1.0-demo.1`) are published as pre-releases; plain stable tags (for example `v0.1.0`) are marked as the latest release. The workflow requires repository Actions to be allowed to write contents/releases; its workflow token has `contents: write`.
+
+You can also run the workflow manually from Actions by supplying an existing tag. The tag must already exist in the repository.
 
 ## Branch policy
 

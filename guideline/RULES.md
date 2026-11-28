@@ -12,3 +12,6 @@
 10. Preserve application data on uninstall by default.
 11. Keep UI language English and use the approved HyperFamily brand palette.
 12. Prefer accessible controls, explicit error states, and recoverable user workflows.
+13. Push semantic-version tags matching v* to trigger the official Windows Release workflow. Stable tags use vX.Y.Z; prerelease tags use a hyphenated suffix such as vX.Y.Z-beta.1.
+14. The release workflow must build the tagged source and attach the Windows x64 installer to a GitHub Release. Never describe an Actions artifact as an official GitHub Release.
+15. The release workflow requires contents: write permission and must not publish if the installer file is missing.
