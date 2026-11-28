@@ -101,3 +101,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .report-status-dot{width:7px;height:7px;border-radius:50%}.report-status-dot.online{background:#16a36a}.report-status-dot.warning{background:#e9a23b}.report-status-dot.offline{background:#c8191e}.report-status-dot.maintenance{background:#89969e}
 .report-panel .table-scroll{border-top:1px solid #eff2f4}
 @media(max-width:1100px){.report-status-grid{grid-template-columns:repeat(2,1fr)}}
+
+/* v0.4.0 device inventory editing and compound filters */
+.filters select{height:30px;border:1px solid #e1e7ea;border-radius:5px;background:#fff;padding:0 9px;color:#52636d;font-size:9px;max-width:180px}.filters{flex-wrap:wrap}.modal-actions-split{display:flex;align-items:center}.modal-actions-split>span{flex:1}.btn.danger{border:1px solid #f3c9cb;background:#fff7f7;color:#c8191e}.btn.danger:hover{background:#fdeced}.dots:disabled{opacity:.35;cursor:default}

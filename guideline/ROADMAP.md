@@ -14,7 +14,13 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current development increment — v0.3.0 Demo
+## Current development increment — v0.4.0 Demo
+
+- Add local device record editing and deletion with confirmation; changes remain in the browser demo inventory.
+- Add compound inventory filtering by status, branch and device type, with a one-click filter reset.
+- Keep device operations local-only and explicitly labelled DEMO; no agent, SNMP or remote configuration is invoked.
+
+## Previous increment — v0.3.0 Demo
 
 - Add an interactive logical topology view grouped by manually registered branch and device inventory.
 - Add a local notification inbox derived from demo device states and job queue records.

@@ -10,7 +10,7 @@ A Windows x64 installable desktop demo that allows the operator to navigate a co
 - Local notification inbox generated from simulated device status and demo job records, with unread filtering and mark-as-read controls.
 - Inventory diagnostics for local IP syntax, duplicate identifiers/addresses and required fields.
 - Device inventory CSV report export and status summary.
-- Settings, add-device dialog, local demo-data reset and explicit Demo mode disclosure.
+- Settings, add/edit/delete device dialogs, compound inventory filters, local demo-data reset and explicit Demo mode disclosure.
 - Motion system respecting prefers-reduced-motion and visible keyboard focus.
 - Windows x64 NSIS installer workflow with one automatic develop preview publication path and a manual recovery workflow.
 
