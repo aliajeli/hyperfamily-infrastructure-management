@@ -19,7 +19,7 @@ npm run dev
 
 ## Windows x64 installer and automatic updates
 
-Pushes to `develop` create a uniquely versioned GitHub Pre-release on the dedicated `develop` update channel. The release includes the NSIS installer, Electron updater metadata and blockmap assets required for in-app updates. Packaged Windows clients check the channel shortly after startup, download updates in the background and prompt the operator to restart and install. No manual installer download is required for normal develop-channel updates.
+Pushes to `develop` create a uniquely versioned GitHub Pre-release on the dedicated `develop` update channel. The release includes the NSIS installer, Electron updater metadata and blockmap assets required for in-app updates. Packaged Windows clients check the channel shortly after startup and every six hours while running, download updates in the background and prompt the operator to restart and install. No manual installer download is required for normal develop-channel updates.
 
 The updater requires the client to reach GitHub Releases. If the workstation is offline or GitHub is blocked, the application continues to work on its installed version and retries on a later launch. `beta` and `main` builds remain artifact-only and do not enter the develop update channel.
 

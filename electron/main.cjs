@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 
 let mainWindow;
+let updateCheckTimer;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 autoUpdater.autoDownload = true;
 autoUpdater.autoInstallOnAppQuit = false;
@@ -38,9 +40,10 @@ function configureAutoUpdates() {
     });
     if (result.response === 0) autoUpdater.quitAndInstall(false, true);
   });
-  setTimeout(() => {
-    autoUpdater.checkForUpdates().catch(error => console.warn('[Updater] Check failed:', error.message));
-  }, 10000);
+  const checkForUpdates = () => autoUpdater.checkForUpdates().catch(error => console.warn('[Updater] Check failed:', error.message));
+  setTimeout(checkForUpdates, 10000);
+  // Also discover releases while the app remains open; a failed/offline check is retried later.
+  updateCheckTimer = setInterval(checkForUpdates, UPDATE_CHECK_INTERVAL_MS);
 }
 
 app.whenReady().then(() => {
@@ -48,4 +51,5 @@ app.whenReady().then(() => {
   configureAutoUpdates();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+app.on('before-quit', () => { if (updateCheckTimer) clearInterval(updateCheckTimer); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
