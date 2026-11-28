@@ -19,7 +19,7 @@ npm run dev
 
 ## Windows x64 installer
 
-Pushes to `develop`, `beta` and `main` trigger the Windows x64 NSIS packaging workflow. The EXE is uploaded as a GitHub Actions artifact for CI/testing. On successful pushes to `develop`, the same workflow automatically creates a uniquely numbered preview tag (`vX.Y.Z-demo.RUN_NUMBER`) and publishes a GitHub Pre-release with the EXE attached. No manual Git tag command is required.
+Pushes to `develop`, `beta` and `main` trigger the Windows x64 NSIS packaging workflow. The EXE is uploaded as a GitHub Actions artifact for CI/testing. On successful pushes to `develop`, the same workflow automatically creates a uniquely numbered preview tag (`vX.Y.Z-demo.RUN_NUMBER`) and publishes a GitHub Pre-release with the EXE attached. No manual Git tag command is required. The automated preview release is gated by a successful installer build; `beta` and `main` continue to produce build artifacts only.
 
 ## Official GitHub Releases
 
