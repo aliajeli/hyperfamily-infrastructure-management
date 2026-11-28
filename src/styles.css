@@ -48,3 +48,40 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
 .job-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:15px 16px;border-bottom:1px solid #f0f2f4}.job-summary span{display:flex;flex-direction:column;gap:4px}.job-summary b{font-size:20px;color:#344650}.job-summary small{font-size:9px;color:#89969e}
+
+/* v0.2.0 topology and notification demo views */
+.topology-page,.notifications-page{display:flex;flex-direction:column;gap:14px}
+.topology-toolbar{padding:13px 16px;display:flex;align-items:center;justify-content:space-between}
+.topology-toolbar b,.topology-toolbar small{display:block}.topology-toolbar b{font-size:11px}.topology-toolbar small{font-size:9px;color:#8b969e;margin-top:4px}
+.topology-toolbar label{font-size:9px;color:#73818a;display:flex;align-items:center;gap:8px}
+.topology-toolbar select{height:32px;min-width:160px;border:1px solid #e1e7ea;border-radius:5px;padding:0 9px;background:white;font-size:9px;color:#40515b}
+.topology-panel{padding:15px;overflow:hidden}.topology-legend{display:flex;align-items:center;gap:16px;font-size:9px;color:#71808a}
+.topology-legend span{display:flex;align-items:center;gap:6px}.topology-legend i,.topology-status{width:7px;height:7px;border-radius:50%;display:inline-block}
+.online-dot,.topology-status.online{background:#16a36a}.warning-dot,.topology-status.warning{background:#e9a23b}.offline-dot,.topology-status.offline{background:#c8191e}
+.topology-legend small{margin-left:auto;color:#a0aab0;font-size:8px;letter-spacing:.6px}
+.topology-root{display:flex;justify-content:center;padding:24px 0 30px;position:relative}.topology-root:after{content:'';position:absolute;left:50%;bottom:0;height:30px;border-left:1px solid #b9dadd}
+.topology-node,.topology-branch-title{display:flex;align-items:center;gap:10px;border:1px solid #dcebed;background:#f5fbfb;border-radius:8px;padding:10px 13px;min-width:230px}
+.topology-node>span,.topology-branch-title>span,.topology-device-icon{width:32px;height:32px;border-radius:7px;background:#e3f5f6;color:#008e9b;display:grid;place-items:center;flex-shrink:0}
+.topology-node b,.topology-node small,.topology-branch-title b,.topology-branch-title small{display:block}.topology-node b,.topology-branch-title b{font-size:10px;color:#344650}.topology-node small,.topology-branch-title small{font-size:8px;color:#8c999f;margin-top:3px}
+.topology-node em{font-size:7px;color:#008e9b;font-style:normal;font-weight:700;margin-left:auto}
+.topology-branches{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;position:relative}
+.topology-branch{position:relative;border:1px solid #edf0f2;border-radius:8px;padding:16px 12px 12px;background:#fcfdfd}
+.topology-connector{position:absolute;top:-31px;left:50%;height:30px;border-left:1px solid #b9dadd}
+.topology-branch-title{min-width:0;background:white;margin-bottom:12px}.topology-devices{display:flex;flex-direction:column;gap:7px}
+.topology-device{width:100%;display:flex;align-items:center;gap:9px;text-align:left;border:1px solid #edf0f2;border-radius:7px;background:white;padding:8px;transition:border-color .16s ease,background .16s ease}
+.topology-device:hover,.topology-device.selected{border-color:#8bd2d8;background:#f5fbfb}.topology-device-icon{width:29px;height:29px}
+.topology-device-info{flex:1;min-width:0}.topology-device-info b,.topology-device-info small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topology-device-info b{font-size:9px;color:#40515b}.topology-device-info small{font-size:8px;color:#97a2a8;margin-top:3px}
+.topology-detail{padding:12px 15px;display:flex;align-items:center;gap:11px}.topology-detail-main{flex:1}.topology-detail-main b,.topology-detail-main small{display:block}.topology-detail-main b{font-size:10px}.topology-detail-main small{font-size:8px;color:#8b969e;margin-top:3px}
+.notifications-panel{padding:15px 0 0}.notifications-panel>.panel-head{padding:0 16px 12px}
+.notification-filters{display:flex;gap:5px;padding:0 16px 9px;border-bottom:1px solid #eff2f4}
+.notification-filters button{border:0;border-radius:5px;background:transparent;padding:6px 10px;color:#84919a;font-size:9px}
+.notification-filters button.chosen{background:#e8f7f8;color:#008e9b;font-weight:700}.notification-filters b{margin-left:6px}
+.notification-row{display:flex;align-items:center;gap:11px;padding:12px 16px;border-bottom:1px solid #f0f2f4}.notification-row.is-read{opacity:.62}
+.notification-icon{width:31px;height:31px;border-radius:8px;display:grid;place-items:center;flex-shrink:0}
+.notification-icon svg{width:15px}.notification-icon.critical{background:#fdeced;color:#c8191e}.notification-icon.warning{background:#fff4e4;color:#c78321}.notification-icon.info{background:#eaf2fb;color:#3685c5}
+.notification-copy{flex:1;min-width:0}.notification-copy>div{display:flex;align-items:center;gap:7px}.notification-copy b{font-size:9px;color:#40515b}
+.notification-copy small{display:block;font-size:8px;color:#929da4;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.notification-row time{font-size:8px;color:#9aa5ac;white-space:nowrap}.unread-dot{width:6px;height:6px;border-radius:50%;background:#00a5b5}
+.notification-empty{display:flex;flex-direction:column;align-items:center;gap:7px;padding:32px;color:#8d999f}.notification-empty svg{color:#16a36a}.notification-empty b{font-size:11px;color:#53636c}.notification-empty small{font-size:9px}
+@media(max-width:1100px){.topology-branches{grid-template-columns:repeat(2,minmax(220px,1fr))}.notification-row{flex-wrap:wrap}}

@@ -3,7 +3,7 @@
 | Phase | Scope | Status |
 |---|---|---|
 | 0.1 | Project foundation and CI | DONE |
-| 0.2 | Design system, application shell and motion system | IN PROGRESS |
+| 0.2 | Design system, application shell and motion system | DONE |
 | 0.3 | Dashboard and core management pages | IN PROGRESS |
 | 0.4 | Demo data, interactions and reset | IN PROGRESS |
 | 0.5 | Quality assurance and Windows installer | IN PROGRESS |
@@ -14,11 +14,11 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current development increment
+## Current development increment — v0.2.0 Demo
 
-- Add a consistent, restrained motion language to the UI.
-- Animate page entry, dashboard cards, charts, dialogs, toasts and interactive feedback.
-- Respect the operating system's reduced-motion accessibility preference.
-- Continue replacing navigation-only placeholders with usable, explicitly simulated demo workflows.
+- Add an interactive logical topology view grouped by manually registered branch and device inventory.
+- Add a local notification inbox derived from demo device states and job queue records.
+- Support branch filtering, device selection, unread filtering and mark-as-read interactions.
+- Keep topology and notification data explicitly simulated; no network discovery or external notification delivery.
 
 A phase is DONE only after implementation, tests, documentation and acceptance criteria pass.
