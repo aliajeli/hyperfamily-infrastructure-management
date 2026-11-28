@@ -12,6 +12,6 @@
 10. Preserve application data on uninstall by default.
 11. Keep UI language English and use the approved HyperFamily brand palette.
 12. Prefer accessible controls, explicit error states, and recoverable user workflows.
-13. Successful pushes to develop automatically publish a uniquely numbered prerelease tag (vX.Y.Z-demo.RUN_NUMBER) and GitHub Pre-release after the Windows installer build succeeds. Beta and main pushes build and upload artifacts but do not auto-publish releases.
-14. The release workflow must build the tagged source and attach the Windows x64 installer to a GitHub Release. Never describe an Actions artifact as an official GitHub Release.
+13. Successful develop installer builds publish exactly one uniquely numbered prerelease tag (vX.Y.Z-demo.RUN_NUMBER) and GitHub Pre-release. The same workflow owns build, tag and release; do not use a tag-push trigger for a second automatic build. Documentation-only commits do not trigger installer releases. Beta and main pushes build and upload artifacts but do not auto-publish releases.
+14. The separate release workflow is manual-recovery-only and must rebuild an explicitly selected existing tag and attach the Windows x64 installer. Never describe an Actions artifact as an official GitHub Release.
 15. Release workflows require contents: write permission and must not publish if the installer file is missing.

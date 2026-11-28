@@ -85,3 +85,19 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .notification-row time{font-size:8px;color:#9aa5ac;white-space:nowrap}.unread-dot{width:6px;height:6px;border-radius:50%;background:#00a5b5}
 .notification-empty{display:flex;flex-direction:column;align-items:center;gap:7px;padding:32px;color:#8d999f}.notification-empty svg{color:#16a36a}.notification-empty b{font-size:11px;color:#53636c}.notification-empty small{font-size:9px}
 @media(max-width:1100px){.topology-branches{grid-template-columns:repeat(2,minmax(220px,1fr))}.notification-row{flex-wrap:wrap}}
+
+/* v0.3.0 local diagnostics and reporting */
+.diagnostics-page,.reports-page{display:flex;flex-direction:column;gap:14px}
+.diagnostics-panel,.report-panel{padding:15px 0 0}
+.diagnostics-panel>.panel-head,.report-panel>.panel-head{padding:0 16px 12px}
+.diagnostic-row{display:flex;align-items:center;gap:11px;padding:12px 16px;border-top:1px solid #f0f2f4}
+.diagnostic-icon{width:31px;height:31px;border-radius:8px;display:grid;place-items:center;flex-shrink:0}
+.diagnostic-icon svg{width:15px}.diagnostic-icon.pending{background:#eef2f5;color:#81909a}.diagnostic-icon.passed{background:#e7f7ef;color:#16a36a}.diagnostic-icon.failed{background:#fdeced;color:#c8191e}
+.diagnostic-copy{flex:1;min-width:0}.diagnostic-copy b,.diagnostic-copy small{display:block}.diagnostic-copy b{font-size:10px;color:#40515b}.diagnostic-copy small{font-size:8px;color:#929da4;margin-top:4px}
+.diagnostic-result{font-size:9px;font-weight:700;white-space:nowrap}.diagnostic-result.pending{color:#84919a}.diagnostic-result.passed{color:#16a36a}.diagnostic-result.failed{color:#c8191e}
+.report-status-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;padding:0 16px 14px}
+.report-status{display:flex;align-items:center;gap:7px;border:1px solid #edf0f2;border-radius:7px;padding:11px}
+.report-status>span:nth-child(2){font-size:9px;color:#72818a;flex:1}.report-status b{font-size:13px;color:#344650}
+.report-status-dot{width:7px;height:7px;border-radius:50%}.report-status-dot.online{background:#16a36a}.report-status-dot.warning{background:#e9a23b}.report-status-dot.offline{background:#c8191e}.report-status-dot.maintenance{background:#89969e}
+.report-panel .table-scroll{border-top:1px solid #eff2f4}
+@media(max-width:1100px){.report-status-grid{grid-template-columns:repeat(2,1fr)}}
