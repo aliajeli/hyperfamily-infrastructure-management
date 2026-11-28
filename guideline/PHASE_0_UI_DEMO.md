@@ -13,6 +13,10 @@ A Windows x64 installable desktop demo that allows the operator to navigate a co
 - Explicit Demo mode disclosure.
 - Windows x64 NSIS installer workflow on pushes to main, beta and develop.
 
+## Motion and interaction quality
+
+The UI uses a restrained motion system for page transitions, staggered dashboard cards, chart rendering, dialogs, toasts and hover/press feedback. Animations respect `prefers-reduced-motion` and keyboard focus remains visible.
+
 ## Not included in this demo
 No real ping/ICMP, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, Agent installation, credential storage, remote execution, production backend, SQLite database, service lifecycle, or real monitoring.
 
