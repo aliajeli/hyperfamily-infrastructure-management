@@ -39,6 +39,8 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
+      - name: Test SQLite persistence and data integrity
+        run: npm test
       - name: Configure release channel and version
         if: steps.release_gate.outputs.publish == 'true'
         shell: pwsh
