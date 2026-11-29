@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4 — Inventory data integrity
+
+### Fixed
+- Generate the next available demo device ID instead of deriving it from the current record count, preventing duplicate IDs after deletions.
+- Validate persisted demo inventory before loading it; malformed or structurally invalid local data falls back to the seed dataset.
+- Handle browser-profile storage write failures without crashing the demo UI.
+
+
 ## 0.5.3 — Persistent demo notifications
 
 ### Improved

@@ -14,13 +14,16 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.2 Demo
+## Current delivery increment — v0.5.4 Demo
 
 - Provide selectable Main, Beta, and Develop update channels with persisted preferences.
 - Check for updates at startup and every 60 minutes when automatic checks are enabled; allow manual checks, operator-triggered downloads, and explicit restart/install.
 - Publish channel-specific releases from pushes to each long-lived branch, including the NSIS installer, updater metadata and blockmap assets.
 - Keep each branch isolated to its matching update feed; Main is stable while Beta and Develop are prereleases.
 - Display the actual packaged application version and current date in the UI; keep the footer version synchronized with Electron runtime metadata.
+- Preserve notification read/unread state in the local application profile.
+- Generate collision-free demo device IDs after record deletions.
+- Validate persisted demo inventory records before rendering and tolerate local storage write failures.
 - Preserve the Phase 0 boundary: inventory and operations remain local demo data, with no live device or network actions.
 
 ## Previous increment — v0.3.0 Demo

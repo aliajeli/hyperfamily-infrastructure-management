@@ -16,6 +16,28 @@ const seed:Device[]=[
 {id:'CK-209',name:'Checkout 01',type:'Checkout',branch:'Karaj',ip:'172.18.170.41',status:'Maintenance',updated:'12 min ago'}];
 const trend=[{t:'08:00',v:86},{t:'09:00',v:91},{t:'10:00',v:88},{t:'11:00',v:94},{t:'12:00',v:92},{t:'13:00',v:97},{t:'14:00',v:95},{t:'15:00',v:98},{t:'16:00',v:96}];
 const menu=[['Dashboard',LayoutDashboard],['Branches',Building2],['Devices',HardDrive],['Topology',Network],['Monitoring',Activity],['Jobs',ListChecks],['Terminal',Terminal],['Remote Desktop',Monitor],['Reports',FileBarChart],['Notifications',Bell],['Diagnostics',Gauge],['Settings',Settings],['Help Center',HelpCircle]] as const;
+
+function isDeviceRecord(value:unknown):value is Device {
+ if(typeof value!=='object'||value===null)return false;
+ const record=value as Record<string,unknown>;
+ return ['id','name','type','branch','ip','updated'].every(key=>typeof record[key]==='string')
+  && ['Online','Warning','Offline','Maintenance'].includes(String(record.status));
+}
+function loadDemoDevices():Device[] {
+ try {
+  const saved=localStorage.getItem('hf-demo-devices');
+  if(saved===null)return seed;
+  const parsed:unknown=JSON.parse(saved);
+  return Array.isArray(parsed)&&parsed.every(isDeviceRecord)?parsed:seed;
+ } catch { return seed; }
+}
+function nextDemoDeviceId(devices:Device[]):string {
+ const existing=new Set(devices.map(device=>device.id));
+ let index=1;
+ let candidate='';
+ do { candidate='DM-'+String(index++).padStart(3,'0'); } while(existing.has(candidate));
+ return candidate;
+}
 declare global {
  interface Window { hyperfamilyUpdates?: {
   getSettings:()=>Promise<{channel:string;autoCheck:boolean;intervalMinutes:number;version:string;supported:boolean}>;
@@ -38,13 +60,13 @@ useEffect(()=>{setCommandIndex(0)},[commandQuery]);
 useEffect(()=>{if(commandIndex>=commandItems.length)setCommandIndex(Math.max(0,commandItems.length-1))},[commandIndex,commandItems.length]);
 const openCommandItem=(index:number)=>{const item=commandItems[index];if(!item)return;setPage(item[0]);setCommandOpen(false);setCommandQuery('');setCommandIndex(0)};
 
-const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>(()=>{try{const saved=localStorage.getItem('hf-demo-devices');return saved?JSON.parse(saved) as Device[]:seed}catch{return seed}}),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
-useEffect(()=>{localStorage.setItem('hf-demo-devices',JSON.stringify(devices))},[devices]);
+const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>(loadDemoDevices),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
+useEffect(()=>{try{localStorage.setItem('hf-demo-devices',JSON.stringify(devices))}catch{}},[devices]);
 const notify=(s:string)=>{setToast(s);window.setTimeout(()=>setToast(''),2800)};
 const filtered=useMemo(()=>devices.filter(d=>(filter==='All'||d.status===filter)&&(filterBranch==='All branches'||d.branch===filterBranch)&&(filterType==='All types'||d.type===filterType)&&[d.name,d.id,d.type,d.branch,d.ip].join(' ').toLowerCase().includes(query.toLowerCase())),[devices,filter,filterBranch,filterType,query]);
 const saveEdit=()=>{if(!editDevice)return;if(!editDevice.name.trim()||!editDevice.ip.trim()||!editDevice.branch.trim()){notify('Name, IP address and branch are required.');return}setDevices(current=>current.map(d=>d.id===editDevice.id?{...editDevice,updated:'Just now'}:d));setEditDevice(null);notify('Demo device updated.')};
 const deleteEdit=()=>{if(!editDevice)return;if(confirm('Delete this device from the local demo inventory?')){setDevices(current=>current.filter(d=>d.id!==editDevice.id));setEditDevice(null);notify('Demo device deleted.')}};
-const add=()=>{if(!name.trim()||!ip.trim()){notify('Enter device name and IP address.');return}setDevices([{id:'DM-'+String(devices.length+1).padStart(3,'0'),name,type:'Client',branch,ip,status:'Online',updated:'Just now'},...devices]);setName('');setIp('');setModal(false);notify('Demo device added.')};
+const add=()=>{if(!name.trim()||!ip.trim()){notify('Enter device name and IP address.');return}setDevices([{id:nextDemoDeviceId(devices),name,type:'Client',branch,ip,status:'Online',updated:'Just now'},...devices]);setName('');setIp('');setModal(false);notify('Demo device added.')};
 const reset=()=>{if(confirm('Reset local demo data to the original sample dataset?')){setDevices(seed);notify('Demo data restored.')}};
 const runDemoJob=()=>{const id='JOB-'+(1043+jobs.length-3);setJobs([{id,name:'Connectivity verification',target:'Selected demo devices',status:'Queued',created:new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})},...jobs]);notify('Demo job queued. No network operation was executed.');};
 const online=devices.filter(d=>d.status==='Online').length,attention=devices.filter(d=>d.status==='Warning'||d.status==='Offline').length;
