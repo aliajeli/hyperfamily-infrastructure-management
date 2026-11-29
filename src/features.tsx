@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useState} from 'react';
-import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,ChevronRight,FileText,LifeBuoy,ArrowUpRight,Command,MonitorCheck,CircleHelp,Settings2} from 'lucide-react';
+import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,ChevronRight,FileText,LifeBuoy,ArrowUpRight,CircleHelp,Settings2} from 'lucide-react';
 type DeviceStatus='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:DeviceStatus;updated:string};
 type Job={id:string;name:string;target:string;status:'Completed'|'Running'|'Queued';created:string};
