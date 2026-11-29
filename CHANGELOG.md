@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.16 — Release tag integrity
+
+### Fixed
+- Create each channel release and its Git tag against the exact commit that triggered the workflow before electron-builder uploads installer assets.
+- Prevent GitHub's default-branch commit from being used as the tag target for Develop and Beta releases.
+
+### Notes
+- Existing releases are left unchanged. This corrects tag provenance for newly published versions.
+
 ## 0.5.15 — Topology relationship visualization
 
 ### Improved
