@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.13 — Keyboard-accessible dialogs and command navigation
+
+### Improved
+- Move keyboard focus into every modal and command dialog when it opens, and restore focus to the invoking control when it closes.
+- Keep Tab and Shift+Tab navigation inside the active dialog and support Escape to close it.
+- Prevent background page scrolling while a modal or command palette is open.
+- Expose the command palette as a searchable listbox with a programmatically announced active option.
+- Add a persistent visual highlight for the command palette keyboard selection.
+
+### Notes
+- UI accessibility refinement only; no backend or live infrastructure operations were added.
+
 ## 0.5.12 — Accessible dialog and status feedback
 
 ### Improved

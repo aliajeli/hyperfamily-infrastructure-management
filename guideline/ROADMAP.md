@@ -14,7 +14,14 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.12 accessible dialog and status feedback
+## Current delivery increment — v0.5.13 keyboard-accessible dialogs and command navigation
+
+- Move keyboard focus into modal dialogs and the command palette, then restore focus to the invoking control on close.
+- Trap Tab and Shift+Tab navigation inside the active dialog and support Escape dismissal.
+- Lock background scrolling while overlays are open.
+- Expose command navigation as an accessible combobox/listbox with a visible active option.
+
+## Previous delivery increment — v0.5.12 accessible dialog and status feedback
 
 - Add labelled dialog semantics and accessible close controls to branch and device editors.
 - Announce update status and application feedback through polite live regions.

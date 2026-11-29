@@ -525,3 +525,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
  }
  .pill, .settings-status-pill, .workspace-state { border:1px solid CanvasText; }
 }
+
+
+/* v0.5.13 — visible keyboard selection in the command palette */
+.command-results button.selected{background:#eaf7f8;color:#008c99;box-shadow:inset 2px 0 #00a5b5}
+.command-results button[aria-selected="true"]{font-weight:700}
