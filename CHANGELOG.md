@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.18 — Data-driven dashboard and responsive interaction polish
+
+### Improved
+- Replace the fixed notification badge with an alert count derived from current device attention states and queued/running demo jobs.
+- Calculate online device percentage and operational branch ratio from the local inventory instead of presenting fixed percentages.
+- Clarify dashboard status labels so sample trends and attention states are not presented as live or critical telemetry.
+- Improve dense-width layouts, mobile page reflow, disabled-control feedback and keyboard focus visibility for scrollable content.
+
+### Notes
+- UI/UX and demo-data accuracy only. No live monitoring, discovery, backend or remote operations were added.
+
 ## 0.5.17 — Flexible desktop window sizing
 
 ### Improved
