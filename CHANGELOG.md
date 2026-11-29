@@ -8,6 +8,7 @@
 - Prevent channel changes while an update check, download, or installation handoff is in progress.
 - Show a clear unsupported-state message when update controls are unavailable in an unpackaged build.
 - Clean up the updater status subscription when the settings view is unmounted.
+- Render the current date and Electron-reported application version in the application shell instead of stale hard-coded values.
 
 ## 0.5.1 — Command palette and interaction polish
 
