@@ -75,9 +75,6 @@ declare global {
     listSwitchPorts: (deviceId?: string) => Promise<SwitchPort[]>;
     saveSwitchPort: (port: Partial<SwitchPort> & {deviceId:string;portNumber:number}) => Promise<SwitchPort>;
     deleteSwitchPort: (id:string) => Promise<{deleted:boolean;reason?:string}>;
-    listSwitchPorts: (deviceId?: string) => Promise<SwitchPort[]>;
-    saveSwitchPort: (port: Partial<SwitchPort> & {deviceId:string;portNumber:number}) => Promise<SwitchPort>;
-    deleteSwitchPort: (id:string) => Promise<{deleted:boolean;reason?:string}>;
     getStatus: () => Promise<{ ready: boolean; engine: string; journalMode: string; foreignKeys: boolean; branchCount: number; deviceCount: number; switchPortCount: number }>;
   };
   hyperfamilyUpdates?: {
