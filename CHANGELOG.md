@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.22 — Dashboard and inventory UX accuracy
+
+### Improved
+- Replace hard-coded dashboard activity claims with a transparent summary derived from the current local inventory and demo job queue; remove misleading router-check and agent-heartbeat events.
+- Include every registered branch in the device branch filter, including branches with no assigned devices, while retaining legacy inventory branch values.
+- Add pressed-state semantics to inventory and notification filters and provide a clear, actionable empty state when inventory filters return no results.
+- Report the full registered branch count rather than only branches currently represented by devices.
+- Compact the sidebar further in very short desktop windows so all navigation destinations remain visible without an internal scrollbar.
+
+### Notes
+- UI/UX and local-data accuracy only; no backend, discovery or network operations were introduced.
+
 ## 0.5.21 — Safer report exports
 
 ### Improved

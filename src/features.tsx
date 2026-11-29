@@ -42,7 +42,7 @@ export function NotificationsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) 
   <section className="panel metric"><div className="metric-head">Job updates <i className="green"><CheckCircle2/></i></div><strong>{jobs.filter(j=>j.status==='Queued'||j.status==='Running').length}</strong><div className="metric-foot">Queued or running <b>DEMO</b></div></section>
  </div>
  <section className="panel notifications-panel"><div className="panel-head"><div><h3>Notification inbox</h3><p>Alerts derived from local demo devices and jobs</p></div><button className="btn ghost" onClick={()=>setRead(items.map(i=>i.id))} disabled={!unread}>Mark all as read</button></div>
-  <div className="notification-filters">{(['All','Unread'] as const).map(v=><button key={v} className={filter===v?'chosen':''} onClick={()=>setFilter(v)}>{v}{v==='Unread'&&<b>{unread}</b>}</button>)}</div>
+  <div className="notification-filters">{(['All','Unread'] as const).map(v=><button key={v} className={filter===v?'chosen':''} aria-pressed={filter===v} onClick={()=>setFilter(v)}>{v}{v==='Unread'&&<b>{unread}</b>}</button>)}</div>
   {shown.length?shown.map(item=><article className={'notification-row '+(read.includes(item.id)?'is-read':'')} key={item.id}><span className={'notification-icon '+item.level}>{item.kind==='device'?(item.level==='critical'?<Wifi/>:<AlertTriangle/>):<Clock/>}</span><div className="notification-copy"><div><b>{item.title}</b>{!read.includes(item.id)&&<i className="unread-dot"/>}</div><small>{item.detail}</small></div><time>{item.time}</time>{!read.includes(item.id)&&<button className="text-btn" onClick={()=>mark(item.id)}>Mark read</button>}</article>):<div className="notification-empty"><CheckCircle2 size={24}/><b>{filter==='Unread'?'You are all caught up':'No notifications'}</b><small>New demo alerts appear when a device or job needs attention.</small></div>}
  </section>
  <div className="demo"><ShieldCheck size={18}/><div><b>Local demo notifications</b><small>Sample alerts only. No email, SMS, push notification or external message is sent.</small></div><span>DEMO</span></div></div>;
@@ -79,7 +79,7 @@ export function DiagnosticsPage({devices}:{devices:Device[]}) {
   <div className="demo"><ShieldCheck size={18}/><div><b>Safe local diagnostics</b><small>Checks inspect only records stored in this demo. No Ping, SNMP, Agent, port scan or remote operation is performed.</small></div><span>DEMO</span></div>
  </div>;
 }
-export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
+export function ReportsPage({devices,jobs,branches}:{devices:Device[];jobs:Job[];branches:{id:string;name:string}[]}) {
  const counts=['Online','Warning','Offline','Maintenance'].map(status=>({status,count:devices.filter(d=>d.status===status).length}));
  const exportCsv=()=>{
   const rows=[['Device ID','Name','Type','Branch','IP Address','Status','Last Update'],...devices.map(d=>[d.id,d.name,d.type,d.branch,d.ip,d.status,d.updated])];
@@ -96,7 +96,7 @@ export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
  return <div className="reports-page">
   <div className="metrics">
    <section className="panel metric"><div className="metric-head">Total devices <i className="teal"><HardDrive/></i></div><strong>{devices.length}</strong><div className="metric-foot">Inventory snapshot <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Branches <i className="blue"><Network/></i></div><strong>{new Set(devices.map(d=>d.branch)).size}</strong><div className="metric-foot">With registered devices <b>DEMO</b></div></section>
+   <section className="panel metric"><div className="metric-head">Branches <i className="blue"><Network/></i></div><strong>{branches.length}</strong><div className="metric-foot">With registered devices <b>DEMO</b></div></section>
    <section className="panel metric"><div className="metric-head">Total jobs <i className="green"><Activity/></i></div><strong>{jobs.length}</strong><div className="metric-foot">Local job history <b>DEMO</b></div></section>
    <section className="panel metric"><div className="metric-head">Needs attention <i className="orange"><AlertTriangle/></i></div><strong>{devices.filter(d=>d.status==='Warning'||d.status==='Offline').length}</strong><div className="metric-foot">Warning or offline <b>DEMO</b></div></section>
   </div>

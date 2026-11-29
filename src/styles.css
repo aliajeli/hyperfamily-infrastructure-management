@@ -600,3 +600,8 @@ button:disabled,.btn:disabled{opacity:.48;cursor:not-allowed;transform:none!impo
 @keyframes hf-status-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media(prefers-reduced-motion:reduce){.update-summary[aria-busy="true"] .update-state-dot{animation:none}}
 @media(max-width:640px){.update-actions{display:grid;grid-template-columns:1fr}.update-actions .btn{width:100%}.toast{max-width:none}}
+
+
+/* v0.5.22 — clearer local activity, filter feedback and empty states */
+.inventory-empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:210px;padding:28px 18px;text-align:center;border-top:1px solid #edf1f3}.inventory-empty-state>div{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:#eaf7f8;color:#008e9b}.inventory-empty-state>b{color:#344650;font-size:13px}.inventory-empty-state>span{max-width:360px;color:#8b9aa2;font-size:11px;line-height:1.55}.inventory-empty-state>.btn{margin-top:5px}.filters button[aria-pressed="true"]{box-shadow:inset 0 0 0 1px #00a5b5}
+@media(max-height:680px) and (min-width:901px){.sidebar{padding-top:8px;padding-bottom:7px}.sidebar .brand{height:31px;flex:0 0 31px}.sidebar .workspace{display:none}.sidebar .nav-caption{padding-bottom:3px}.sidebar .nav{height:28px;min-height:28px;flex:0 0 28px;margin:0;padding:0 9px}.sidebar .sidebar-spacer{min-height:4px}.sidebar .user{padding-top:7px}.sidebar .avatar{width:25px;height:25px}}
