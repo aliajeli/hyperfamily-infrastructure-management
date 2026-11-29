@@ -69,7 +69,7 @@ function formatBytes(bytes?:number){if(typeof bytes!=='number'||!Number.isFinite
 export default function App(){
 const [updateChannel,setUpdateChannel]=useState('develop');
 const [autoUpdate,setAutoUpdate]=useState(true);
-const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;percent?:number;message?:string}>({state:'idle'});
+const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;percent?:number;message?:string;channel?:string;transferredBytes?:number;totalBytes?:number;remainingBytes?:number;bytesPerSecond?:number}>({state:'idle'});
 const [updateSupported,setUpdateSupported]=useState(false);
 const [applicationVersion,setApplicationVersion]=useState('—');
 const [commandOpen,setCommandOpen]=useState(false),[commandQuery,setCommandQuery]=useState(''),[commandIndex,setCommandIndex]=useState(0);
