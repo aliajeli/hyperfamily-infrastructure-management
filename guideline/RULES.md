@@ -11,10 +11,10 @@
 9. Preserve application data on uninstall by default.
 10. Keep UI language English and use the approved HyperFamily brand palette.
 11. Prefer accessible controls, explicit error states, and recoverable user workflows.
-12. Every develop-channel release must contain at least one user-visible feature or capability; release notes must explain what changed and how to use it.
-13. Automatic develop releases are gated to Conventional Commit feature messages (`feat:` or `feat(...):`). Fixes and maintenance commits run build validation but do not publish a featureless release.
-14. Develop releases use SemVer prerelease versions in the form 0.X.Y-develop.RUN_NUMBER and include installer, updater metadata and blockmap assets.
-15. The packaged Windows app checks the selected main, beta, or develop channel at startup, downloads updates in the background and asks before restarting to install. Update failures must never block normal app startup or local operation.
+12. Every published channel release must describe its user-visible changes or fixes in the release notes; do not publish an empty or misleading release.
+13. Every code push to main, beta, or develop publishes to that branch's matching update channel. Documentation-only changes excluded by workflow path filters do not trigger packaging; manually dispatched runs publish only when explicitly requested.
+14. Develop and beta releases use SemVer prerelease versions and include installer, updater metadata and blockmap assets. Main releases use stable versions and must remain isolated from prerelease channels.
+15. The packaged Windows app checks the selected main, beta, or develop channel at startup and every 60 minutes when enabled. Downloads are explicitly operator-triggered, and installation requires an explicit restart action. Update failures must never block normal app startup or local operation.
 16. Beta and main builds must not publish to the develop update channel.
 17. The manual recovery workflow is artifact-only and must not create a second automatic release path.
 18. Release workflows require contents: write permission and must not publish if the installer or update metadata is missing.
