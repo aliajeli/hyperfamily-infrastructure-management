@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.15 — Topology relationship visualization
+
+### Improved
+- Add visible branch connector lines from the central workspace to each branch card in the logical topology preview.
+- Adapt connector geometry for three-column, two-column and narrow single-column layouts.
+
+### Notes
+- Presentation-only topology refinement. Connections remain illustrative; no LLDP, CDP, SNMP or network discovery is performed.
+
+
 ## 0.5.14 — Accurate workstation information
 
 ### Fixed

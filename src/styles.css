@@ -530,3 +530,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* v0.5.13 — visible keyboard selection in the command palette */
 .command-results button.selected{background:#eaf7f8;color:#008c99;box-shadow:inset 2px 0 #00a5b5}
 .command-results button[aria-selected="true"]{font-weight:700}
+
+
+/* v0.5.15 — make logical topology relationships visually explicit */
+.topology-map-stem{position:relative}
+.topology-map-stem:after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:linear-gradient(#8fcbd0,#a9d6d9)}
+.topology-branch-grid{position:relative;isolation:isolate;padding-top:13px}
+.topology-branch-grid:before{content:"";position:absolute;z-index:-1;top:0;left:16.666%;right:16.666%;height:1px;background:linear-gradient(90deg,transparent,#a9d6d9 12%,#a9d6d9 88%,transparent)}
+.topology-branch-card{position:relative;z-index:0}
+.topology-branch-card:before{content:"";position:absolute;left:50%;top:-13px;width:1px;height:13px;background:#a9d6d9}
+@media(max-width:1250px){
+ .topology-branch-grid:before{left:25%;right:25%}
+}
+@media(max-width:760px){
+ .topology-branch-grid{padding-top:13px}
+ .topology-branch-grid:before{left:50%;right:auto;top:0;bottom:0;width:1px;height:auto;background:#a9d6d9}
+ .topology-branch-card:before{height:13px}
+}
