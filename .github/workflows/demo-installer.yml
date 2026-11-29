@@ -62,7 +62,7 @@ jobs:
           $package.build.publish[0].channel = '${{ github.ref_name }}'
           $package.build.publish[0].releaseType = $releaseType
           $package | ConvertTo-Json -Depth 100 | Set-Content package.json
-      - name: Publish feature release to selected branch channel
+      - name: Publish channel release
         if: steps.release_gate.outputs.publish == 'true'
         run: npm run dist:publish
         env:
