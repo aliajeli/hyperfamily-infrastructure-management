@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.6 — Branch registry management
+
+### Added
+- Add, edit and delete local demo branch records with stable branch IDs.
+- Store warehouse ID, manager and deputy contact fields, and up to three branch link references.
+- Persist branch records independently in local application storage.
+- Calculate branch device counts, online availability and attention state from the current inventory instead of fixed sample numbers.
+- Use registered branches as the branch selector source when adding or editing devices.
+- Prevent deleting a branch while inventory devices are still assigned to it; renaming a branch updates those local device references.
+
+### Notes
+- Branch records remain local demo data. No WAN, router, warehouse or remote system configuration is performed.
+
+
 ## 0.5.5 — Inventory form validation
 
 ### Improved
