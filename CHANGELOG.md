@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.21 — Safer report exports
+
+### Improved
+- Keep generated CSV object URLs alive briefly after the browser receives the download click, then revoke them to avoid interrupting downloads.
+- Append the temporary download anchor to the document before clicking and remove it immediately afterward.
+- Neutralize spreadsheet formula prefixes in exported values to reduce CSV formula-injection risk when files are opened in spreadsheet software.
+
+### Notes
+- Report export UX and output safety only; no backend, discovery or network operations were introduced.
+
 ## 0.5.20 — Dashboard sample-data clarity
 
 ### Improved

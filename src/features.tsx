@@ -83,10 +83,15 @@ export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
  const counts=['Online','Warning','Offline','Maintenance'].map(status=>({status,count:devices.filter(d=>d.status===status).length}));
  const exportCsv=()=>{
   const rows=[['Device ID','Name','Type','Branch','IP Address','Status','Last Update'],...devices.map(d=>[d.id,d.name,d.type,d.branch,d.ip,d.status,d.updated])];
-  const quote=(value:string)=>'"'+value.replace(/"/g,'""')+'"';
+  const quote=(value:string)=>{
+   const safe=/^[\\s]*[=+\\-@]/.test(value)?"'"+value:value;
+   return '"'+safe.replace(/"/g,'""')+'"';
+  };
   const csv='\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\r\n');
   const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
-  const link=document.createElement('a');link.href=url;link.download='hyperfamily-device-inventory-demo.csv';link.click();URL.revokeObjectURL(url);
+  const link=document.createElement('a');link.href=url;link.download='hyperfamily-device-inventory-demo.csv';
+  document.body.appendChild(link);link.click();link.remove();
+  window.setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
  return <div className="reports-page">
   <div className="metrics">
