@@ -84,7 +84,7 @@ export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
  const exportCsv=()=>{
   const rows=[['Device ID','Name','Type','Branch','IP Address','Status','Last Update'],...devices.map(d=>[d.id,d.name,d.type,d.branch,d.ip,d.status,d.updated])];
   const quote=(value:string)=>{
-   const safe=/^[\\s]*[=+\\-@]/.test(value)?"'"+value:value;
+   const safe=/^\s*[=+\-@]/.test(value)?"'"+value:value;
    return '"'+safe.replace(/"/g,'""')+'"';
   };
   const csv='\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\r\n');
