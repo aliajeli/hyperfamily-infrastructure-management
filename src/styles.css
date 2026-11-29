@@ -605,3 +605,71 @@ button:disabled,.btn:disabled{opacity:.48;cursor:not-allowed;transform:none!impo
 /* v0.5.22 — clearer local activity, filter feedback and empty states */
 .inventory-empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:210px;padding:28px 18px;text-align:center;border-top:1px solid #edf1f3}.inventory-empty-state>div{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:#eaf7f8;color:#008e9b}.inventory-empty-state>b{color:#344650;font-size:13px}.inventory-empty-state>span{max-width:360px;color:#8b9aa2;font-size:11px;line-height:1.55}.inventory-empty-state>.btn{margin-top:5px}.filters button[aria-pressed="true"]{box-shadow:inset 0 0 0 1px #00a5b5}
 @media(max-height:680px) and (min-width:901px){.sidebar{padding-top:8px;padding-bottom:7px}.sidebar .brand{height:31px;flex:0 0 31px}.sidebar .workspace{display:none}.sidebar .nav-caption{padding-bottom:3px}.sidebar .nav{height:28px;min-height:28px;flex:0 0 28px;margin:0;padding:0 9px}.sidebar .sidebar-spacer{min-height:4px}.sidebar .user{padding-top:7px}.sidebar .avatar{width:25px;height:25px}}
+
+/* v0.6.4 — professional switch-port inventory editor */
+.switch-device-modal{width:min(1080px,calc(100vw - 56px));max-height:calc(100dvh - 40px);padding:24px 26px;overflow-y:auto}
+.switch-device-modal .modal-head{margin-bottom:20px}
+.switch-port-manager{display:flex;flex-direction:column;gap:15px;margin:18px 0 12px;padding:17px;border:1px solid #e3eaed;border-radius:13px;background:#f8fafb}
+.switch-port-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.switch-port-kicker{color:#008e9b;font-size:9px;font-weight:800;letter-spacing:1.15px}
+.switch-port-heading h3{margin:5px 0 3px;color:#263944;font-size:17px;letter-spacing:-.25px}
+.switch-port-heading p{margin:0;color:#82929a;font-size:11px}
+.switch-port-source{display:flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid #dfeaec;border-radius:7px;background:#fff;color:#6d8088;font-size:8px;font-weight:800;letter-spacing:.65px;white-space:nowrap}
+.source-dot{width:7px;height:7px;border-radius:50%;background:#00a5b5;box-shadow:0 0 0 3px #00a5b51b}
+.switch-port-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.switch-port-stats>div{min-width:0;padding:11px 13px;border:1px solid #e7edef;border-radius:9px;background:#fff}
+.switch-port-stats small,.switch-port-stats b,.switch-port-stats span{display:block}
+.switch-port-stats small{color:#8a9aa1;font-size:9px;font-weight:650}
+.switch-port-stats b{margin-top:5px;color:#2d414b;font-size:21px;font-variant-numeric:tabular-nums}
+.switch-port-stats span{margin-top:3px;color:#a0abb1;font-size:8px}
+.switch-port-stats .is-up b{color:#168d5c}.switch-port-stats .is-down b{color:#c8191e}.switch-port-stats .is-unknown b{color:#a47728}
+.switch-port-form{padding:15px;border:1px solid #e3eaed;border-radius:10px;background:#fff}
+.switch-port-form-head,.switch-port-form-actions,.switch-port-list-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.switch-port-form-head{margin-bottom:13px}
+.switch-port-form-head b,.switch-port-form-head span{display:block}
+.switch-port-form-head b,.switch-port-list-head b{color:#344650;font-size:12px}
+.switch-port-form-head>div>span,.switch-port-list-head>div>span{margin-top:4px;color:#93a0a7;font-size:9px}
+.switch-port-form-head .required-hint{color:#9aa6ac;font-size:8px}
+.switch-port-form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 13px}
+.switch-port-form-grid label{display:block;min-width:0;margin:0;color:#566a74;font-size:10px;font-weight:650}
+.switch-port-form-grid label>span{display:block;margin-bottom:6px}
+.switch-port-form-grid label i{color:#c8191e;font-style:normal}
+.switch-port-form-grid input,.switch-port-form-grid select{display:block;width:100%;height:37px;margin:0;padding:0 10px;border:1px solid #dfe7ea;border-radius:7px;background:#fff;color:#344650;font-size:11px;outline:none}
+.switch-port-form-grid input:focus,.switch-port-form-grid select:focus{border-color:#00a5b5;box-shadow:0 0 0 3px #00a5b51a}
+.switch-port-form-grid input::placeholder{color:#aab5ba}
+.switch-port-form-actions{margin-top:14px;padding-top:12px;border-top:1px solid #eff2f4}
+.switch-port-form-actions>span{color:#98a5ab;font-size:9px}
+.switch-port-form-actions .btn{height:36px;font-size:11px}
+.switch-port-list{min-width:0;border:1px solid #e3eaed;border-radius:10px;background:#fff;overflow:hidden}
+.switch-port-list-head{padding:13px 14px;border-bottom:1px solid #edf1f3}
+.switch-port-list-head>div:first-child>span{display:block}
+.switch-port-tools{display:flex;align-items:center;gap:8px}
+.switch-port-search{display:flex;align-items:center;gap:7px;width:210px;height:32px;padding:0 9px;border:1px solid #e3eaed;border-radius:7px;color:#91a0a7}
+.switch-port-search input{width:100%;min-width:0;border:0!important;outline:0!important;box-shadow:none!important;color:#40535d;font-size:10px}
+.switch-port-search input::placeholder{color:#aab5ba}
+.switch-port-tools>select{height:32px;padding:0 8px;border:1px solid #e3eaed;border-radius:7px;background:#fff;color:#60737d;font-size:10px}
+.switch-port-table-wrap{width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.switch-port-table{width:100%;min-width:900px;border-collapse:separate;border-spacing:0;table-layout:fixed;white-space:normal}
+.switch-port-table th{padding:10px 9px;background:#f8fafb;color:#87979e;font-size:8px;font-weight:800;letter-spacing:.65px;text-align:left}
+.switch-port-table th:first-child,.switch-port-table td:first-child{padding-left:14px}
+.switch-port-table th:nth-child(1){width:66px}.switch-port-table th:nth-child(2){width:19%}.switch-port-table th:nth-child(3){width:112px}.switch-port-table th:nth-child(4){width:75px}.switch-port-table th:nth-child(5){width:17%}.switch-port-table th:nth-child(6){width:23%}.switch-port-table th:nth-child(7){width:104px}
+.switch-port-table td{height:58px;padding:8px 7px;border-top:1px solid #eff2f4;color:#566a74;font-size:10px;vertical-align:middle}
+.switch-port-table tbody tr:hover{background:#fbfdfd}
+.port-number-chip{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:27px;padding:0 7px;border:1px solid #dfeaec;border-radius:7px;background:#f5fafb;color:#344e59;font:700 11px 'DM Sans',sans-serif;font-variant-numeric:tabular-nums}
+.port-cell-input{width:100%;min-width:0;height:32px;padding:0 7px;border:1px solid transparent;border-radius:6px;background:transparent;color:#40535d;font-size:10px;outline:none}
+.port-cell-input:hover{border-color:#e3eaed;background:#fff}.port-cell-input:focus{border-color:#00a5b5;background:#fff;box-shadow:0 0 0 2px #00a5b51a}.port-cell-input::placeholder{color:#b0bbc0}
+.port-status-select{height:28px;max-width:100%;padding:0 7px;border:1px solid transparent;border-radius:20px;font-size:9px;font-weight:750;outline:none}
+.port-status-select.up{border-color:#d4eee0;background:#edf8f1;color:#168d5c}.port-status-select.down{border-color:#f5d9da;background:#fff0f0;color:#c8191e}.port-status-select.unknown{border-color:#eee5d3;background:#fff8e9;color:#9b762e}
+.port-status-select:focus{border-color:#00a5b5;box-shadow:0 0 0 2px #00a5b51a}
+.port-row-actions{display:flex;align-items:center;gap:5px}
+.port-save-button,.port-delete-button{display:inline-flex;align-items:center;justify-content:center;height:29px;border:1px solid #dce8e9;border-radius:6px;background:#f4fafb;color:#008e9b;font-size:9px;font-weight:750}
+.port-save-button{padding:0 8px}.port-save-button:hover{border-color:#00a5b5;background:#eaf8f9}
+.port-delete-button{width:29px;border-color:#f1dddd;background:#fff8f8;color:#bd5559}.port-delete-button:hover{background:#fdeced}
+.port-row-actions button:disabled{opacity:.5;cursor:wait}
+.switch-port-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:145px;padding:20px;text-align:center;color:#8e9da4;font-size:10px}
+.switch-port-empty b{color:#52656e;font-size:11px}.switch-port-empty span{max-width:330px;line-height:1.5}
+.switch-port-empty-icon{display:grid;place-items:center;width:37px;height:37px;border-radius:10px;background:#edf7f8;color:#008e9b}
+.switch-port-footnote{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid #e4edef;border-radius:8px;background:#f3f8f9;color:#71858e;font-size:9px;line-height:1.5}
+.switch-port-footnote svg{flex:0 0 auto;color:#008e9b}
+@media(max-width:760px){.switch-device-modal{width:calc(100vw - 24px);max-height:calc(100dvh - 20px);padding:16px}.switch-port-manager{padding:12px;gap:12px}.switch-port-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.switch-port-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.switch-port-list-head{align-items:flex-start;flex-direction:column}.switch-port-tools,.switch-port-search{width:100%}.switch-port-tools>select{flex:0 0 105px}}
+@media(max-width:460px){.switch-port-heading{align-items:flex-start;flex-direction:column}.switch-port-form-grid{grid-template-columns:minmax(0,1fr)}.switch-port-form-actions{align-items:flex-start;flex-direction:column}.switch-port-form-actions .btn{width:100%}.switch-port-tools{align-items:stretch;flex-direction:column}.switch-port-tools>select{flex-basis:36px}.switch-port-search{height:36px}}
