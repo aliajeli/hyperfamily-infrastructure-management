@@ -591,3 +591,4 @@ button:disabled,.btn:disabled{opacity:.48;cursor:not-allowed;transform:none!impo
  .settings-row>.btn{width:100%}
 }
 @media(prefers-reduced-motion:reduce){.nav:hover,.quick:hover{transform:none;padding-left:0}}
+\n\n/* v0.5.19 — reliable feedback for overlapping actions and updater controls */\n.toast{z-index:40;max-width:min(560px,calc(100vw - 32px));overflow-wrap:anywhere}\n.update-actions .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}\n.update-summary[aria-busy="true"] .update-state-dot{animation:hf-status-pulse 1.2s ease-in-out infinite}\n@keyframes hf-status-pulse{0%,100%{opacity:1}50%{opacity:.35}}\n@media(prefers-reduced-motion:reduce){.update-summary[aria-busy="true"] .update-state-dot{animation:none}}\n@media(max-width:640px){.update-actions{display:grid;grid-template-columns:1fr}.update-actions .btn{width:100%}.toast{max-width:none}}\n

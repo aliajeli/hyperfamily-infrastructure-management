@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.5.18",
+  "version": "0.5.19",
   "private": true,
   "description": "HyperFamily LAN infrastructure management demo",
   "main": "electron/main.cjs",
@@ -68,4 +68,4 @@
     ],
     "generateUpdatesFilesForAllChannels": true
   }
-}
+}\n
