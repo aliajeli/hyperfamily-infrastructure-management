@@ -22,26 +22,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Detect whether this push should publish a release
+      - name: Decide whether this run should publish a release
         id: release_gate
         shell: pwsh
         env:
-          HEAD_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          EVENT_NAME: ${{ github.event_name }}
           MANUAL_PUBLISH: ${{ inputs.publish_release || false }}
         run: |
-          $featureCommit = $env:HEAD_MESSAGE.StartsWith('feat:') -or $env:HEAD_MESSAGE.StartsWith('feat(')
-          $versionChanged = $false
-          git cat-file -e 'HEAD^:package.json' 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            $previousPackage = (git show 'HEAD^:package.json' | ConvertFrom-Json)
-            $currentPackage = (Get-Content package.json -Raw | ConvertFrom-Json)
-            $versionChanged = $previousPackage.version -ne $currentPackage.version
-          } else {
-            Write-Host 'No parent package version available; using commit/manual release signal.'
-          }
-          $publish = $featureCommit -or $versionChanged -or ($env:MANUAL_PUBLISH -eq 'true')
+          # Every code push to main/beta/develop publishes a channel-specific release.
+          # Manual runs publish only when the operator explicitly enables the input.
+          $publish = ($env:EVENT_NAME -eq 'push') -or ($env:MANUAL_PUBLISH -eq 'true')
           "publish=$($publish.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-          Write-Host "Release publish gate: $publish (feature=$featureCommit, versionChanged=$versionChanged)"
+          Write-Host "Release publish gate: $publish (event=$env:EVENT_NAME, manual=$env:MANUAL_PUBLISH)"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
