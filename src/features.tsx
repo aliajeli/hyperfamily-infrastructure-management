@@ -1,4 +1,4 @@
-import {useMemo,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi} from 'lucide-react';
 type DeviceStatus='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:DeviceStatus;updated:string};
@@ -26,7 +26,9 @@ export function NotificationsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) 
   ...devices.filter(d=>d.status==='Warning'||d.status==='Offline').map(d=>({id:'device-'+d.id,title:d.status==='Offline'?'Device is offline':'Device needs attention',detail:d.name+' · '+d.branch+' · '+d.ip,time:d.updated,level:d.status==='Offline'?'critical':'warning',kind:'device'})),
   ...jobs.filter(j=>j.status==='Queued'||j.status==='Running').map(j=>({id:'job-'+j.id,title:j.status==='Queued'?'Job waiting in queue':'Job is currently running',detail:j.name+' · '+j.target,time:j.created,level:'info',kind:'job'}))
  ],[devices,jobs]);
- const [read,setRead]=useState<string[]>([]);const [filter,setFilter]=useState<'All'|'Unread'>('All');
+ const [read,setRead]=useState<string[]>(()=>{try{const saved=JSON.parse(localStorage.getItem('hf-demo-notification-read')||'[]');return Array.isArray(saved)?saved.filter((id):id is string=>typeof id==='string'):[]}catch{return[]}});
+ useEffect(()=>{try{localStorage.setItem('hf-demo-notification-read',JSON.stringify(read))}catch{}},[read]);
+ const [filter,setFilter]=useState<'All'|'Unread'>('All');
  const unread=items.filter(i=>!read.includes(i.id)).length;const shown=items.filter(i=>filter==='All'||!read.includes(i.id));
  const mark=(id:string)=>setRead(v=>v.includes(id)?v:[...v,id]);
  return <div className="notifications-page"><div className="metrics">
