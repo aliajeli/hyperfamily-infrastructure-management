@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld('hyperfamilyDatabase', {
   deleteDevice: id => ipcRenderer.invoke('db:devices:delete', id),
   importLegacyDevices: records => ipcRenderer.invoke('db:devices:import-legacy', records),
   resetDevices: records => ipcRenderer.invoke('db:devices:reset', records),
+  listSwitchPorts: deviceId => ipcRenderer.invoke('db:switch-ports:list', deviceId),
+  saveSwitchPort: port => ipcRenderer.invoke('db:switch-ports:save', port),
+  deleteSwitchPort: id => ipcRenderer.invoke('db:switch-ports:delete', id),
   getStatus: () => ipcRenderer.invoke('db:status')
 });
 contextBridge.exposeInMainWorld('hyperfamilyUpdates', {

@@ -229,15 +229,73 @@ function createDatabase({ databasePath, migrationPath }) {
     return listDevices();
   }
 
+
+  function mapPort(row) {
+    return { id:row.id, deviceId:row.device_id, deviceName:row.device_name, branch:row.branch_name,
+      portNumber:row.port_number, name:row.name, status:row.status==='up'?'Up':row.status==='down'?'Down':'Unknown',
+      vlanId:row.vlan_id, ipAddress:row.ip_address, details:row.details, source:row.source, updated:row.updated_at };
+  }
+  const portSelect = 'SELECT p.*,d.name AS device_name,b.name AS branch_name FROM device_ports p JOIN devices d ON d.id=p.device_id JOIN branches b ON b.id=d.branch_id';
+  function listSwitchPorts(deviceId) {
+    if (deviceId !== undefined && deviceId !== null) {
+      const id=cleanText(deviceId,'Switch ID',48);
+      return db.prepare(portSelect+' WHERE p.device_id=? ORDER BY p.port_number').all(id).map(mapPort);
+    }
+    return db.prepare(portSelect+' ORDER BY b.name COLLATE NOCASE,d.name COLLATE NOCASE,p.port_number').all().map(mapPort);
+  }
+  function saveSwitchPort(input) {
+    if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Switch port payload is invalid.');
+    const deviceId=cleanText(input.deviceId||'','Switch ID',48);
+    const device=db.prepare('SELECT id,device_type FROM devices WHERE id=?').get(deviceId);
+    if(!device)throw new Error('The selected switch was not found.');
+    if(device.device_type!=='switch')throw new Error('Ports can only be assigned to a switch.');
+    const portNumber=Number(input.portNumber);
+    if(!Number.isInteger(portNumber)||portNumber<1||portNumber>1024)throw new Error('Port number must be between 1 and 1024.');
+    const name=cleanText(input.name||'','Port name',100);
+    const rawStatus=cleanText(input.status||'Unknown','Port status',16);
+    const statusMap={Up:'up',Down:'down',Unknown:'unknown',up:'up',down:'down',unknown:'unknown'};
+    const status=statusMap[rawStatus];if(!status)throw new Error('Unsupported port status.');
+    const vlanId=input.vlanId===''||input.vlanId===null||input.vlanId===undefined?null:Number(input.vlanId);
+    if(vlanId!==null&&(!Number.isInteger(vlanId)||vlanId<1||vlanId>4094))throw new Error('Port VLAN must be between 1 and 4094.');
+    const ipAddress=cleanText(input.ipAddress||'','Port IP address',45);
+    if(ipAddress){const parts=ipAddress.split('.');if(parts.length!==4||!parts.every(part=>/^\d{1,3}$/.test(part)&&Number(part)>=0&&Number(part)<=255))throw new Error('Port IP address must be a valid IPv4 address.');}
+    const details=cleanText(input.details||'','Port details',500);
+    const id=cleanText(input.id||deviceId+'-P'+String(portNumber).padStart(3,'0'),'Port ID',100);
+    if(!/^[A-Za-z0-9._-]{1,100}$/.test(id))throw new Error('Port ID contains unsupported characters.');
+    const existing=db.prepare('SELECT id FROM device_ports WHERE device_id=? AND port_number=?').get(deviceId,portNumber);
+    if(existing&&existing.id!==id)throw new Error('This port number is already registered for the switch.');
+    db.transaction(()=>{
+      db.prepare(`INSERT INTO device_ports(id,device_id,port_number,name,status,vlan_id,ip_address,details,source,updated_at)
+      VALUES(@id,@deviceId,@portNumber,@name,@status,@vlanId,@ipAddress,@details,'manual',@updatedAt)
+      ON CONFLICT(id) DO UPDATE SET device_id=excluded.device_id,port_number=excluded.port_number,name=excluded.name,status=excluded.status,vlan_id=excluded.vlan_id,ip_address=excluded.ip_address,details=excluded.details,source='manual',updated_at=excluded.updated_at`)
+      .run({id,deviceId,portNumber,name,status,vlanId,ipAddress,details,updatedAt:new Date().toISOString()});
+      db.prepare('INSERT INTO audit_events(id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?)')
+      .run(crypto.randomUUID(),existing?'switch_port.updated':'switch_port.created','switch_port',id,JSON.stringify({deviceId,portNumber,status,vlanId}));
+    })();
+    return listSwitchPorts(deviceId).find(port=>port.id===id);
+  }
+  function deleteSwitchPort(id) {
+    const cleanId=cleanText(id,'Port ID',100);
+    const existing=db.prepare('SELECT id,device_id,port_number FROM device_ports WHERE id=?').get(cleanId);
+    if(!existing)return {deleted:false,reason:'not_found'};
+    db.transaction(()=>{
+      db.prepare('DELETE FROM device_ports WHERE id=?').run(cleanId);
+      db.prepare('INSERT INTO audit_events(id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?)')
+      .run(crypto.randomUUID(),'switch_port.deleted','switch_port',cleanId,JSON.stringify({deviceId:existing.device_id,portNumber:existing.port_number}));
+    })();
+    return {deleted:true};
+  }
+
   function getStatus() {
     return {
       ready: true, engine: 'SQLite',
       journalMode: db.pragma('journal_mode', { simple: true }),
       foreignKeys: db.pragma('foreign_keys', { simple: true }) === 1,
       branchCount: db.prepare('SELECT COUNT(*) AS count FROM branches').get().count,
-      deviceCount: db.prepare('SELECT COUNT(*) AS count FROM devices').get().count
+      deviceCount: db.prepare('SELECT COUNT(*) AS count FROM devices').get().count,
+      switchPortCount: db.prepare('SELECT COUNT(*) AS count FROM device_ports').get().count
     };
   }
-  return { listBranches, saveBranch, deleteBranch, resetBranches, importLegacyBranches, listDevices, saveDevice, deleteDevice, importLegacyDevices, resetDevices, getStatus, close: () => db.close() };
+  return { listBranches, saveBranch, deleteBranch, resetBranches, importLegacyBranches, listDevices, saveDevice, deleteDevice, importLegacyDevices, resetDevices, listSwitchPorts, saveSwitchPort, deleteSwitchPort, getStatus, close: () => db.close() };
 }
 module.exports = { createDatabase, DEFAULT_BRANCHES };

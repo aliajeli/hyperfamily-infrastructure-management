@@ -166,3 +166,61 @@ test('resets persistent devices to the supplied demo inventory', t => {
   assert.equal(restored[0].id, 'RT-001');
   assert.equal(restored[0].name, 'Sample Router');
 });
+
+
+test('creates and updates manually maintained switch ports with persistence', t => {
+  const f = fixture();
+  t.after(() => { try { f.database.close(); } catch {} fs.rmSync(f.directory, { recursive: true, force: true }); });
+  const sw = f.database.saveDevice({ id:'SW-PORT-01', name:'Core Switch', type:'Switch', branch:'Tehran Central', ip:'172.18.10.1' });
+  const port = f.database.saveSwitchPort({ deviceId:sw.id, portNumber:1, name:'Uplink', status:'Up', vlanId:30, ipAddress:'172.18.10.2', details:'Distribution uplink' });
+  assert.equal(port.id,'SW-PORT-01-P001');
+  assert.equal(port.source,'manual');
+  assert.equal(port.status,'Up');
+  assert.equal(port.vlanId,30);
+  assert.equal(f.database.listSwitchPorts(sw.id).length,1);
+  f.database.saveSwitchPort({...port,status:'Down',vlanId:40});
+  assert.equal(f.database.listSwitchPorts(sw.id)[0].status,'Down');
+  f.database.close();
+  const reopened=createDatabase({databasePath:f.databasePath,migrationPath:path.join(__dirname,'..','backend','db','migrations','0001_core.sql')});
+  assert.equal(reopened.listSwitchPorts(sw.id)[0].vlanId,40);
+  reopened.close();
+});
+test('rejects switch ports on non-switch devices and validates port fields', t => {
+  const f=fixture();t.after(()=>f.close());
+  const client=f.database.saveDevice({name:'Office PC',type:'Client',branch:'Tehran Central',ip:'172.18.11.1'});
+  const sw=f.database.saveDevice({name:'Access Switch',type:'Switch',branch:'Tehran Central',ip:'172.18.11.2'});
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:client.id,portNumber:1}),/only be assigned to a switch/i);
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:sw.id,portNumber:0}),/between 1 and 1024/i);
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:sw.id,portNumber:1,vlanId:4095}),/VLAN/i);
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:sw.id,portNumber:1,ipAddress:'300.1.1.1'}),/valid IPv4/i);
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:sw.id,portNumber:1,status:'Disabled'}),/unsupported port status/i);
+});
+test('prevents duplicate port numbers per switch and allows same number on another switch', t => {
+  const f=fixture();t.after(()=>f.close());
+  const first=f.database.saveDevice({name:'Switch A',type:'Switch',branch:'Tehran Central',ip:'172.18.12.1'});
+  const second=f.database.saveDevice({name:'Switch B',type:'Switch',branch:'Tehran Central',ip:'172.18.12.2'});
+  f.database.saveSwitchPort({deviceId:first.id,portNumber:24});
+  assert.throws(()=>f.database.saveSwitchPort({deviceId:first.id,portNumber:24,id:'different-port-id'}),/already registered/i);
+  assert.equal(f.database.saveSwitchPort({deviceId:second.id,portNumber:24}).portNumber,24);
+});
+test('deletes ports with audit history and cascades port deletion with its switch', t => {
+  const f=fixture();t.after(()=>f.close());
+  const sw=f.database.saveDevice({name:'Switch C',type:'Switch',branch:'Tehran Central',ip:'172.18.13.1'});
+  const port=f.database.saveSwitchPort({deviceId:sw.id,portNumber:1});
+  assert.deepEqual(f.database.deleteSwitchPort(port.id),{deleted:true});
+  assert.deepEqual(f.database.deleteSwitchPort(port.id),{deleted:false,reason:'not_found'});
+  f.database.saveSwitchPort({deviceId:sw.id,portNumber:2});
+  assert.equal(f.database.deleteDevice(sw.id).deleted,true);
+  assert.equal(f.database.listSwitchPorts(sw.id).length,0);
+  const raw=new Database(f.databasePath);
+  const actions=raw.prepare("SELECT action FROM audit_events WHERE entity_type='switch_port' ORDER BY rowid").all().map(row=>row.action);
+  raw.close();
+  assert.deepEqual(actions,['switch_port.created','switch_port.deleted','switch_port.created']);
+});
+test('lists switch ports across branches and reports their count', t => {
+  const f=fixture();t.after(()=>f.close());
+  const sw=f.database.saveDevice({name:'Switch D',type:'Switch',branch:'Karaj',ip:'172.18.14.1'});
+  f.database.saveSwitchPort({deviceId:sw.id,portNumber:48});
+  assert.equal(f.database.listSwitchPorts().length,1);
+  assert.equal(f.database.getStatus().switchPortCount,1);
+});

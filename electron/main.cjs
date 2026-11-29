@@ -91,6 +91,9 @@ function registerDatabaseHandlers() {
   ipcMain.handle('db:devices:delete', (event, id) => { assertDatabaseSender(event); return database.deleteDevice(id); });
   ipcMain.handle('db:devices:import-legacy', (event, records) => { assertDatabaseSender(event); return database.importLegacyDevices(records); });
   ipcMain.handle('db:devices:reset', (event, records) => { assertDatabaseSender(event); return database.resetDevices(records); });
+  ipcMain.handle('db:switch-ports:list', (event, deviceId) => { assertDatabaseSender(event); return database.listSwitchPorts(deviceId); });
+  ipcMain.handle('db:switch-ports:save', (event, port) => { assertDatabaseSender(event); return database.saveSwitchPort(port); });
+  ipcMain.handle('db:switch-ports:delete', (event, id) => { assertDatabaseSender(event); return database.deleteSwitchPort(id); });
   ipcMain.handle('db:status', event => { assertDatabaseSender(event); return database.getStatus(); });
 }
 

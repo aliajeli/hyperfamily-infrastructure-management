@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.3 — Persistent manual switch-port inventory
+
+### Added
+- Add SQLite-backed switch-port list/create/update/delete operations through Electron main-process IPC and the restricted preload API.
+- Reuse the existing `device_ports` schema with switch-only ownership, unique per-switch port numbers, VLAN and IPv4 validation, manual source attribution, and audit history.
+- Add a manual port editor inside the switch device editor, including port number, label, administrative state, VLAN, IP address and notes.
+- Keep port inventory strictly manual; no SNMP collection or remote switch configuration is performed.
+- Add repository tests for port persistence, validation, uniqueness, audit history, switch deletion cascade and inventory counts.
+
+
 ## 0.6.2 — Persistent SQLite device inventory
 
 ### Added
