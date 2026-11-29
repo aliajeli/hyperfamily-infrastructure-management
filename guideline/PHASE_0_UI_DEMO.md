@@ -12,14 +12,14 @@ A Windows x64 installable desktop demo that allows the operator to navigate a co
 - Device inventory CSV report export and status summary.
 - Settings, add/edit/delete device dialogs, compound inventory filters, local demo-data reset and explicit Demo mode disclosure.
 - Motion system respecting prefers-reduced-motion and visible keyboard focus.
-- Windows x64 NSIS installer with Electron in-app updates from the dedicated develop channel; update metadata and blockmap are published with each preview.
-- Automatic background update download and an explicit restart/install prompt; update checks fail safely when offline.
+- Windows x64 NSIS installer with selectable Main, Beta and Develop update channels; every channel release includes updater metadata and blockmap assets.
+- Automatic update checks at startup and every 60 minutes when enabled; downloads require operator action and installation requires an explicit restart. Update checks fail safely when offline.
 
 ## Not included in this demo
 No real ping/ICMP, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, Agent installation, credential storage, remote execution, production backend, SQLite database, service lifecycle, network discovery or external notification delivery.
 
 ## Build
-Run npm install, npm run build, then npm run dist on Windows. CI runs the same packaging command on a Windows runner and uploads the generated EXE as a workflow artifact.
+Run npm install, npm run build, then npm run dist on Windows. CI builds on a Windows runner and publishes branch-specific GitHub Releases with installer, metadata and blockmap assets; it also retains a workflow artifact.
 
 ## Acceptance checklist
 - [ ] Clean dependency install succeeds.
