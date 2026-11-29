@@ -14,7 +14,15 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.7 UI/UX redesign
+## Current delivery increment — v0.5.8 complete workspace page design
+
+- Replace generic Terminal, Remote Desktop and Help Center placeholders with dedicated, responsive and visually complete workspace pages.
+- Clearly communicate that terminal and remote-access connection methods are planned previews and are not executable in Phase 0.
+- Add a searchable Help Center topic index and improve page-specific descriptions and navigation context.
+- Improve inventory page context, branch cards, settings hierarchy and responsive behavior across workspace pages.
+- Keep all interactions inside the existing local demo boundary; do not imply that network operations are live.
+
+## Previous delivery increment — v0.5.7 UI/UX redesign
 
 - Establish a readable typography scale, stronger contrast and consistent component spacing across the application.
 - Remove the forced desktop-only viewport width and provide compact tablet/mobile navigation and responsive content grids.

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.8 — Complete workspace page design
+
+### Improved
+- Give Terminal, Remote Desktop and Help Center dedicated responsive workspace layouts instead of generic placeholder panels.
+- Add clear, non-operational connection previews for SSH/PowerShell, RDP/Winbox and the future secure session workflow.
+- Add searchable Help Center topic cards for inventory, monitoring, updates, security and reporting.
+- Standardize page descriptions, workspace status in the top bar and page-specific inventory search.
+- Improve device inventory context with matching-result counts and online/attention summaries.
+- Refine branch cards, settings layout, page hierarchy, hover feedback and responsive workspace layouts.
+- Make the Monitoring attention summary reflect the current demo inventory instead of a fixed number.
+
+### Notes
+- This is a UI/UX-only increment. Terminal and remote access remain disabled previews; no command or remote session is executed.
+
+
 ## 0.5.7 — UI/UX redesign
 
 ### Improved

@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useState} from 'react';
-import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi} from 'lucide-react';
+import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,ChevronRight,FileText,LifeBuoy,ArrowUpRight,Command,MonitorCheck,CircleHelp,Settings2} from 'lucide-react';
 type DeviceStatus='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:DeviceStatus;updated:string};
 type Job={id:string;name:string;target:string;status:'Completed'|'Running'|'Queued';created:string};
@@ -96,5 +96,43 @@ export function ReportsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) {
    <div className="table-scroll"><table><thead><tr><th>DEVICE</th><th>BRANCH</th><th>IP ADDRESS</th><th>STATUS</th></tr></thead><tbody>{devices.map(d=><tr key={d.id}><td><div className="device"><span><FileSpreadsheet/></span><div><b>{d.name}</b><small>{d.id} · {d.type}</small></div></div></td><td>{d.branch}</td><td><code>{d.ip}</code></td><td><label className={'pill '+d.status.toLowerCase()}><i/>{d.status}</label></td></tr>)}</tbody></table>{devices.length===0&&<div className="empty">No inventory records to report.</div>}</div>
   </section>
   <div className="demo"><ShieldCheck size={18}/><div><b>Local report export</b><small>CSV contains only current demo inventory. No server-side report or external data transfer is used.</small></div><span>DEMO</span></div>
+ </div>;
+}
+
+
+/* Phase 0 workspaces: designed previews with explicit non-operational states */
+export function TerminalPage() {
+ const targets=[{name:'Windows endpoints',detail:'PowerShell session · Windows Agent',icon:<Terminal/>,state:'Not connected'},{name:'Network infrastructure',detail:'SSH session · Router and switch CLI',icon:<Server/>,state:'Not connected'},{name:'Secure session broker',detail:'Credential vault and audited access',icon:<LockKeyhole/>,state:'Planned'}];
+ return <div className="workspace-page terminal-workspace">
+  <section className="workspace-hero">
+   <div className="workspace-hero-copy"><span className="workspace-kicker"><Terminal size={14}/> COMMAND WORKSPACE</span><h2>Secure terminal access</h2><p>A centralized command-line workspace for approved infrastructure operations. Session execution will be enabled after the backend, credential vault and endpoint integrations are implemented.</p><div className="workspace-hero-meta"><span><i/> Local preview</span><span><LockKeyhole size={13}/> No active sessions</span></div></div>
+   <div className="workspace-hero-art"><div className="terminal-window"><div className="terminal-window-bar"><i/><i/><i/><span>hf-terminal</span></div><div className="terminal-window-body"><span className="terminal-muted">HyperFamily Secure Shell</span><p><b>$</b> session status</p><p className="terminal-output">No active connection</p><p><b>$</b> <span className="terminal-cursor"/></p></div></div></div>
+  </section>
+  <div className="workspace-section-heading"><div><h3>Connection targets</h3><p>Available connection types planned for this workspace</p></div><span className="workspace-count">03 TYPES</span></div>
+  <div className="workspace-target-grid">{targets.map(target=><article className="panel workspace-target" key={target.name}><span className="workspace-target-icon">{target.icon}</span><div className="workspace-target-copy"><b>{target.name}</b><small>{target.detail}</small></div><span className="workspace-state">{target.state}</span></article>)}</div>
+  <section className="panel workspace-flow"><div className="panel-head"><div><h3>How a secure session will work</h3><p>Planned workflow · not active in this preview</p></div><span className="pill neutral">PLANNED</span></div><div className="workspace-steps"><div><span>01</span><b>Select a managed device</b><small>Choose a registered endpoint or network device</small></div><div><span>02</span><b>Authorize the session</b><small>Resolve credentials securely and apply access policy</small></div><div><span>03</span><b>Connect with audit trail</b><small>Open a session and record operator activity</small></div></div></section>
+  <div className="demo"><ShieldCheck size={18}/><div><b>Terminal is a non-operational preview</b><small>No SSH, PowerShell, WinRM, Telnet, command execution or credential retrieval is available in this build.</small></div><span>SAFE</span></div>
+ </div>;
+}
+export function RemoteDesktopPage() {
+ const methods=[{name:'Windows Remote Desktop',protocol:'RDP',detail:'Connect to managed Windows clients and checkout endpoints',icon:<Monitor/>},{name:'MikroTik Winbox',protocol:'WINBOX',detail:'Open router and wireless controller management sessions',icon:<Network/>},{name:'Support session',protocol:'HELPER',detail:'Launch an approved desktop support helper in the operator session',icon:<LifeBuoy/>}];
+ return <div className="workspace-page remote-workspace">
+  <section className="workspace-hero remote-hero"><div className="workspace-hero-copy"><span className="workspace-kicker"><Monitor size={14}/> REMOTE OPERATIONS</span><h2>Remote access center</h2><p>A single workspace for controlled remote support across branches. Connection launch, session authorization and audit logging are planned for a later implementation phase.</p><div className="workspace-hero-meta"><span><i/> Preview environment</span><span><LockKeyhole size={13}/> Session controls unavailable</span></div></div><div className="remote-hero-visual"><div className="remote-screen"><div className="remote-screen-top"><span/><span/><span/></div><div className="remote-screen-content"><div className="remote-screen-sidebar"/><div className="remote-screen-main"><i/><i/><i/><b>REMOTE SESSION</b></div></div></div><span className="remote-orbit orbit-one"/><span className="remote-orbit orbit-two"/></div></section>
+  <div className="workspace-section-heading"><div><h3>Connection methods</h3><p>Supported workflows planned for the remote operations module</p></div><span className="workspace-count">03 METHODS</span></div>
+  <div className="workspace-target-grid">{methods.map(method=><article className="panel workspace-target" key={method.protocol}><span className="workspace-target-icon">{method.icon}</span><div className="workspace-target-copy"><b>{method.name}</b><small>{method.detail}</small></div><span className="workspace-protocol">{method.protocol}</span></article>)}</div>
+  <section className="panel remote-security"><span className="remote-security-icon"><ShieldCheck/></span><div><b>Access control comes first</b><p>Remote sessions will require an explicitly selected target, protected credentials, operator authorization and an audit record. No remote session can be started from this preview.</p></div><span className="pill neutral">NOT CONNECTED</span></section>
+  <div className="demo"><ShieldCheck size={18}/><div><b>Remote access is not enabled</b><small>No RDP, Winbox, TeamViewer, remote desktop bridge or remote command is launched by this page.</small></div><span>SAFE</span></div>
+ </div>;
+}
+const helpArticles=[{category:'Getting started',title:'Understand the workspace',detail:'Navigation, dashboard indicators and the local demo environment',icon:<BookOpen/>},{category:'Inventory',title:'Manage branches and devices',detail:'Register branches, review equipment and use inventory filters',icon:<Server/>},{category:'Operations',title:'Monitoring and job center',detail:'Understand simulated health checks, jobs and notifications',icon:<Activity/>},{category:'Administration',title:'Software updates and settings',detail:'Select a release channel and manage local update preferences',icon:<Settings2/>},{category:'Security',title:'Remote access and credentials',detail:'Planned access controls, protected secrets and audit history',icon:<LockKeyhole/>},{category:'Reports',title:'Export inventory data',detail:'Create a CSV snapshot from the current local demo records',icon:<FileText/>}];
+export function HelpCenterPage() {
+ const [query,setQuery]=useState('');
+ const visible=helpArticles.filter(article=>(article.title+' '+article.detail+' '+article.category).toLowerCase().includes(query.trim().toLowerCase()));
+ return <div className="workspace-page help-workspace">
+  <section className="help-hero"><span className="workspace-kicker"><LifeBuoy size={14}/> HYPERFAMILY SUPPORT</span><h2>How can we help?</h2><p>Browse practical guidance for the current application preview.</p><label className="help-search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search help topics..." aria-label="Search help topics"/><kbd>{visible.length} TOPICS</kbd></label></section>
+  <div className="workspace-section-heading"><div><h3>Browse by topic</h3><p>Guides and reference topics for your workspace</p></div><span className="workspace-count">{visible.length} RESULTS</span></div>
+  <div className="help-article-grid">{visible.map(article=><article className="panel help-article" key={article.title}><span className="help-article-icon">{article.icon}</span><div><small>{article.category}</small><b>{article.title}</b><p>{article.detail}</p></div><ArrowUpRight size={16}/></article>)}</div>
+  {visible.length===0&&<div className="panel help-no-results"><Search size={22}/><b>No matching topics</b><small>Try another keyword or clear the search field.</small><button className="btn ghost" onClick={()=>setQuery('')}>Clear search</button></div>}
+  <section className="panel help-contact"><span><CircleHelp size={20}/></span><div><b>Need more detailed guidance?</b><p>The help center will expand with setup walkthroughs, troubleshooting guides and operational procedures as the corresponding modules are implemented.</p></div><span className="pill neutral">DOCUMENTATION PREVIEW</span></section>
  </div>;
 }
