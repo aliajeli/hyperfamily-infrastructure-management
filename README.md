@@ -2,7 +2,7 @@
 
 A LAN-first infrastructure management platform for Hyper Family branches.
 
-## Current delivery: Phase 0 UI Demo — v0.5.13
+## Current delivery: Phase 0 UI Demo — v0.5.14
 
 The current development line is `0.5.13`. The installable Windows x64 desktop prototype uses Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, logical topology preview, persistent local notification inbox, diagnostics, CSV reporting, editable local device inventory with compound filters, IPv4 and duplicate-IP validation, selectable device types, and a persistent branch registry, simulated monitoring, demo job center, animated page transitions, a searchable command palette (Ctrl+K), and the v0.5.7 readability redesign plus dedicated responsive Terminal, Remote Desktop and searchable Help Center workspaces in v0.5.8, and a redesigned branch topology, compact navigation, settings center and byte-level update download progress in v0.5.9, with the narrow viewport and overflow corrections in v0.5.11, and keyboard focus management for dialogs and the command palette in v0.5.13.
 

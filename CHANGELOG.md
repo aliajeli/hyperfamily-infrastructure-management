@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.14 — Accurate workstation information
+
+### Fixed
+- Remove hard-coded management workstation IP and application port values from Settings; they were not detected from the running system.
+- Show truthful desktop runtime, local profile storage and GitHub Releases update-service information.
+- Label updater failures explicitly as `UPDATE FAILED` instead of the generic update-service state.
+
+### Notes
+- Settings and UI accuracy refinement only; no backend, networking or live infrastructure operations were added.
+
+
 ## 0.5.13 — Keyboard-accessible dialogs and command navigation
 
 ### Improved
