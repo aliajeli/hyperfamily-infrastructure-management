@@ -15,7 +15,7 @@ Replace the Electron-only persistence bridge and browser demo persistence with a
 - Initial SQLite migration exists at `backend/db/migrations/0001_core.sql` and defines users, sessions, branches, devices, device ports and audit events.
 - Existing Electron main-process repository currently persists branch/device/manual switch-port data in the Electron user's application-data SQLite file.
 - React currently calls the Electron preload bridge for persistent operations; browser preview retains demo/localStorage behavior.
-- This is a migration starting point, not the completed web backend. No production NestJS HTTP API or browser authentication is currently implemented.
+- This is a migration starting point, not the completed web backend. A minimal NestJS HTTP runtime, loopback-only listener, SQLite provider and health endpoint now exist. Inventory REST endpoints and browser authentication are not yet implemented.
 
 ## API contract
 All application routes are versioned under `/api/v1`.

@@ -14,7 +14,7 @@
 | 6 | Hardening, release channels and operations | TODO |
 
 ## Current reality
-The repository currently has a React/Vite frontend hosted by Electron, Electron main-process SQLite CRUD, an initial SQLite schema and manual switch-port CRUD. It does not yet have the production NestJS API, browser authentication, Windows Service host or browser-based LAN deployment. The existing Electron installer is legacy and must not be represented as the web product.
+The repository currently has a React/Vite frontend hosted by Electron, Electron main-process SQLite CRUD, an initial SQLite schema and manual switch-port CRUD. The first NestJS loopback runtime slice and SQLite provider are now present; authenticated inventory endpoints, browser authentication, Windows Service host and browser-based LAN deployment remain incomplete. The existing Electron installer is legacy and must not be represented as the web product.
 
 ## Web migration delivery sequence
 1. **Architecture and release guardrails:** make the web target authoritative, stop automatic Electron installer publishing, preserve the current three-branch/one-PR workflow.

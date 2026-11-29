@@ -7,7 +7,7 @@ The production product is a browser-based LAN web application. Electron is a Pha
 - React + TypeScript + Vite renders the frontend.
 - The current packaged prototype still hosts that frontend in Electron.
 - SQLite CRUD currently runs in the Electron main process through a narrow preload bridge.
-- The repository contains the initial SQLite schema, but does not yet contain a production NestJS HTTP API, Windows Service host, browser authentication flow, LAN HTTPS endpoint, or web deployment installer.
+- The repository contains the initial SQLite schema, but now contains the first loopback-only NestJS runtime slice and SQLite connection/migration bootstrap, but does not yet contain the inventory REST API, Windows Service host, browser authentication flow, LAN HTTPS endpoint, or web deployment installer.
 - The browser preview is not equivalent to the production web application; some persistence still uses demo/local browser storage.
 
 ## Target production topology

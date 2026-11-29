@@ -1,14 +1,13 @@
-import { Controller, Get, Inject } from '@nestjs/common';
-import type Database from 'better-sqlite3';
-import { DATABASE } from '../database/database.constants';
+import { Controller, Get } from '@nestjs/common';
+import { DatabaseService } from '../database/database.service';
 
 @Controller('health')
 export class HealthController {
-  constructor(@Inject(DATABASE) private readonly database: Database.Database) {}
+  constructor(private readonly database: DatabaseService) {}
 
   @Get()
   getHealth(): { status: 'ok'; database: 'ready' } {
-    this.database.prepare('SELECT 1').get();
+    this.database.connection.prepare('SELECT 1').get();
     return { status: 'ok', database: 'ready' };
   }
 }
