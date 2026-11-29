@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import cookieParser from 'cookie-parser';
 
 async function bootstrap(): Promise<void> {
   const host = process.env.HYPERFAMILY_HOST ?? '127.0.0.1';
@@ -17,6 +18,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'] });
+  app.use(cookieParser());
   app.enableShutdownHooks();
   await app.listen(port, host);
 }

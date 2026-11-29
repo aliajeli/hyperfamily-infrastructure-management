@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Req, Res, UseGuards, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
@@ -14,8 +14,8 @@ export class AuthController {
   status() { return this.auth.bootstrapStatus(); }
 
   @Post('bootstrap')
-  async bootstrap(@Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
-    this.assertSameOrigin(body, undefined);
+  async bootstrap(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
+    this.assertSameOrigin(request);
     const user = await this.auth.bootstrap(body.username ?? '', body.password ?? '');
     const session = await this.auth.login(user.username, body.password ?? '');
     response.cookie(COOKIE, session.token, cookieOptions);
@@ -23,7 +23,8 @@ export class AuthController {
   }
 
   @Post('login')
-  async login(@Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
+  async login(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
+    this.assertSameOrigin(request);
     const session = await this.auth.login(body.username ?? '', body.password ?? '');
     response.cookie(COOKIE, session.token, cookieOptions);
     return { user: session.user, expiresAt: session.expiresAt };
@@ -32,6 +33,7 @@ export class AuthController {
   @Post('logout')
   @UseGuards(SessionGuard)
   logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    this.assertSameOrigin(request);
     this.auth.logout(request.cookies?.[COOKIE]);
     response.clearCookie(COOKIE, { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/' });
     return { success: true };
@@ -43,8 +45,14 @@ export class AuthController {
     return (request as Request & { user: { id: string; username: string } }).user;
   }
 
-  private assertSameOrigin(_body: unknown, _request: unknown): void {
-    // Bootstrap is only reachable on loopback in this phase. Strict origin
-    // enforcement is added with the browser frontend/CSRF middleware before LAN exposure.
+  private assertSameOrigin(request: Request): void {
+    const origin = request.get('origin');
+    if (!origin) return; // Non-browser local clients may omit Origin.
+    const expected = `${request.protocol}://${request.get('host')}`;
+    if (origin !== expected) {
+      const error = new Error('Cross-origin request rejected.');
+      Object.assign(error, { status: 403 });
+      throw error;
+    }
   }
 }
