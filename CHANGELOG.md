@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3 — Persistent demo notifications
+
+### Improved
+- Preserve notification read/unread state in the local application profile when navigating between pages or restarting the app.
+- Keep notification persistence local to the current Electron profile; no backend or external service is used.
+
+
 ## 0.5.2 — Update status and version accuracy
 
 ### Improved
