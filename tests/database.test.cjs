@@ -94,3 +94,75 @@ test('reset restores sample branches', t => {
   assert.equal(result.reset, true);
   assert.equal(result.branches.length, DEFAULT_BRANCHES.length);
 });
+
+
+test('creates, lists, updates and persists devices across database reopen', t => {
+  const f = fixture();
+  t.after(() => { try { f.database.close(); } catch {} fs.rmSync(f.directory, { recursive: true, force: true }); });
+  const created = f.database.saveDevice({ id: '', name: 'Core Router', type: 'Router', branch: 'Tehran Central', ip: '172.18.168.1', status: 'Online', vendor: 'MikroTik', model: 'RB4011' });
+  assert.equal(created.id, 'DM-001');
+  assert.equal(created.type, 'Router');
+  assert.equal(created.vendor, 'MikroTik');
+  assert.equal(f.database.listDevices().length, 1);
+  f.database.saveDevice({ ...created, name: 'Core Router Updated', status: 'Warning' });
+  f.database.close();
+  const reopened = createDatabase({ databasePath: f.databasePath, migrationPath: path.join(__dirname, '..', 'backend', 'db', 'migrations', '0001_core.sql') });
+  assert.equal(reopened.listDevices()[0].name, 'Core Router Updated');
+  assert.equal(reopened.listDevices()[0].status, 'Warning');
+  reopened.close();
+});
+test('rejects devices assigned to an unknown branch and duplicate IP addresses', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  assert.throws(() => f.database.saveDevice({ name: 'Invalid', type: 'Client', branch: 'Missing Branch', ip: '172.18.1.1' }), /registered branch/i);
+  f.database.saveDevice({ name: 'Router A', type: 'Router', branch: 'Tehran Central', ip: '172.18.1.1' });
+  assert.throws(() => f.database.saveDevice({ name: 'Router B', type: 'Router', branch: 'Karaj', ip: '172.18.1.1' }), /already assigned/i);
+});
+test('validates device type, status, IPv4 address and management VLAN', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const base = { name: 'Test device', type: 'Router', branch: 'Tehran Central', ip: '172.18.1.2', status: 'Online' };
+  assert.throws(() => f.database.saveDevice({ ...base, type: 'Unknown Device Type' }), /unsupported device type/i);
+  assert.throws(() => f.database.saveDevice({ ...base, status: 'Broken' }), /unsupported device status/i);
+  assert.throws(() => f.database.saveDevice({ ...base, ip: '999.1.1.1' }), /valid IPv4/i);
+  assert.throws(() => f.database.saveDevice({ ...base, managementVlan: 4095 }), /VLAN/i);
+});
+test('enforces valid parent device and same-branch relationships', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const parent = f.database.saveDevice({ name: 'NVR', type: 'NVR', branch: 'Tehran Central', ip: '172.18.2.1' });
+  assert.throws(() => f.database.saveDevice({ name: 'Camera', type: 'Camera', branch: 'Karaj', ip: '172.18.2.2', parentDeviceId: parent.id }), /same branch/i);
+  const camera = f.database.saveDevice({ name: 'Camera', type: 'Camera', branch: 'Tehran Central', ip: '172.18.2.2', parentDeviceId: parent.id });
+  assert.equal(camera.parentDeviceId, parent.id);
+  assert.equal(f.database.deleteDevice(parent.id).deleted, true);
+  assert.equal(f.database.listDevices().find(device => device.id === camera.id).parentDeviceId, '');
+});
+test('imports legacy browser devices exactly once', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const legacy = [{ id: 'RT-001', name: 'Legacy Router', type: 'Router', branch: 'Tehran Central', ip: '172.18.3.1', status: 'Online' }];
+  assert.deepEqual(f.database.importLegacyDevices(legacy), { imported: true, count: 1 });
+  assert.equal(f.database.listDevices()[0].name, 'Legacy Router');
+  assert.deepEqual(f.database.importLegacyDevices([{ ...legacy[0], name: 'Stale Browser Value' }]), { imported: false, count: 1 });
+  assert.equal(f.database.listDevices()[0].name, 'Legacy Router');
+});
+test('records device create, update and delete operations in the audit log', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const device = f.database.saveDevice({ name: 'Audit Router', type: 'Router', branch: 'Tehran Central', ip: '172.18.4.1' });
+  f.database.saveDevice({ ...device, name: 'Audit Router Updated' });
+  f.database.deleteDevice(device.id);
+  const raw = new Database(f.databasePath);
+  const actions = raw.prepare('SELECT action FROM audit_events WHERE entity_type = ? ORDER BY created_at, rowid').all('device').map(row => row.action);
+  raw.close();
+  assert.deepEqual(actions, ['device.created', 'device.updated', 'device.deleted']);
+});
+test('resets persistent devices to the supplied demo inventory', t => {
+  const f = fixture();
+  t.after(() => f.close());
+  f.database.saveDevice({ name: 'Temporary Router', type: 'Router', branch: 'Tehran Central', ip: '172.18.5.1' });
+  const restored = f.database.resetDevices([{ id: 'RT-001', name: 'Sample Router', type: 'Router', branch: 'Tehran Central', ip: '172.18.5.2', status: 'Online' }]);
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].id, 'RT-001');
+  assert.equal(restored[0].name, 'Sample Router');
+});

@@ -22,7 +22,7 @@
 - Keep device records, monitoring and operational workflows in DEMO mode until their repositories, authentication and integration tests are implemented; no live device operations are enabled.
 
 ## Phase 1 delivery sequence
-1. Extend the SQLite repository to devices and manual switch ports, then implement the typed service boundary and migration runner hardening.
+1. Extend the SQLite repository to manually maintained switch ports, then implement the typed service boundary and migration runner hardening.
 2. Implement one-time administrator bootstrap, Argon2id login, secure session cookies, logout/revocation, origin validation and rate limiting.
 3. Implement authenticated branch, device and manual port services plus audit events.
 4. Add typed frontend service adapters and integration tests; keep the demo adapter available until explicit cutover.

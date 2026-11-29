@@ -86,6 +86,11 @@ function registerDatabaseHandlers() {
   ipcMain.handle('db:branches:delete', (event, id) => { assertDatabaseSender(event); return database.deleteBranch(id); });
   ipcMain.handle('db:branches:reset', event => { assertDatabaseSender(event); return database.resetBranches(); });
   ipcMain.handle('db:branches:import-legacy', (event, records) => { assertDatabaseSender(event); return database.importLegacyBranches(records); });
+  ipcMain.handle('db:devices:list', event => { assertDatabaseSender(event); return database.listDevices(); });
+  ipcMain.handle('db:devices:save', (event, device) => { assertDatabaseSender(event); return database.saveDevice(device); });
+  ipcMain.handle('db:devices:delete', (event, id) => { assertDatabaseSender(event); return database.deleteDevice(id); });
+  ipcMain.handle('db:devices:import-legacy', (event, records) => { assertDatabaseSender(event); return database.importLegacyDevices(records); });
+  ipcMain.handle('db:devices:reset', (event, records) => { assertDatabaseSender(event); return database.resetDevices(records); });
   ipcMain.handle('db:status', event => { assertDatabaseSender(event); return database.getStatus(); });
 }
 

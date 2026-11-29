@@ -151,14 +151,93 @@ function createDatabase({ databasePath, migrationPath }) {
     })();
     return { reset: true, branches: listBranches() };
   }
+
+  const deviceTypeMap = { Router:'router', Switch:'switch', 'Access Point':'access_point', NVR:'nvr', Camera:'camera', Checkout:'checkout', Client:'client', POS:'pos', Server:'server', Printer:'printer', Scale:'scale', PDA:'pda', Other:'other' };
+  const deviceTypeLabels = Object.fromEntries(Object.entries(deviceTypeMap).map(([label, value]) => [value, label]));
+  const deviceStatusMap = { Online:'online', Warning:'warning', Offline:'offline', Maintenance:'maintenance', Unknown:'unknown' };
+  const deviceStatusLabels = { online:'Online', warning:'Warning', offline:'Offline', maintenance:'Maintenance', unknown:'Unknown' };
+  function normalizeDevice(input, fallbackId) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Device payload is invalid.');
+    const id = cleanText(input.id || fallbackId || '', 'Device ID', 48);
+    if (!/^[A-Za-z0-9._-]{1,48}$/.test(id)) throw new Error('Device ID contains unsupported characters.');
+    const branchName = cleanText(input.branch || '', 'Device branch', 120);
+    const branch = db.prepare('SELECT id FROM branches WHERE name = ? COLLATE NOCASE').get(branchName);
+    if (!branch) throw new Error('Device must reference a registered branch.');
+    const rawType = cleanText(input.type || 'Other', 'Device type', 40);
+    const deviceType = deviceTypeMap[rawType] || (Object.values(deviceTypeMap).includes(rawType) ? rawType : null);
+    if (!deviceType) throw new Error('Unsupported device type.');
+    const rawStatus = cleanText(input.status || 'Unknown', 'Device status', 24);
+    const status = deviceStatusMap[rawStatus] || (['online','warning','offline','maintenance','unknown'].includes(rawStatus) ? rawStatus : null);
+    if (!status) throw new Error('Unsupported device status.');
+    const name = cleanText(input.name, 'Device name', 160);
+    const ip = cleanText(input.ip || input.managementIp || '', 'Management IP', 45);
+    if (!name) throw new Error('Device name is required.');
+    if (ip) { const parts=ip.split('.'); if(parts.length!==4||!parts.every(part=>/^\d{1,3}$/.test(part)&&Number(part)>=0&&Number(part)<=255)) throw new Error('Management IP must be a valid IPv4 address.'); }
+    const hostname=cleanText(input.hostname||'','Hostname',160), vendor=cleanText(input.vendor||'','Vendor',100), model=cleanText(input.model||'','Model',120);
+    const macAddress=cleanText(input.macAddress||'','MAC address',32), location=cleanText(input.location||'','Location',160), notes=cleanText(input.notes||'','Notes',1000);
+    const vlan=input.managementVlan===''||input.managementVlan==null?null:Number(input.managementVlan);
+    if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094))throw new Error('Management VLAN must be between 1 and 4094.');
+    const parentDeviceId=cleanText(input.parentDeviceId||'','Parent device ID',48)||null;
+    if(parentDeviceId===id)throw new Error('A device cannot be its own parent.');
+    if(parentDeviceId){const parent=db.prepare('SELECT id,branch_id FROM devices WHERE id=?').get(parentDeviceId);if(!parent)throw new Error('Parent device was not found.');if(parent.branch_id!==branch.id)throw new Error('Parent and child devices must belong to the same branch.');}
+    return {id,branchId:branch.id,parentDeviceId,deviceType,name,hostname,vendor,model,ip,macAddress,vlan,location,status,notes};
+  }
+  function mapDevice(row){return {id:row.id,name:row.name,type:deviceTypeLabels[row.device_type]||row.device_type,branch:row.branch_name,ip:row.management_ip,status:deviceStatusLabels[row.status]||'Unknown',updated:row.updated_at,hostname:row.hostname,vendor:row.vendor,model:row.model,macAddress:row.mac_address,managementVlan:row.management_vlan,location:row.location,parentDeviceId:row.parent_device_id||'',notes:row.notes};}
+  const deviceSelect='SELECT d.*, b.name AS branch_name FROM devices d JOIN branches b ON b.id=d.branch_id';
+  const listDevices=()=>db.prepare(deviceSelect+' ORDER BY d.name COLLATE NOCASE,d.id').all().map(mapDevice);
+  function nextDeviceId(){const ids=new Set(db.prepare('SELECT id FROM devices').all().map(row=>row.id));let index=1;while(ids.has('DM-'+String(index).padStart(3,'0')))index++;return 'DM-'+String(index).padStart(3,'0');}
+  function saveDevice(input){
+    const id=cleanText(input&&input.id||'','Device ID',48)||nextDeviceId(), device=normalizeDevice({...input,id});
+    const duplicateIp=device.ip&&db.prepare('SELECT id FROM devices WHERE management_ip=? AND id<>?').get(device.ip,id);
+    if(duplicateIp)throw new Error('This IP address is already assigned to another device.');
+    const existing=db.prepare('SELECT id FROM devices WHERE id=?').get(id);
+    db.transaction(()=>{
+      db.prepare(`INSERT INTO devices (id,branch_id,parent_device_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes,updated_at)
+      VALUES (@id,@branchId,@parentDeviceId,@deviceType,@name,@hostname,@vendor,@model,@ip,@macAddress,@vlan,@location,@status,@notes,@updatedAt)
+      ON CONFLICT(id) DO UPDATE SET branch_id=excluded.branch_id,parent_device_id=excluded.parent_device_id,device_type=excluded.device_type,name=excluded.name,hostname=excluded.hostname,vendor=excluded.vendor,model=excluded.model,management_ip=excluded.management_ip,mac_address=excluded.mac_address,management_vlan=excluded.management_vlan,location=excluded.location,status=excluded.status,notes=excluded.notes,updated_at=excluded.updated_at`)
+      .run({...device,updatedAt:new Date().toISOString()});
+      db.prepare('INSERT INTO audit_events (id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?)')
+      .run(crypto.randomUUID(),existing?'device.updated':'device.created','device',id,JSON.stringify({name:device.name,type:device.deviceType,branchId:device.branchId}));
+    })();
+    return mapDevice(db.prepare(deviceSelect+' WHERE d.id=?').get(id));
+  }
+  function deleteDevice(id){
+    const cleanId=cleanText(id,'Device ID',48), existing=db.prepare('SELECT id,name FROM devices WHERE id=?').get(cleanId);
+    if(!existing)return {deleted:false,reason:'not_found'};
+    db.transaction(()=>{db.prepare('DELETE FROM devices WHERE id=?').run(cleanId);db.prepare('INSERT INTO audit_events (id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?)').run(crypto.randomUUID(),'device.deleted','device',cleanId,JSON.stringify({name:existing.name}));})();
+    return {deleted:true};
+  }
+  function importLegacyDevices(records){
+    const marker=db.prepare('SELECT version FROM schema_migrations WHERE version=?').get('0003_legacy_device_import');
+    if(marker)return {imported:false,count:listDevices().length};
+    if(records!==null&&!Array.isArray(records))throw new Error('Legacy device data must be an array or null.');
+    const normalized=records===null?null:records.map((record,index)=>normalizeDevice(record,record.id||'DM-'+String(index+1).padStart(3,'0')));
+    const ids=new Set(),ips=new Set();
+    for(const device of normalized||[]){if(ids.has(device.id))throw new Error('Legacy device data contains duplicate IDs.');if(device.ip&&ips.has(device.ip))throw new Error('Legacy device data contains duplicate IP addresses.');ids.add(device.id);if(device.ip)ips.add(device.ip);}
+    db.transaction(()=>{
+      if(normalized!==null){db.prepare('DELETE FROM devices').run();for(const d of normalized)db.prepare('INSERT INTO devices (id,branch_id,parent_device_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes) VALUES (@id,@branchId,@parentDeviceId,@deviceType,@name,@hostname,@vendor,@model,@ip,@macAddress,@vlan,@location,@status,@notes)').run(d);}
+      db.prepare('INSERT INTO audit_events (id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?)').run(crypto.randomUUID(),'device.legacy_import','device','all',JSON.stringify({importedCount:normalized?normalized.length:0}));
+      db.prepare('INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)').run('0003_legacy_device_import');
+    })();
+    return {imported:normalized!==null,count:listDevices().length};
+  }
+  function resetDevices(records){
+    if(!Array.isArray(records))throw new Error('Reset device data must be an array.');
+    const normalized=records.map((record,index)=>normalizeDevice(record,record.id||'DM-'+String(index+1).padStart(3,'0')));
+    const ids=new Set(),ips=new Set();for(const d of normalized){if(ids.has(d.id))throw new Error('Reset device data contains duplicate IDs.');if(d.ip&&ips.has(d.ip))throw new Error('Reset device data contains duplicate IP addresses.');ids.add(d.id);if(d.ip)ips.add(d.ip);}
+    db.transaction(()=>{db.prepare('DELETE FROM devices').run();for(const d of normalized)db.prepare('INSERT INTO devices (id,branch_id,parent_device_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes) VALUES (@id,@branchId,@parentDeviceId,@deviceType,@name,@hostname,@vendor,@model,@ip,@macAddress,@vlan,@location,@status,@notes)').run(d);db.prepare('INSERT INTO audit_events (id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?)').run(crypto.randomUUID(),'device.demo_reset','device','all',JSON.stringify({restoredCount:normalized.length}));})();
+    return listDevices();
+  }
+
   function getStatus() {
     return {
       ready: true, engine: 'SQLite',
       journalMode: db.pragma('journal_mode', { simple: true }),
       foreignKeys: db.pragma('foreign_keys', { simple: true }) === 1,
-      branchCount: db.prepare('SELECT COUNT(*) AS count FROM branches').get().count
+      branchCount: db.prepare('SELECT COUNT(*) AS count FROM branches').get().count,
+      deviceCount: db.prepare('SELECT COUNT(*) AS count FROM devices').get().count
     };
   }
-  return { listBranches, saveBranch, deleteBranch, resetBranches, importLegacyBranches, getStatus, close: () => db.close() };
+  return { listBranches, saveBranch, deleteBranch, resetBranches, importLegacyBranches, listDevices, saveDevice, deleteDevice, importLegacyDevices, resetDevices, getStatus, close: () => db.close() };
 }
 module.exports = { createDatabase, DEFAULT_BRANCHES };

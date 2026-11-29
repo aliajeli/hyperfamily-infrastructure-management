@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.2 — Persistent SQLite device inventory
+
+### Added
+- Move device inventory list, create, update and delete operations into the local SQLite database through the Electron main-process repository and restricted preload IPC.
+- Import the existing browser device inventory once using the `0003_legacy_device_import` marker after the branch registry has been migrated.
+- Enforce registered branch references, supported device types and statuses, IPv4 validation, unique management IP assignments, management VLAN bounds and same-branch parent-device relationships.
+- Persist vendor, model, hostname, MAC address, management VLAN, location, notes and optional parent-device references for future inventory form expansion.
+- Record device create, update, delete, legacy import and demo reset operations in the audit ledger.
+- Reset persistent device records together with the existing sample branch registry and keep browser preview behavior available.
+- Add repository tests for device CRUD, reopen persistence, validation, parent relationships, one-time import, audit history and reset behavior.
+
+### Notes
+- Device status values remain manually maintained demo/inventory values; this increment does not introduce monitoring, SNMP, discovery, ping, MikroTik API, NVR API or Agent communication.
+- The existing schema is reused; no destructive table rebuild or data migration is required.
+
+
 ## 0.6.1 — Persistent SQLite branch registry
 
 ### Added

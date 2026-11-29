@@ -5,6 +5,11 @@ contextBridge.exposeInMainWorld('hyperfamilyDatabase', {
   deleteBranch: id => ipcRenderer.invoke('db:branches:delete', id),
   resetBranches: () => ipcRenderer.invoke('db:branches:reset'),
   importLegacyBranches: records => ipcRenderer.invoke('db:branches:import-legacy', records),
+  listDevices: () => ipcRenderer.invoke('db:devices:list'),
+  saveDevice: device => ipcRenderer.invoke('db:devices:save', device),
+  deleteDevice: id => ipcRenderer.invoke('db:devices:delete', id),
+  importLegacyDevices: records => ipcRenderer.invoke('db:devices:import-legacy', records),
+  resetDevices: records => ipcRenderer.invoke('db:devices:reset', records),
   getStatus: () => ipcRenderer.invoke('db:status')
 });
 contextBridge.exposeInMainWorld('hyperfamilyUpdates', {

@@ -14,7 +14,7 @@ Replace Phase 0 browser-local demo persistence with a local, authenticated backe
 
 ## Implemented runtime slice — v0.6.1
 
-The packaged Electron application now opens `hyperfamily.sqlite` in the per-user application data directory. `better-sqlite3` runs in the Electron main process; the renderer accesses a narrow context-isolated preload API. The branch registry supports list/create/update/delete, one-time sample seeding, one-time import of existing browser branch records, duplicate-name validation, audit events and foreign-key deletion protection. The browser-only Vite preview retains the local demo adapter. Automated tests run with `npm test`. Device inventory, authentication and monitoring are not yet connected to this database.
+The packaged Electron application now opens `hyperfamily.sqlite` in the per-user application data directory. `better-sqlite3` runs in the Electron main process; the renderer accesses a narrow context-isolated preload API. The branch registry and device inventory support list/create/update/delete, one-time sample seeding/import, validation, audit events and foreign-key protection. Device records reference registered branches and can optionally reference a parent device in the same branch. Device types, statuses, IPv4 addresses, duplicate management IPs and management VLAN values are validated in the main process. The browser-only Vite preview retains the local demo adapter. Automated repository tests run with `npm test`. Authentication, switch-port CRUD and live monitoring are not yet connected to this database.
 
 ## Initial database migration
 The first migration at backend/db/migrations/0001_core.sql establishes:
@@ -47,12 +47,12 @@ All application routes are versioned under /api/v1.
 Every route except health, bootstrap-status, bootstrap (only while uninitialized), and login requires a valid session. Mutations are validated server-side and written transactionally. Branch deletion is rejected while devices reference the branch. All mutations produce audit events without recording secrets.
 
 ## Delivery sequence
-1. Land and review the core schema and API contract (this increment).
-2. Add the NestJS runtime, configuration validation, SQLite connection, Drizzle schema and migration runner.
-3. Implement first-run bootstrap, login/logout, session expiry/revocation, origin checks and rate limiting.
-4. Implement branch/device/port repositories and authenticated REST endpoints.
-5. Introduce typed frontend service adapters; retain the current demo adapter until the real API passes integration tests.
-6. Migrate demo data deliberately; never silently upload or overwrite local demo records.
+1. Land and review the core schema and API contract.
+2. Implement persistent branch and device repositories with one-time legacy import and automated tests.
+3. Implement manual device-port CRUD and typed service boundaries.
+4. Add the NestJS runtime, configuration validation, SQLite connection, Drizzle schema and migration runner.
+5. Implement first-run bootstrap, login/logout, session expiry/revocation, origin checks and rate limiting.
+6. Implement authenticated branch/device/port services and frontend adapters; retain demo preview behavior until integration tests pass.
 
 ## Acceptance criteria
 - Migrations are repeatable, ordered and transactional; foreign keys are enabled on every connection.
