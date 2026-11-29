@@ -19,11 +19,11 @@ npm run dev
 
 ## Windows x64 installer and automatic updates
 
-Feature commits on `main`, `beta`, and `develop` publish channel-specific GitHub releases with NSIS installers, update metadata and blockmaps. In Settings, choose Main (stable), Beta (preview), or Develop (latest), check manually, download on demand, and restart to install. Automatic checks run at startup and every 60 minutes when enabled. Channel choice and auto-check preference persist locally.
+Every code push to `main`, `beta`, or `develop` publishes a channel-specific GitHub release with the NSIS installer, update metadata and blockmaps. Documentation-only changes excluded by the workflow do not trigger a build. A manually dispatched run publishes only when `publish_release` is enabled. In Settings, choose Main (stable), Beta (preview), or Develop (latest), check manually, download on demand, and restart to install. Automatic checks run at startup and every 60 minutes when enabled. Channel choice and auto-check preference persist locally.
 
-The updater requires the client to reach GitHub Releases. If the workstation is offline or GitHub is blocked, the application continues to work on its installed version and retries on a later launch. `beta` and `main` builds remain artifact-only and do not enter the develop update channel.
+The updater requires the client to reach GitHub Releases. If the workstation is offline or GitHub is blocked, the application continues to work on its installed version and retries on a later launch. Each branch publishes only to its matching update channel.
 
-The CI workflow creates the prerelease using electron-builder's GitHub publisher; it does not rely on a separate tag-triggered release workflow. The manual recovery workflow only builds a selected tag into a downloadable Actions artifact.
+The CI workflow creates the release using electron-builder's GitHub publisher; it does not rely on a separate tag-triggered release workflow. `develop` and `beta` releases are prereleases; `main` releases are stable. The manual recovery workflow only builds a selected tag into a downloadable Actions artifact.
 
 ## Branch policy
 
