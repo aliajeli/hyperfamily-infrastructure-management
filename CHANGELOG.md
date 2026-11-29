@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.19 — Interaction reliability and updater feedback
+
+### Improved
+- Prevent an earlier toast timeout from dismissing a newer notification.
+- Handle update check, download and install promise failures in the UI and surface actionable error state instead of unhandled rejections.
+- Revert the automatic update toggle when persisting the preference fails.
+- Prevent update actions from being triggered in incompatible updater states and improve busy-state feedback.
+
+### Notes
+- UI/UX reliability only; no live monitoring or remote network operations were introduced.
+
 ## 0.5.18 — Data-driven dashboard and responsive interaction polish
 
 ### Improved
