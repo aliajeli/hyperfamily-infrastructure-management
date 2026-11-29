@@ -24,3 +24,5 @@ jobs:
         run: npm test
       - name: Validate frontend TypeScript and production build
         run: npm run build
+      - name: Build NestJS backend
+        run: npm run backend:build
