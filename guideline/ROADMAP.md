@@ -14,7 +14,7 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.4 Demo
+## Current delivery increment — v0.5.5 Demo
 
 - Provide selectable Main, Beta, and Develop update channels with persisted preferences.
 - Check for updates at startup and every 60 minutes when automatic checks are enabled; allow manual checks, operator-triggered downloads, and explicit restart/install.
@@ -24,6 +24,9 @@
 - Preserve notification read/unread state in the local application profile.
 - Generate collision-free demo device IDs after record deletions.
 - Validate persisted demo inventory records before rendering and tolerate local storage write failures.
+- Validate IPv4 syntax and prevent duplicate IP assignment when adding or editing demo devices.
+- Require device name and branch; normalize entered values before saving.
+- Select device type when adding inventory records.
 - Preserve the Phase 0 boundary: inventory and operations remain local demo data, with no live device or network actions.
 
 ## Previous increment — v0.3.0 Demo

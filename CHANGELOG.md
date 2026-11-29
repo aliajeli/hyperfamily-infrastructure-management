@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.5 — Inventory form validation
+
+### Improved
+- Validate IPv4 addresses before adding or editing a demo device.
+- Prevent assigning an IP address already used by another inventory record.
+- Require a non-empty device name and branch, and trim user-entered values before saving.
+- Allow selecting the device type directly in the Add Device dialog.
+- Reuse one device-type catalog across add and edit forms.
+
+
 ## 0.5.4 — Inventory data integrity
 
 ### Fixed
