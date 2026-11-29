@@ -14,7 +14,15 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.6 Demo
+## Current delivery increment — v0.5.7 UI/UX redesign
+
+- Establish a readable typography scale, stronger contrast and consistent component spacing across the application.
+- Remove the forced desktop-only viewport width and provide compact tablet/mobile navigation and responsive content grids.
+- Reduce avoidable vertical scrolling by tightening dashboard and page-section spacing while preserving information hierarchy.
+- Keep Add Device scoped to the Devices page and Add Branch scoped to the Branches page; route dashboard inventory shortcuts to the Devices page.
+- Preserve all current demo behavior and clearly communicate that operational data remains simulated.
+
+## Previous delivery increment — v0.5.6 Demo
 
 - Provide selectable Main, Beta, and Develop update channels with persisted preferences.
 - Check for updates at startup and every 60 minutes when automatic checks are enabled; allow manual checks, operator-triggered downloads, and explicit restart/install.

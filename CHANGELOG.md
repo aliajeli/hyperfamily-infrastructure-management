@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.7 — UI/UX redesign
+
+### Improved
+- Rework the application visual hierarchy with a consistent typography scale, higher contrast, clearer spacing and more legible controls.
+- Replace the forced 1024px minimum viewport with responsive layouts for desktop, tablet and narrow screens.
+- Keep the navigation rail available while scrolling and make the application header sticky.
+- Reduce unnecessary vertical space in dashboard cards, charts, banners and page sections.
+- Restrict the global Add Device action to the Devices page and Add Branch to the Branches page.
+- Replace the dashboard's duplicate Add Device shortcut with a direct route to device inventory.
+
+### Notes
+- This increment is a visual and interaction redesign only. It does not introduce backend, database or live network functionality.
+
+
 ## 0.5.6 — Branch registry management
 
 ### Added
