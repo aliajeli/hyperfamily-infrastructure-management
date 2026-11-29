@@ -14,7 +14,14 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.11 narrow viewport and responsive layout corrections
+## Current delivery increment — v0.5.12 accessible dialog and status feedback
+
+- Add labelled dialog semantics and accessible close controls to branch and device editors.
+- Announce update status and application feedback through polite live regions.
+- Expose selected navigation and update channel state to assistive technology.
+- Improve keyboard focus visibility, touch targets and Windows high-contrast rendering.
+
+## Previous delivery increment — v0.5.11 narrow viewport and responsive layout corrections
 
 - Remove the fixed desktop minimum width and support viewports down to 320px.
 - Keep data tables horizontally scrollable within their panels without causing page-level overflow.

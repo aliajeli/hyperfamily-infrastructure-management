@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.12 — Accessible dialog and status feedback
+
+### Improved
+- Expose add/edit dialogs with dialog semantics and programmatic accessible names.
+- Label icon-only dialog close controls for assistive technology.
+- Announce updater state changes and transient application feedback through polite live regions.
+- Expose the selected update channel and current navigation destination to assistive technology.
+- Give the automatic update toggle an explicit accessible name and improve keyboard focus and touch targets.
+- Add forced-colors focus and status treatments.
+
+### Notes
+- UI accessibility refinement only; no backend or live infrastructure operations were added.
+
 ## 0.5.11 — Narrow viewport and responsive layout corrections
 
 ### Fixed

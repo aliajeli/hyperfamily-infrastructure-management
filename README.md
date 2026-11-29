@@ -2,9 +2,9 @@
 
 A LAN-first infrastructure management platform for Hyper Family branches.
 
-## Current delivery: Phase 0 UI Demo — v0.5.11
+## Current delivery: Phase 0 UI Demo — v0.5.12
 
-The current development line is `0.5.11`. The installable Windows x64 desktop prototype uses Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, logical topology preview, persistent local notification inbox, diagnostics, CSV reporting, editable local device inventory with compound filters, IPv4 and duplicate-IP validation, selectable device types, and a persistent branch registry, simulated monitoring, demo job center, animated page transitions, a searchable command palette (Ctrl+K), and the v0.5.7 readability redesign plus dedicated responsive Terminal, Remote Desktop and searchable Help Center workspaces in v0.5.8, and a redesigned branch topology, compact navigation, settings center and byte-level update download progress in v0.5.9, with the narrow viewport and overflow corrections in v0.5.11.
+The current development line is `0.5.12`. The installable Windows x64 desktop prototype uses Electron, React, TypeScript and Vite. It includes a dashboard, branch overview, device inventory, logical topology preview, persistent local notification inbox, diagnostics, CSV reporting, editable local device inventory with compound filters, IPv4 and duplicate-IP validation, selectable device types, and a persistent branch registry, simulated monitoring, demo job center, animated page transitions, a searchable command palette (Ctrl+K), and the v0.5.7 readability redesign plus dedicated responsive Terminal, Remote Desktop and searchable Help Center workspaces in v0.5.8, and a redesigned branch topology, compact navigation, settings center and byte-level update download progress in v0.5.9, with the narrow viewport and overflow corrections in v0.5.11.
 
 **Important:** this is not yet the production infrastructure management service. All device data and operational results are simulated. The Phase 0 app does not execute ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, remote commands, network discovery or external notification delivery. Demo inventory is stored in the local Electron browser profile, not the planned SQLite production database.
 

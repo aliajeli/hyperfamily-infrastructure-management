@@ -504,3 +504,24 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
  .metric-head{font-size:8px}
  .metric>strong{font-size:21px}
 }
+
+
+/* v0.5.12 — accessible dialog and status feedback refinements */
+button, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+ outline: 2px solid #008f9d;
+ outline-offset: 3px;
+}
+[aria-disabled="true"], button:disabled { cursor: not-allowed; }
+@media(max-width:640px){
+ .modal-head>button { width:36px; height:36px; flex:0 0 36px; display:grid; place-items:center; }
+ .modal-actions .btn { min-height:38px; }
+ .update-actions .btn { min-height:38px; }
+ .notification-row .text-btn { min-height:34px; }
+}
+@media(forced-colors:active){
+ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid Highlight;
+ }
+ .pill, .settings-status-pill, .workspace-state { border:1px solid CanvasText; }
+}
