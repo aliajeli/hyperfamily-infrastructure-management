@@ -75,6 +75,12 @@ const [applicationVersion,setApplicationVersion]=useState('—');
 const [commandOpen,setCommandOpen]=useState(false),[commandQuery,setCommandQuery]=useState(''),[commandIndex,setCommandIndex]=useState(0);
 useEffect(()=>{const api=window.hyperfamilyUpdates;if(!api)return;let active=true;api.getSettings().then(s=>{if(!active)return;setUpdateChannel(s.channel);setAutoUpdate(s.autoCheck);setUpdateSupported(s.supported);setApplicationVersion(s.version)}).catch(error=>{if(active)setUpdateStatus({state:'error',message:String(error)})});const unsubscribe=api.onStatus(setUpdateStatus);return()=>{active=false;unsubscribe()}},[]);
 useEffect(()=>{const onKeyDown=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setCommandQuery('');setCommandOpen(value=>!value)}};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown)},[]);
+const commandItems=menu.filter(([label])=>label.toLowerCase().includes(commandQuery.trim().toLowerCase()));
+useEffect(()=>{setCommandIndex(0)},[commandQuery]);
+useEffect(()=>{if(commandIndex>=commandItems.length)setCommandIndex(Math.max(0,commandItems.length-1))},[commandIndex,commandItems.length]);
+const openCommandItem=(index:number)=>{const item=commandItems[index];if(!item)return;setPage(item[0]);setCommandOpen(false);setCommandQuery('');setCommandIndex(0)};
+
+const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>(loadDemoDevices),[branches,setBranches]=useState<BranchRecord[]>(loadDemoBranches),[branchModal,setBranchModal]=useState(false),[editingBranch,setEditingBranch]=useState<BranchRecord|null>(null),[branchDraft,setBranchDraft]=useState<BranchRecord>({id:'',name:'',warehouseId:'',manager:'',managerPhone:'',deputy:'',deputyPhone:'',links:['','','']}),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[deviceType,setDeviceType]=useState('Client'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
 const editDialogOpen=Boolean(editDevice);
 useEffect(()=>{
  const dialog=document.querySelector<HTMLElement>('.command-palette, .branch-modal, .modal[role="dialog"]');
@@ -101,12 +107,6 @@ useEffect(()=>{
  document.addEventListener('keydown',onDialogKeyDown);
  return()=>{document.removeEventListener('keydown',onDialogKeyDown);document.body.style.overflow=previousOverflow;if(previousFocus?.isConnected)previousFocus.focus();};
 },[commandOpen,branchModal,editDialogOpen,modal]);
-const commandItems=menu.filter(([label])=>label.toLowerCase().includes(commandQuery.trim().toLowerCase()));
-useEffect(()=>{setCommandIndex(0)},[commandQuery]);
-useEffect(()=>{if(commandIndex>=commandItems.length)setCommandIndex(Math.max(0,commandItems.length-1))},[commandIndex,commandItems.length]);
-const openCommandItem=(index:number)=>{const item=commandItems[index];if(!item)return;setPage(item[0]);setCommandOpen(false);setCommandQuery('');setCommandIndex(0)};
-
-const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>(loadDemoDevices),[branches,setBranches]=useState<BranchRecord[]>(loadDemoBranches),[branchModal,setBranchModal]=useState(false),[editingBranch,setEditingBranch]=useState<BranchRecord|null>(null),[branchDraft,setBranchDraft]=useState<BranchRecord>({id:'',name:'',warehouseId:'',manager:'',managerPhone:'',deputy:'',deputyPhone:'',links:['','','']}),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[deviceType,setDeviceType]=useState('Client'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
 useEffect(()=>{try{localStorage.setItem('hf-demo-devices',JSON.stringify(devices))}catch{}},[devices]);
 useEffect(()=>{try{localStorage.setItem('hf-demo-branches',JSON.stringify(branches))}catch{}},[branches]);
 const notify=(s:string)=>{setToast(s);window.setTimeout(()=>setToast(''),2800)};
