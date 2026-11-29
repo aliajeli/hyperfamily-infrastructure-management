@@ -29,6 +29,7 @@ const [updateChannel,setUpdateChannel]=useState('develop');
 const [autoUpdate,setAutoUpdate]=useState(true);
 const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;percent?:number;message?:string}>({state:'idle'});
 const [updateSupported,setUpdateSupported]=useState(false);
+const [applicationVersion,setApplicationVersion]=useState('—');
 const [commandOpen,setCommandOpen]=useState(false),[commandQuery,setCommandQuery]=useState(''),[commandIndex,setCommandIndex]=useState(0);
 useEffect(()=>{const api=window.hyperfamilyUpdates;if(!api)return;let active=true;api.getSettings().then(s=>{if(!active)return;setUpdateChannel(s.channel);setAutoUpdate(s.autoCheck);setUpdateSupported(s.supported);setApplicationVersion(s.version)}).catch(error=>{if(active)setUpdateStatus({state:'error',message:String(error)})});const unsubscribe=api.onStatus(setUpdateStatus);return()=>{active=false;unsubscribe()}},[]);
 useEffect(()=>{const onKeyDown=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setCommandQuery('');setCommandOpen(value=>!value)}if(event.key==='Escape')setCommandOpen(false)};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown)},[]);
