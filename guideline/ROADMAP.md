@@ -14,7 +14,13 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.9 navigation, topology and update experience
+## Current delivery increment — v0.5.10 responsive refinement and navigation accessibility
+
+- Add accessible names and hover titles to icon-only compact navigation items.
+- Refine topology and Settings layouts for narrow mobile screens, preserving readable controls and preventing horizontal overflow.
+- Keep update channel selection, package-size metrics and progress details legible on small viewports.
+
+## Previous delivery increment — v0.5.9 navigation, topology and update experience
 
 - Replace the browser-default scrollbar appearance with a compact, consistent visual treatment.
 - Fit the complete workspace navigation into the sidebar without requiring sidebar scrolling.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.10 — Responsive refinement and navigation accessibility
+
+### Improved
+- Add accessible labels and native hover titles to compact icon-only navigation items.
+- Refine topology and update-center layouts for narrow mobile viewports, including branch summary cards, channel selection and download telemetry.
+- Keep small-screen controls readable without horizontal overflow.
+
+### Notes
+- UI/UX-only refinement; no network discovery or live infrastructure operations were introduced.
+
+
 ## 0.5.9 — Navigation, topology and updater progress
 
 ### Improved
