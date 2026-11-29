@@ -14,7 +14,16 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.8 complete workspace page design
+## Current delivery increment — v0.5.9 navigation, topology and update experience
+
+- Replace the browser-default scrollbar appearance with a compact, consistent visual treatment.
+- Fit the complete workspace navigation into the sidebar without requiring sidebar scrolling.
+- Build the topology map from the full registered branch list, including empty branches, with device status and branch-level summaries.
+- Redesign Settings into a clear workstation configuration and update center.
+- Show package size, downloaded amount, remaining amount and live download progress from electron-updater transfer events.
+- Keep topology as an illustrative demo and preserve operator-controlled update downloads and installation.
+
+## Previous delivery increment — v0.5.8 complete workspace page design
 
 - Replace generic Terminal, Remote Desktop and Help Center placeholders with dedicated, responsive and visually complete workspace pages.
 - Clearly communicate that terminal and remote-access connection methods are planned previews and are not executable in Phase 0.

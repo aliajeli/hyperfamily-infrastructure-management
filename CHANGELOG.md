@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.9 — Navigation, topology and updater progress
+
+### Improved
+- Restyle application scrollbars with compact, rounded tracks and consistent hover states.
+- Compact the sidebar navigation so all workspace destinations remain visible without an internal scrollbar.
+- Rebuild the topology view around the registered branch directory, including branches with no assigned devices and per-branch health summaries.
+- Redesign Settings into a structured workstation and update center with clear channel selection and status.
+- Display update package size, downloaded bytes, remaining bytes and a live download progress bar using Electron updater transfer events.
+
+### Notes
+- Update transfer values are sourced from electron-updater metadata and download-progress events. Topology remains an illustrative local demo and does not perform network discovery.
+
+
 ## 0.5.8 — Complete workspace page design
 
 ### Improved
