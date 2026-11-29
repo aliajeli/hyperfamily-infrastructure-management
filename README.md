@@ -18,7 +18,7 @@ Requirements: Node.js 22 and npm.
 npm install
 npm run dev
 
-Run the SQLite repository tests with `npm test` (Node.js 22). The packaged Electron app is required to exercise the persistent branch registry UI; browser preview retains demo storage.
+Run the SQLite repository tests with `npm test` (Node.js 22). The packaged Electron app is required to exercise the persistent branch registry UI; browser preview retains demo storage. Native SQLite binaries are rebuilt for Electron by electron-builder during packaging, while `npm test` uses the Node.js ABI.
 ```
 
 ## Windows x64 installer and automatic updates

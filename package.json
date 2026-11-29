@@ -10,8 +10,7 @@
     "preview": "vite preview",
     "dist": "npm run build && electron-builder --win nsis --publish never",
     "dist:publish": "npm run build && electron-builder --win nsis --publish always",
-    "test": "node --test tests/database.test.cjs",
-    "postinstall": "electron-builder install-app-deps"
+    "test": "node --test tests/database.test.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2",
