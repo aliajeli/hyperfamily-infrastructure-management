@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "dist": "npm run build && electron-builder --win nsis --publish never",
     "dist:publish": "npm run build && electron-builder --win nsis --publish always",
-    "test": "node --test tests/database.test.cjs",
+    "test": "npm run backend:build && node --test tests/*.test.cjs",
     "backend:build": "tsc -p tsconfig.backend.json",
     "backend:start": "node backend-dist/main.js"
   },
@@ -27,7 +27,8 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "argon2": "^0.41.1",
-    "cookie-parser": "^1.4.7"
+    "cookie-parser": "^1.4.7",
+    "@nestjs/throttler": "^6.4.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",

@@ -20,9 +20,7 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
-      - name: Test existing SQLite repository
+      - name: Test backend authentication and SQLite repository
         run: npm test
       - name: Validate frontend TypeScript and production build
         run: npm run build
-      - name: Build NestJS backend
-        run: npm run backend:build

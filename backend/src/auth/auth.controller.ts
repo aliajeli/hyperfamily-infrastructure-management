@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
@@ -47,12 +47,17 @@ export class AuthController {
 
   private assertSameOrigin(request: Request): void {
     const origin = request.get('origin');
-    if (!origin) return; // Non-browser local clients may omit Origin.
-    const expected = `${request.protocol}://${request.get('host')}`;
-    if (origin !== expected) {
-      const error = new Error('Cross-origin request rejected.');
-      Object.assign(error, { status: 403 });
-      throw error;
+    if (!origin) throw new ForbiddenException('Origin header is required for browser mutations.');
+    let suppliedOrigin: string;
+    let expectedOrigin: string;
+    try {
+      suppliedOrigin = new URL(origin).origin;
+      expectedOrigin = new URL(`${request.protocol}://${request.get('host')}`).origin;
+    } catch {
+      throw new ForbiddenException('Invalid request origin.');
+    }
+    if (suppliedOrigin === 'null' || suppliedOrigin !== expectedOrigin) {
+      throw new ForbiddenException('Cross-origin request rejected.');
     }
   }
 }
