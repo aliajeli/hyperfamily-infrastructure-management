@@ -73,7 +73,7 @@ ipcMain.handle('updates:install', () => { if (downloaded) autoUpdater.quitAndIns
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1500, height: 940, minWidth: 1120, minHeight: 720,
+    width: 1500, height: 940, minWidth: 900, minHeight: 720,
     backgroundColor: '#f5f7f9', title: 'HyperFamily Infrastructure', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') }
   });

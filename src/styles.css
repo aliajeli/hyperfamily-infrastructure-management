@@ -547,3 +547,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
  .topology-branch-grid:before{left:50%;right:auto;top:0;bottom:0;width:1px;height:auto;background:#a9d6d9}
  .topology-branch-card:before{height:13px}
 }
+
+
+/* v0.5.17 — compact navigation for short desktop windows */
+@media(max-height:820px) and (min-width:901px){
+ .sidebar{padding-top:15px;padding-bottom:10px}
+ .workspace{margin-top:15px;margin-bottom:13px;padding:9px}
+ .nav-caption{padding-bottom:6px}
+ .nav{height:34px;min-height:34px;flex:0 0 34px;margin:1px 0}
+ .sidebar-spacer{min-height:8px}
+ .help-card{display:none}
+ .user{padding-top:10px}
+}

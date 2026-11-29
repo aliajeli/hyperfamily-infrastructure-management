@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.17 — Flexible desktop window sizing
+
+### Improved
+- Allow the Windows desktop application to resize down to 900px wide while retaining the compact navigation layout.
+- Compress sidebar navigation and hide the non-essential help card in shorter windows so all workspace destinations remain visible without an internal sidebar scrollbar.
+
+### Notes
+- Presentation and window-layout refinement only. No backend, discovery or live infrastructure operations were added.
+
+# Changelog
+
 ## 0.5.16 — Release tag integrity
 
 ### Fixed
