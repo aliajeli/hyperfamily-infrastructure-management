@@ -46,12 +46,6 @@ All application routes are versioned under /api/v1.
 
 Every route except health, bootstrap-status, bootstrap (only while uninitialized), and login requires a valid session. Mutations are validated server-side and written transactionally. Branch deletion is rejected while devices reference the branch. All mutations produce audit events without recording secrets.
 
-## Switch-port UI contract
-- Keep switch-port entry manual and scoped to the selected switch.
-- Validate port number (1–1024), VLAN (1–4094), IPv4 address and per-switch port-number uniqueness before submission.
-- Display port inventory in a readable, horizontally scrollable table with search and status filters; keep edits explicit with per-row save actions.
-- Do not infer link state or introduce SNMP polling as part of the manual inventory UI.
-
 ## Delivery sequence
 1. Land and review the core schema and API contract.
 2. Implement persistent branch and device repositories with one-time legacy import and automated tests.

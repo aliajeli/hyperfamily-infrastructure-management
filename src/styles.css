@@ -673,3 +673,27 @@ button:disabled,.btn:disabled{opacity:.48;cursor:not-allowed;transform:none!impo
 .switch-port-footnote svg{flex:0 0 auto;color:#008e9b}
 @media(max-width:760px){.switch-device-modal{width:calc(100vw - 24px);max-height:calc(100dvh - 20px);padding:16px}.switch-port-manager{padding:12px;gap:12px}.switch-port-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.switch-port-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.switch-port-list-head{align-items:flex-start;flex-direction:column}.switch-port-tools,.switch-port-search{width:100%}.switch-port-tools>select{flex:0 0 105px}}
 @media(max-width:460px){.switch-port-heading{align-items:flex-start;flex-direction:column}.switch-port-form-grid{grid-template-columns:minmax(0,1fr)}.switch-port-form-actions{align-items:flex-start;flex-direction:column}.switch-port-form-actions .btn{width:100%}.switch-port-tools{align-items:stretch;flex-direction:column}.switch-port-tools>select{flex-basis:36px}.switch-port-search{height:36px}}
+
+/* Windowed-mode modal layering and responsive geometry fix */
+.backdrop{z-index:1000!important;padding:16px;overflow:auto;overscroll-behavior:contain}
+.switch-device-modal{position:relative;z-index:1001;width:min(1080px,calc(100vw - 32px));max-width:100%;max-height:calc(100dvh - 32px);min-width:0;margin:auto;padding:clamp(14px,2.2vw,26px);box-sizing:border-box;overflow-x:hidden;overflow-y:auto}
+.switch-device-modal,.switch-device-modal *{min-width:0}
+.switch-device-modal .switch-port-manager{width:100%;max-width:100%;margin-left:0;margin-right:0}
+.switch-device-modal .switch-port-form-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.switch-device-modal .switch-port-list{width:100%;max-width:100%}
+.switch-device-modal .switch-port-table-wrap{max-width:100%;overflow-x:auto}
+@media(max-width:900px){
+ .backdrop{padding:10px}
+ .switch-device-modal{width:calc(100vw - 20px);max-height:calc(100dvh - 20px);padding:16px}
+ .switch-device-modal .switch-port-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:560px){
+ .backdrop{padding:6px}
+ .switch-device-modal{width:calc(100vw - 12px);max-height:calc(100dvh - 12px);padding:12px}
+ .switch-device-modal .switch-port-form-grid{grid-template-columns:minmax(0,1fr)}
+ .switch-device-modal .switch-port-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-height:620px){
+ .backdrop{align-items:start}
+ .switch-device-modal{max-height:calc(100dvh - 20px)}
+}

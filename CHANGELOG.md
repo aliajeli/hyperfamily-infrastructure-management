@@ -1,13 +1,5 @@
 # Changelog
 
-## 0.6.4 — Switch port inventory UI redesign
-
-### Improved
-- Replace the cramped inline switch-port form with a dedicated, responsive port inventory workspace and a wider switch editor dialog.
-- Add clear port summary metrics, validated add-port fields, searchable/status-filtered interface listing, readable table columns and explicit row save/delete actions.
-- Preserve manual-only SQLite persistence and clearly communicate that no SNMP polling or remote switch configuration is performed.
-
-
 ## 0.6.3 — Persistent manual switch-port inventory
 
 ### Added
