@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.11 — Narrow viewport and responsive layout corrections
+
+### Fixed
+- Remove the forced 1024px minimum page width so the interface can render at mobile viewport sizes.
+- Keep inventory and report tables inside their own horizontal scroll containers instead of widening the whole application.
+- Reflow compact headers, filters, notification rows, diagnostics, modals and update telemetry on narrow screens.
+- Improve spacing and control sizing at 480px and 360px breakpoints.
+
+### Notes
+- UI/UX-only correction; no backend, discovery or live infrastructure operations were added.
+
 ## 0.5.10 — Responsive refinement and navigation accessibility
 
 ### Improved

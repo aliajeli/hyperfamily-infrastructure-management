@@ -14,7 +14,14 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current delivery increment — v0.5.10 responsive refinement and navigation accessibility
+## Current delivery increment — v0.5.11 narrow viewport and responsive layout corrections
+
+- Remove the fixed desktop minimum width and support viewports down to 320px.
+- Keep data tables horizontally scrollable within their panels without causing page-level overflow.
+- Reflow headers, filters, notifications, diagnostics, dialogs and update telemetry at narrow breakpoints.
+- Tighten the 480px and 360px layouts while preserving readable labels and touch targets.
+
+## Previous delivery increment — v0.5.10 responsive refinement and navigation accessibility
 
 - Add accessible names and hover titles to icon-only compact navigation items.
 - Refine topology and Settings layouts for narrow mobile screens, preserving readable controls and preventing horizontal overflow.
