@@ -5,7 +5,7 @@ const { autoUpdater } = require('electron-updater');
 
 const CHANNELS = ['main', 'beta', 'develop'];
 const CHECK_INTERVAL = 60 * 60 * 1000;
-let mainWindow, timer, settings = { channel: 'develop', autoCheck: true }, checking = false, downloaded = false, updateAvailable = false;
+let mainWindow, timer, settings = { channel: 'develop', autoCheck: true }, checking = false, downloaded = false, updateAvailable = false, updateSizeBytes = 0;
 const settingsPath = () => path.join(app.getPath('userData'), 'updater-settings.json');
 function loadSettings() {
   try {
@@ -20,6 +20,7 @@ function configureChannel(channel) {
   if (!CHANNELS.includes(channel)) throw new Error('Invalid update channel.');
   settings.channel = channel;
   updateAvailable = false;
+  updateSizeBytes = 0;
   autoUpdater.channel = channel;
   autoUpdater.allowPrerelease = channel !== 'main';
   autoUpdater.allowDowngrade = true;
@@ -43,10 +44,10 @@ async function checkUpdates() {
   }
 }
 autoUpdater.on('checking-for-update', () => emit('checking'));
-autoUpdater.on('update-available', info => { checking = false; updateAvailable = true; emit('available', { version: info.version }); });
+autoUpdater.on('update-available', info => { checking = false; updateAvailable = true; updateSizeBytes = Array.isArray(info.files) ? info.files.reduce((sum, file) => sum + (Number(file.size) || 0), 0) : 0; emit('available', { version: info.version, totalBytes: updateSizeBytes, transferredBytes: 0, remainingBytes: updateSizeBytes }); });
 autoUpdater.on('update-not-available', info => { checking = false; updateAvailable = false; emit('current', { version: info.version }); });
-autoUpdater.on('download-progress', progress => emit('downloading', { percent: Math.round(progress.percent) }));
-autoUpdater.on('update-downloaded', info => { checking = false; downloaded = true; updateAvailable = false; emit('downloaded', { version: info.version }); });
+autoUpdater.on('download-progress', progress => { const transferredBytes = Number(progress.transferred) || 0; const totalBytes = Number(progress.total) || updateSizeBytes || 0; updateSizeBytes = totalBytes || updateSizeBytes; emit('downloading', { percent: Math.round(progress.percent), transferredBytes, totalBytes, remainingBytes: Math.max(0, totalBytes - transferredBytes), bytesPerSecond: Number(progress.bytesPerSecond) || 0 }); });
+autoUpdater.on('update-downloaded', info => { checking = false; downloaded = true; updateAvailable = false; emit('downloaded', { version: info.version, percent: 100, transferredBytes: updateSizeBytes, totalBytes: updateSizeBytes, remainingBytes: 0 }); });
 autoUpdater.on('error', error => { checking = false; emit('error', { message: error.message }); console.warn('[Updater]', error.message); });
 
 ipcMain.handle('updates:get-settings', () => ({ ...settings, intervalMinutes: 60, version: app.getVersion(), supported: app.isPackaged && process.platform === 'win32' }));
@@ -65,7 +66,7 @@ ipcMain.handle('updates:set-auto', (_, enabled) => {
 ipcMain.handle('updates:check', async () => checkUpdates());
 ipcMain.handle('updates:download', async () => {
   if (!app.isPackaged || !updateAvailable || checking || downloaded) return false;
-  try { checking = true; emit('downloading', { percent: 0 }); await autoUpdater.downloadUpdate(); return true; }
+  try { checking = true; emit('downloading', { percent: 0, transferredBytes: 0, totalBytes: updateSizeBytes, remainingBytes: updateSizeBytes }); await autoUpdater.downloadUpdate(); return true; }
   catch (error) { checking = false; emit('error', { message: error.message }); throw error; }
 });
 ipcMain.handle('updates:install', () => { if (downloaded) autoUpdater.quitAndInstall(false, true); });
