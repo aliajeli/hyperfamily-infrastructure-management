@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.20 — Dashboard sample-data clarity
+
+### Improved
+- Remove the inert dashboard period selector and present the chart window as a non-interactive sample label.
+- Calculate the displayed sample availability average from the chart series instead of showing an unrelated fixed percentage.
+- Identify the dashboard chart as illustrative data for assistive technology and clarify its time range.
+- Replace the misleading refresh action with a clear local-demo data indicator; no live refresh is implied.
+
+### Notes
+- UI/UX accuracy only; no live monitoring, discovery or network operations were introduced.
+
 ## 0.5.19 — Interaction reliability and updater feedback
 
 ### Improved
@@ -31,7 +42,7 @@
 ### Notes
 - Presentation and window-layout refinement only. No backend, discovery or live infrastructure operations were added.
 
-# Changelog
+# Earlier releases
 
 ## 0.5.16 — Release tag integrity
 
