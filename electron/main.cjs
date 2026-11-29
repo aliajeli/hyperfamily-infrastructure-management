@@ -2,6 +2,9 @@ const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
+const { createDatabase } = require('./database.cjs');
+
+let database;
 
 const CHANNELS = ['main', 'beta', 'develop'];
 const CHECK_INTERVAL = 60 * 60 * 1000;
@@ -71,6 +74,21 @@ ipcMain.handle('updates:download', async () => {
 });
 ipcMain.handle('updates:install', () => { if (downloaded) autoUpdater.quitAndInstall(false, true); });
 
+
+function assertDatabaseSender(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error('Untrusted renderer attempted to access the local database.');
+  }
+}
+function registerDatabaseHandlers() {
+  ipcMain.handle('db:branches:list', event => { assertDatabaseSender(event); return database.listBranches(); });
+  ipcMain.handle('db:branches:save', (event, branch) => { assertDatabaseSender(event); return database.saveBranch(branch); });
+  ipcMain.handle('db:branches:delete', (event, id) => { assertDatabaseSender(event); return database.deleteBranch(id); });
+  ipcMain.handle('db:branches:reset', event => { assertDatabaseSender(event); return database.resetBranches(); });
+  ipcMain.handle('db:branches:import-legacy', (event, records) => { assertDatabaseSender(event); return database.importLegacyBranches(records); });
+  ipcMain.handle('db:status', event => { assertDatabaseSender(event); return database.getStatus(); });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500, height: 940, minWidth: 900, minHeight: 720,
@@ -83,6 +101,17 @@ function createWindow() {
   else dialog.showErrorBox('Application files missing', 'The application UI was not found. Reinstall HyperFamily Infrastructure.');
 }
 app.whenReady().then(() => {
+  try {
+    database = createDatabase({
+      databasePath: path.join(app.getPath('userData'), 'hyperfamily.sqlite'),
+      migrationPath: path.join(app.getAppPath(), 'backend', 'db', 'migrations', '0001_core.sql')
+    });
+    registerDatabaseHandlers();
+  } catch (error) {
+    dialog.showErrorBox('Local database initialization failed', error.message || String(error));
+    app.quit();
+    return;
+  }
   loadSettings(); configureChannel(settings.channel); createWindow();
   if (app.isPackaged && process.platform === 'win32') {
     if (settings.autoCheck) setTimeout(checkUpdates, 10000);
@@ -90,5 +119,5 @@ app.whenReady().then(() => {
   }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('before-quit', () => { if (timer) clearInterval(timer); });
+app.on('before-quit', () => { if (timer) clearInterval(timer); if (database) database.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

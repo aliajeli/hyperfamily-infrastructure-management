@@ -1,4 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('hyperfamilyDatabase', {
+  listBranches: () => ipcRenderer.invoke('db:branches:list'),
+  saveBranch: branch => ipcRenderer.invoke('db:branches:save', branch),
+  deleteBranch: id => ipcRenderer.invoke('db:branches:delete', id),
+  resetBranches: () => ipcRenderer.invoke('db:branches:reset'),
+  importLegacyBranches: records => ipcRenderer.invoke('db:branches:import-legacy', records),
+  getStatus: () => ipcRenderer.invoke('db:status')
+});
 contextBridge.exposeInMainWorld('hyperfamilyUpdates', {
   getSettings: () => ipcRenderer.invoke('updates:get-settings'),
   setChannel: channel => ipcRenderer.invoke('updates:set-channel', channel),

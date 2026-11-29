@@ -2,13 +2,13 @@
 
 A LAN-first infrastructure management platform for Hyper Family branches.
 
-## Current delivery: Phase 1 foundation — v0.6.0
+## Current delivery: Phase 1 foundation — v0.6.1
 
 The Phase 0 UI/UX implementation is complete for the current prototype: responsive dashboard and management workspaces, branch/device inventory workflows, topology and notification previews, diagnostics, reports, keyboard accessibility, motion preferences, and the three-channel Windows updater. CI has published a Windows x64 installer for 0.5.22-develop.73. Manual install and visual acceptance on a Windows workstation remain part of Phase 0.5 QA.
 
-Phase 1 is now in progress. This increment establishes the production data model and API/security contract for the local backend. The app still runs in demo mode; this schema is not yet wired to runtime persistence.
+Phase 1 is now in progress. This increment adds a working SQLite branch registry with create, edit, delete, restart persistence, one-time import of existing branch records, duplicate protection, foreign-key safeguards and audit history. The branch registry is now backed by a persistent SQLite database in the packaged Windows app. Device records, monitoring results and operational jobs remain in demo mode; the complete schema is not yet wired to all runtime workflows.
 
-**Important:** this is not yet the production infrastructure management service. All device data and operational results in the current app remain simulated. No ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, remote commands, network discovery or external notification delivery is active.
+**Important:** this is not yet the production infrastructure management service. Device data and operational results remain simulated. Branch registry records in the packaged app are stored in local SQLite. No ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, remote commands, network discovery or external notification delivery is active.
 
 ## Run locally
 
@@ -17,6 +17,8 @@ Requirements: Node.js 22 and npm.
 ```bash
 npm install
 npm run dev
+
+Run the SQLite repository tests with `npm test` (Node.js 22). The packaged Electron app is required to exercise the persistent branch registry UI; browser preview retains demo storage.
 ```
 
 ## Windows x64 installer and automatic updates

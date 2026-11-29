@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1 — Persistent SQLite branch registry
+
+### Added
+- Add a native SQLite database in the Electron main process using better-sqlite3, WAL journaling, foreign-key enforcement and the existing versioned core migration.
+- Move branch create, edit, list and delete operations from browser-only state into the workstation database, with a browser demo fallback for Vite preview.
+- Seed the initial six sample branches only when the branch table is empty; subsequent launches load persisted database records.
+- Import the existing browser branch registry once during the first database startup, then record a migration marker so stale browser storage cannot overwrite newer database changes.
+- Add server-side validation, case-insensitive duplicate-name protection, generated branch IDs and audit events for create/update/delete/reset.
+- Prevent branch deletion when a database device references it, using the existing foreign-key constraint.
+- Add a database status endpoint and automated repository tests for initialization, persistence, duplicate protection, referential integrity, audit history, legacy import and reset behavior.
+
+### Notes
+- Branch registry records are persistent local SQLite data in the packaged Electron app. Device records and monitoring states remain demo data in this increment.
+- No live network requests, discovery, SNMP, router changes, NVR operations or remote commands are enabled.
+- The database is stored under the application's per-user data directory and is not removed by the installer uninstall setting.
+
 ## 0.6.0 — Phase 1 core schema and API/security contract
 
 ### Added

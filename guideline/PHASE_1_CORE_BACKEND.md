@@ -12,6 +12,10 @@ Replace Phase 0 browser-local demo persistence with a local, authenticated backe
 - Frontend: consume typed service contracts. No React component should know SQL, database paths, password hashes, or session token values.
 - Network boundary: bind the backend to the management workstation LAN interface only after authentication, origin validation, rate limiting and firewall behavior are implemented and tested. Do not expose unauthenticated management endpoints.
 
+## Implemented runtime slice — v0.6.1
+
+The packaged Electron application now opens `hyperfamily.sqlite` in the per-user application data directory. `better-sqlite3` runs in the Electron main process; the renderer accesses a narrow context-isolated preload API. The branch registry supports list/create/update/delete, one-time sample seeding, one-time import of existing browser branch records, duplicate-name validation, audit events and foreign-key deletion protection. The browser-only Vite preview retains the local demo adapter. Automated tests run with `npm test`. Device inventory, authentication and monitoring are not yet connected to this database.
+
 ## Initial database migration
 The first migration at backend/db/migrations/0001_core.sql establishes:
 - app_users and revocable auth_sessions;

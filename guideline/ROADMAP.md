@@ -14,16 +14,17 @@
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Phase 1 current increment — v0.6.0 core schema and API/security contract
+## Phase 1 current increment — v0.6.1 persistent SQLite branch registry
 - Complete the Phase 0 UI/UX implementation and confirm a successful Windows x64 installer release; retain manual workstation installation and visual acceptance as the remaining Phase 0.5 QA item.
 - Add the first versioned SQLite migration for administrator accounts, revocable sessions, branches, devices, device ports and audit events.
+- Implement the Electron main-process SQLite runtime and persistent branch CRUD with one-time legacy import, validation, referential-integrity checks, audit events and automated repository tests.
 - Define the versioned REST API contract, first-run administrator bootstrap, session security requirements and repository/service boundaries.
-- Keep the runtime in DEMO mode until the backend, authentication and integration tests are implemented; no live device operations are enabled.
+- Keep device records, monitoring and operational workflows in DEMO mode until their repositories, authentication and integration tests are implemented; no live device operations are enabled.
 
 ## Phase 1 delivery sequence
-1. Implement the NestJS runtime, configuration validation, SQLite connection, Drizzle schema and transactional migration runner.
+1. Extend the SQLite repository to devices and manual switch ports, then implement the typed service boundary and migration runner hardening.
 2. Implement one-time administrator bootstrap, Argon2id login, secure session cookies, logout/revocation, origin validation and rate limiting.
-3. Implement branch, device and manual port repositories plus authenticated REST endpoints and audit events.
+3. Implement authenticated branch, device and manual port services plus audit events.
 4. Add typed frontend service adapters and integration tests; keep the demo adapter available until explicit cutover.
 
 ## Previous delivery increments
