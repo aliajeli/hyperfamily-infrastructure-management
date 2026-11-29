@@ -1,94 +1,27 @@
-name: Windows Installer and Multi-Channel Updates
+name: Web Migration Validation
 on:
   push:
     branches: [develop, beta, main]
-    paths-ignore: ["README.md", "guideline/**"]
+  pull_request:
+    branches: [develop]
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: 'Publish a release from the selected branch'
-        required: true
-        type: boolean
-        default: false
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: windows-installer-${{ github.ref }}
+  group: web-validation-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build-windows-x64:
-    runs-on: windows-latest
+  validate:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Decide whether this run should publish a release
-        id: release_gate
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          MANUAL_PUBLISH: ${{ inputs.publish_release || false }}
-        run: |
-          # Every code push to main/beta/develop publishes a channel-specific release.
-          # Manual runs publish only when the operator explicitly enables the input.
-          $publish = ($env:EVENT_NAME -eq 'push') -or ($env:MANUAL_PUBLISH -eq 'true')
-          "publish=$($publish.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-          Write-Host "Release publish gate: $publish (event=$env:EVENT_NAME, manual=$env:MANUAL_PUBLISH)"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - name: Install dependencies
-        run: npm install
-      - name: Test SQLite persistence and data integrity
+        run: npm ci
+      - name: Test existing SQLite repository
         run: npm test
-      - name: Configure release channel and version
-        if: steps.release_gate.outputs.publish == 'true'
-        shell: pwsh
-        run: |
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $base = $package.version -replace '-.*$', ''
-          $parts = $base.Split('.')
-          $major = [int]$parts[0]; $minor = [int]$parts[1]
-          if ('${{ github.ref_name }}' -eq 'main') {
-            $version = "$major.$minor.$env:GITHUB_RUN_NUMBER"
-            $releaseType = 'release'
-          } elseif ('${{ github.ref_name }}' -eq 'beta') {
-            $version = "$base-beta.$env:GITHUB_RUN_NUMBER"
-            $releaseType = 'prerelease'
-          } else {
-            $version = "$base-develop.$env:GITHUB_RUN_NUMBER"
-            $releaseType = 'prerelease'
-          }
-          npm version $version --no-git-tag-version --allow-same-version
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $package.build.publish[0].channel = '${{ github.ref_name }}'
-          $package.build.publish[0].releaseType = $releaseType
-          $package | ConvertTo-Json -Depth 100 | Set-Content package.json
-      - name: Create release tag at the triggering commit
-        if: steps.release_gate.outputs.publish == 'true'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $notes = "Automated ${{ github.ref_name }} channel release for commit $env:GITHUB_SHA."
-          if ('${{ github.ref_name }}' -eq 'main') {
-            gh release create $version --target $env:GITHUB_SHA --title $version --notes $notes
-          } else {
-            gh release create $version --target $env:GITHUB_SHA --title $version --notes $notes --prerelease
-          }
-      - name: Publish channel release
-        if: steps.release_gate.outputs.publish == 'true'
-        run: npm run dist:publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build validation without publishing
-        if: steps.release_gate.outputs.publish != 'true'
-        run: npm run dist
-      - name: Upload installer and update metadata
-        uses: actions/upload-artifact@v4
-        with:
-          name: HyperFamily-Windows-x64-${{ github.ref_name }}-${{ github.run_number }}
-          path: release/*
-          if-no-files-found: error
-          retention-days: 30
+      - name: Validate frontend TypeScript and production build
+        run: npm run build

@@ -2,32 +2,28 @@
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0.1 | Project foundation and CI | DONE |
-| 0.2 | Design system, application shell and motion system | DONE |
-| 0.3 | Dashboard and core management pages, diagnostics and reporting | DONE |
-| 0.4 | Demo data, interactions and reset | DONE |
-| 0.5 | Quality assurance and Windows installer | IN PROGRESS — manual Windows acceptance |
-| 1 | Core backend, SQLite and authentication | IN PROGRESS |
+| 0 | Electron UI prototype and demo workflows | LEGACY — retained for migration reference |
+| 1A | SQLite schema and persistent inventory foundation | PARTIALLY IMPLEMENTED |
+| 1B | NestJS API, authentication and service-owned SQLite | TODO |
+| 1C | Browser frontend adapters and Electron bridge retirement | TODO |
+| 1D | Windows Service host, web installer and LAN HTTPS | TODO |
 | 2 | Monitoring engine and device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 | 4 | Remote management and terminal | TODO |
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Phase 1 current increment — v0.6.1 persistent SQLite branch registry
-- Complete the Phase 0 UI/UX implementation and confirm a successful Windows x64 installer release; retain manual workstation installation and visual acceptance as the remaining Phase 0.5 QA item.
-- Add the first versioned SQLite migration for administrator accounts, revocable sessions, branches, devices, device ports and audit events.
-- Implement the Electron main-process SQLite runtime and persistent branch CRUD with one-time legacy import, validation, referential-integrity checks, audit events and automated repository tests.
-- Define the versioned REST API contract, first-run administrator bootstrap, session security requirements and repository/service boundaries.
-- Keep device records, monitoring and operational workflows in DEMO mode until their repositories, authentication and integration tests are implemented; no live device operations are enabled.
+## Current reality
+The repository currently has a React/Vite frontend hosted by Electron, Electron main-process SQLite CRUD, an initial SQLite schema and manual switch-port CRUD. It does not yet have the production NestJS API, browser authentication, Windows Service host or browser-based LAN deployment. The existing Electron installer is legacy and must not be represented as the web product.
 
-## Phase 1 delivery sequence
-1. Extend the SQLite repository to manually maintained switch ports, then implement the typed service boundary and migration runner hardening.
-2. Implement one-time administrator bootstrap, Argon2id login, secure session cookies, logout/revocation, origin validation and rate limiting.
-3. Implement authenticated branch, device and manual port services plus audit events.
-4. Add typed frontend service adapters and integration tests; keep the demo adapter available until explicit cutover.
+## Web migration delivery sequence
+1. **Architecture and release guardrails:** make the web target authoritative, stop automatic Electron installer publishing, preserve the current three-branch/one-PR workflow.
+2. **Backend runtime:** add a NestJS modular monolith, validated configuration, service-owned SQLite connection, Drizzle schema/migration runner and health endpoint. Initially bind to loopback only.
+3. **Authentication:** one-time admin bootstrap, Argon2id, opaque revocable sessions, HttpOnly cookies, CSRF/origin protection and rate limiting.
+4. **Inventory API:** authenticated branch/device/manual-port endpoints with server-side validation, audit events and integration tests.
+5. **Frontend cutover:** typed HTTP adapter, login/bootstrap screens and migration of all persistent UI workflows away from Electron preload and browser localStorage.
+6. **Data migration:** tested one-time import from the existing Electron SQLite database with backup, idempotency and reconciliation; never delete the source database automatically.
+7. **Windows hosting and installer:** Windows Service lifecycle, static web hosting, HTTPS certificate setup, firewall controls, upgrade/rollback and data-preserving uninstall.
+8. **Acceptance:** test host browser and a second LAN browser, service restart, Windows reboot, concurrent clients, database backup/restore and upgrades.
 
-## Previous delivery increments
-The v0.5.x UI demo increments delivered the responsive application shell, dashboard, branch and device inventory workflows, topology and notification previews, diagnostics, reports, settings/update center, keyboard accessibility, motion preferences and safer CSV exports. All operational data remains local demo data until Phase 1 backend integration is accepted.
-
-A phase is DONE only after implementation, tests, documentation and acceptance criteria pass.
+A phase is DONE only after implementation, automated tests, documentation and Windows acceptance criteria pass. Do not mark the product as a web application until steps 2–8 are implemented and verified.
