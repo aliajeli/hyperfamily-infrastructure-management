@@ -1,8 +1,7 @@
 #define AppName "HyperFamily Infrastructure"
 #define AppPublisher "HyperFamily"
 #define AppId "{{6B27E3C9-91E4-4B3A-A8D4-42AB1F3E9B62}"
-#define AppVersion GetEnv("APP_VERSION")
-#if AppVersion == ""
+#ifndef AppVersion
   #define AppVersion "0.0.0-dev"
 #endif
 
