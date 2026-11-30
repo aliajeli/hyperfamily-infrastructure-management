@@ -76,7 +76,8 @@ export default function App(){
 const [theme,setTheme]=useState<ThemeId>(()=>{try{const saved=localStorage.getItem('hf-theme');return themes.some(item=>item.id===saved)?saved as ThemeId:'family-light'}catch{return 'family-light'}});
 useEffect(()=>{document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=themes.find(item=>item.id===theme)?.dark?'dark':'light';const themeMeta=document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');if(themeMeta)themeMeta.content=themes.find(item=>item.id===theme)?.dark?'#101c25':'#f3f6f8';try{localStorage.setItem('hf-theme',theme)}catch{}},[theme]);
 const [updateChannel,setUpdateChannel]=useState<'main'|'beta'|'develop'>(()=>{try{const saved=localStorage.getItem('hf-update-channel');return saved==='main'||saved==='beta'?saved:'develop'}catch{return 'develop'}});
-const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;message?:string;channel?:string;percent?:number;transferredBytes?:number;totalBytes?:number;bytesPerSecond?:number;phase?:string;packageType?:'delta'|'full';baseVersion?:string}>({state:'idle'});\nconst updateInstallStartedAt=useRef(0);
+const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;message?:string;channel?:string;percent?:number;transferredBytes?:number;totalBytes?:number;bytesPerSecond?:number;phase?:string;packageType?:'delta'|'full';baseVersion?:string}>({state:'idle'});
+const updateInstallStartedAt=useRef(0);
 
 const [updateReleasePage,setUpdateReleasePage]=useState('');
 const [applicationVersion]=useState(`${__APP_VERSION__}-${__APP_BUILD__.slice(0,7)}`);
