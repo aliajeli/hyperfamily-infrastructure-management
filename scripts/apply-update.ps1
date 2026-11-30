@@ -1,8 +1,112 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$PayloadZip,[Parameter(Mandatory=$true)][string]$ReleaseVersion,[Parameter(Mandatory=$true)][string]$StatusPath)
-$ErrorActionPreference='Stop'
-if($ReleaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $ReleaseVersion -match '\.\.') {throw 'Invalid release version.'}
-if(-not(Test-Path -LiteralPath $PayloadZip -PathType Leaf)){throw 'Downloaded payload ZIP was not found.'}
-$installRoot=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot));$dataRoot=Split-Path -Parent $StatusPath;$workRoot=Join-Path $dataRoot ('updates\stage-'+[Guid]::NewGuid().ToString('N'))
-function Set-UpdateStatus([string]$State,[string]$Message){$r=[ordered]@{state=$State;version=$ReleaseVersion;message=$Message;percent=100;updatedAt=[DateTime]::UtcNow.ToString('o')};$t=$StatusPath+'.tmp';[IO.File]::WriteAllText($t,($r|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false));Move-Item -LiteralPath $t -Destination $StatusPath -Force}
-try{Set-UpdateStatus 'installing' 'Extracting and validating update.';New-Item -ItemType Directory -Force -Path $workRoot|Out-Null;Expand-Archive -LiteralPath $PayloadZip -DestinationPath $workRoot -Force;$installer=Join-Path $workRoot 'scripts\install-versioned-release.ps1';if(-not(Test-Path -LiteralPath $installer -PathType Leaf)){throw 'Versioned installer missing.'};foreach($f in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')){if(-not(Test-Path -LiteralPath (Join-Path $workRoot $f) -PathType Leaf)){throw "Update payload incomplete: $f"}};& $installer -SourceDirectory $workRoot -ReleaseVersion $ReleaseVersion -InstallRoot $installRoot;if($LASTEXITCODE -ne 0){throw "Installer exit code $LASTEXITCODE"};Set-UpdateStatus 'completed' 'New version installed and service health check passed.'}catch{Set-UpdateStatus 'error' $_.Exception.Message;throw}finally{if(Test-Path -LiteralPath $workRoot){Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue}}
+param(
+    [Parameter(Mandatory=$true)][string]$PayloadZip,
+    [Parameter(Mandatory=$true)][string]$ReleaseVersion,
+    [Parameter(Mandatory=$true)][string]$StatusPath,
+    [ValidateSet('full','delta')][string]$PackageType = 'full',
+    [string]$BaseVersion = ''
+)
+$ErrorActionPreference = 'Stop'
+if ($ReleaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $ReleaseVersion -match '\.\.') { throw 'Invalid release version.' }
+if (-not (Test-Path -LiteralPath $PayloadZip -PathType Leaf)) { throw 'Downloaded update package was not found.' }
+$installRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+$dataRoot = Split-Path -Parent $StatusPath
+$workRoot = Join-Path $dataRoot ('updates\stage-' + [Guid]::NewGuid().ToString('N'))
+$expandedRoot = Join-Path $workRoot 'expanded'
+$sourceRoot = $expandedRoot
+
+function Set-UpdateStatus([string]$State, [string]$Phase, [int]$Percent, [string]$Message) {
+    $record = [ordered]@{
+        state = $State; version = $ReleaseVersion; packageType = $PackageType
+        baseVersion = $BaseVersion; phase = $Phase; percent = $Percent
+        helperPid = $PID; message = $Message; updatedAt = [DateTime]::UtcNow.ToString('o')
+    }
+    $temporary = $StatusPath + '.tmp'
+    [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temporary -Destination $StatusPath -Force
+}
+
+function Assert-SafeArchive([string]$ArchivePath, [string]$Destination) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $root = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('/', '\')
+            if ([IO.Path]::IsPathRooted($name) -or $name -match '(^|\\)\.\.(\\|$)' -or $name.Contains(':')) { throw "Unsafe path in update archive: $($entry.FullName)" }
+            $resolved = [IO.Path]::GetFullPath((Join-Path $Destination $name))
+            if (-not $resolved.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "Update archive entry escapes extraction directory: $($entry.FullName)" }
+        }
+    } finally { $archive.Dispose() }
+}
+
+function Get-Sha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+try {
+    Set-UpdateStatus 'installing' 'preparing' 5 'Preparing update and validating its archive.'
+    New-Item -ItemType Directory -Force -Path $expandedRoot | Out-Null
+    Assert-SafeArchive $PayloadZip $expandedRoot
+    Expand-Archive -LiteralPath $PayloadZip -DestinationPath $expandedRoot -Force
+
+    if ($PackageType -eq 'delta') {
+        Set-UpdateStatus 'installing' 'assembling' 20 'Applying changed files to the current immutable release.'
+        if (-not $BaseVersion -or $BaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $BaseVersion -match '\.\.') { throw 'The incremental package has an invalid base version.' }
+        $activeManifestPath = Join-Path $installRoot 'active-release.json'
+        if (-not (Test-Path -LiteralPath $activeManifestPath -PathType Leaf)) { throw 'The active release manifest is missing; a full update is required.' }
+        $active = Get-Content -LiteralPath $activeManifestPath -Raw | ConvertFrom-Json
+        if ($active.version -ne $BaseVersion) { throw "Incremental package requires base $BaseVersion but this workstation runs $($active.version). A full update is required." }
+        $baseRoot = [IO.Path]::GetFullPath([string]$active.path)
+        $releasesRoot = [IO.Path]::GetFullPath((Join-Path $installRoot 'releases')).TrimEnd('\') + '\'
+        if (-not $baseRoot.StartsWith($releasesRoot, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $baseRoot -PathType Container)) { throw 'The active release path is outside the managed releases directory or is missing.' }
+        $deltaManifestPath = Join-Path $expandedRoot 'delta-manifest.json'
+        if (-not (Test-Path -LiteralPath $deltaManifestPath -PathType Leaf)) { throw 'Incremental package manifest is missing.' }
+        $deltaManifest = Get-Content -LiteralPath $deltaManifestPath -Raw | ConvertFrom-Json
+        if ($deltaManifest.baseVersion -ne $BaseVersion -or $deltaManifest.targetVersion -ne $ReleaseVersion) { throw 'Incremental package version metadata does not match the selected release.' }
+        $sourceRoot = Join-Path $workRoot 'assembled-release'
+        New-Item -ItemType Directory -Force -Path $sourceRoot | Out-Null
+        Get-ChildItem -LiteralPath $baseRoot -Force | Copy-Item -Destination $sourceRoot -Recurse -Force
+        foreach ($relative in @($deltaManifest.deletedFiles)) {
+            $name = [string]$relative
+            if (-not $name -or [IO.Path]::IsPathRooted($name) -or $name -match '(^|[\\/])\.\.([\\/]|$)' -or $name.Contains(':')) { throw "Unsafe deleted path in delta manifest: $name" }
+            $target = [IO.Path]::GetFullPath((Join-Path $sourceRoot $name))
+            $root = [IO.Path]::GetFullPath($sourceRoot).TrimEnd('\') + '\'
+            if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "Deleted path escapes release directory: $name" }
+            if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
+        }
+        foreach ($entry in @($deltaManifest.files)) {
+            $relative = [string]$entry.path
+            if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[\\/])\.\.([\\/]|$)' -or $relative.Contains(':')) { throw "Unsafe file path in delta manifest: $relative" }
+            $from = [IO.Path]::GetFullPath((Join-Path $expandedRoot $relative))
+            $archiveRoot = [IO.Path]::GetFullPath($expandedRoot).TrimEnd('\') + '\'
+            if (-not $from.StartsWith($archiveRoot, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "Incremental package is missing file: $relative" }
+            if ((Get-Sha256 $from) -ne ([string]$entry.sha256).ToLowerInvariant()) { throw "SHA-256 mismatch for incremental file: $relative" }
+            $to = Join-Path $sourceRoot $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        }
+        $buildInfoPath = Join-Path $sourceRoot 'build-info.json'
+        if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) { throw 'Assembled release is missing build-info.json.' }
+        $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+        if ($buildInfo.version -ne $ReleaseVersion) { throw 'Assembled release build metadata does not match the target version.' }
+    } else {
+        Set-UpdateStatus 'installing' 'validating' 20 'Validating the complete release payload.'
+        $sourceRoot = $expandedRoot
+    }
+
+    Set-UpdateStatus 'installing' 'installing' 55 'Installing the new version and restarting the Windows Service.'
+    $installer = Join-Path $sourceRoot 'scripts\install-versioned-release.ps1'
+    if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Versioned installer is missing from the assembled update.' }
+    foreach ($required in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','build-info.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $required) -PathType Leaf)) { throw "Update package is incomplete: $required" }
+    }
+    & $installer -SourceDirectory $sourceRoot -ReleaseVersion $ReleaseVersion -InstallRoot $installRoot
+    if ($LASTEXITCODE -ne 0) { throw "Versioned installer exited with code $LASTEXITCODE." }
+    Set-UpdateStatus 'installing' 'health-check' 95 'The new service is running; waiting for its health check.'
+    Set-UpdateStatus 'completed' 'completed' 100 'The new version is installed and the Windows Service health check passed.'
+} catch {
+    $message = $_.Exception.Message
+    try { Set-UpdateStatus 'error' 'failed' 100 $message } catch { }
+    throw
+} finally {
+    if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
+}

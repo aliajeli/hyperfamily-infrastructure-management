@@ -1,19 +1,241 @@
-import {BadRequestException,ConflictException,Injectable,ServiceUnavailableException} from '@nestjs/common';
-import {createHash} from 'node:crypto';import {createReadStream,createWriteStream,existsSync,mkdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';import {dirname,join} from 'node:path';import {spawn} from 'node:child_process';import {Readable,Transform} from 'node:stream';import {pipeline} from 'node:stream/promises';
-type Channel='main'|'beta'|'develop';type State={state:string;channel?:Channel;version?:string;message?:string;percent?:number;transferredBytes?:number;totalBytes?:number;bytesPerSecond?:number;releaseUrl?:string;downloadedPath?:string;updatedAt:string};type Asset={name:string;size:number;browser_download_url:string};type Release={tag_name:string;draft:boolean;prerelease:boolean;html_url:string;created_at:string;published_at?:string;assets:Asset[]};
-const REPO='aliajeli/hyperfamily-infrastructure-management',PAYLOAD='HyperFamily-Infrastructure-Payload-x64.zip',SUMS='SHA256SUMS.txt',MAX=700*1024*1024;
-@Injectable() export class UpdatesService{
- private readonly dataRoot=dirname(process.env.HYPERFAMILY_DATABASE_PATH??join(process.env.ProgramData??'C:\\ProgramData','HyperFamily','Infrastructure','hyperfamily-web.sqlite'));private readonly updateRoot=join(this.dataRoot,'updates');private readonly statusPath=join(this.dataRoot,'update-status.json');private busy=false;private state:State;
- constructor(){mkdirSync(this.updateRoot,{recursive:true});this.state=this.readPersisted();}
- async check(v:unknown){const channel=this.channel(v),release=await this.latest(channel),asset=release.assets.find(a=>a.name===PAYLOAD);if(!asset)throw new ServiceUnavailableException('Selected release has no update payload.');const currentVersion=this.buildInfo().version,current=currentVersion===release.tag_name;return{state:current?'current':'available',channel,currentVersion,version:release.tag_name,message:current?'This installation is up to date.':`Version ${release.tag_name} is available.`,size:asset.size,releaseUrl:release.html_url};}
- async startDownload(v:unknown){const channel=this.channel(v);if(this.busy||['downloading','installing'].includes(this.state.state))throw new ConflictException('An update operation is already in progress.');const r=await this.latest(channel),a=r.assets.find(x=>x.name===PAYLOAD),m=r.assets.find(x=>x.name===SUMS);if(!a||!m)throw new ServiceUnavailableException('Release is missing payload or checksum manifest.');if(a.size<1||a.size>MAX)throw new ServiceUnavailableException('Update payload exceeds permitted size.');this.busy=true;this.set({...this.state,state:'downloading',channel,version:r.tag_name,message:'Downloading update package…',percent:0,transferredBytes:0,totalBytes:a.size,releaseUrl:r.html_url});void this.download(a,m,r.tag_name,channel,r.html_url);return this.publicStatus();}
- publicStatus(){const{downloadedPath:_p,...safe}=this.state;return safe;}
- startInstall(){if(this.state.state!=='downloaded'||!this.state.downloadedPath||!this.state.version)throw new ConflictException('Download and validate an update package before installing.');const script=join(process.cwd(),'scripts','apply-update.ps1');if(!existsSync(script))throw new ServiceUnavailableException('Update helper is missing.');const ps=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');this.set({...this.state,state:'installing',percent:0,message:'Preparing update. The service will restart automatically.'});const child=spawn(ps,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-PayloadZip',this.state.downloadedPath,'-ReleaseVersion',this.state.version,'-StatusPath',this.statusPath],{detached:true,stdio:'ignore',windowsHide:true});child.once('error',e=>this.set({...this.state,state:'error',message:`Could not launch update helper: ${e.message}`}));child.unref();return this.publicStatus();}
- private async download(a:Asset,m:Asset,version:string,channel:Channel,url:string){const dest=join(this.updateRoot,`payload-${version}.zip`),tmp=dest+'.download';try{const manifest=await(await this.asset(m.browser_download_url)).text(),line=manifest.split(/\r?\n/).find(x=>x.trim().endsWith(PAYLOAD)),expected=line?.trim().split(/\s+/)[0]?.toLowerCase();if(!expected||!/^[a-f0-9]{64}$/.test(expected))throw Error('Release checksum manifest has no valid SHA-256 entry.');const response=await this.asset(a.browser_download_url),total=Number(response.headers.get('content-length'))||a.size;if(total<1||total>MAX||!response.body)throw Error('Invalid or oversized update package.');let bytes=0;const start=Date.now(),meter=new Transform({transform:(chunk:Buffer,_e,cb)=>{bytes+=chunk.length;const elapsed=Math.max(1,Date.now()-start)/1000;this.set({...this.state,state:'downloading',percent:Math.min(99,Math.floor(bytes/total*100)),transferredBytes:bytes,totalBytes:total,bytesPerSecond:Math.round(bytes/elapsed),message:'Downloading update package…'});cb(null,chunk);}});await pipeline(Readable.fromWeb(response.body as never),meter,createWriteStream(tmp,{flags:'w'}));const hash=createHash('sha256');for await(const chunk of createReadStream(tmp))hash.update(chunk as Buffer);if(hash.digest('hex')!==expected)throw Error('SHA-256 validation failed; package rejected.');if(existsSync(dest))unlinkSync(dest);renameSync(tmp,dest);this.set({state:'downloaded',channel,version,message:'Download completed and SHA-256 validation passed.',percent:100,transferredBytes:bytes,totalBytes:total,releaseUrl:url,downloadedPath:dest});}catch(e){if(existsSync(tmp)){try{unlinkSync(tmp);}catch{}}this.set({...this.state,state:'error',channel,version,message:e instanceof Error?e.message:String(e),releaseUrl:url});}finally{this.busy=false;}}
- private async latest(channel:Channel):Promise<Release>{const r=await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`,{headers:{Accept:'application/vnd.github+json','User-Agent':'HyperFamily-Infrastructure-Updater'}});if(!r.ok)throw new ServiceUnavailableException(`GitHub Releases returned HTTP ${r.status}.`);const all=await r.json() as Release[],c=all.filter(x=>!x.draft&&(channel==='main'?!x.prerelease:channel==='beta'?x.prerelease&&/beta/i.test(x.tag_name):x.prerelease&&/develop/i.test(x.tag_name)));c.sort((a,b)=>Date.parse(b.published_at??b.created_at)-Date.parse(a.published_at??a.created_at));if(!c.length)throw new ServiceUnavailableException(`No published ${channel} release found.`);const latest=c[0];if(!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(latest.tag_name)||latest.tag_name.includes('..'))throw new ServiceUnavailableException('The release tag is not a safe version identifier.');return latest;}
- private async asset(url:string){if(!url.startsWith(`https://github.com/${REPO}/releases/download/`))throw new BadRequestException('Asset URL is outside trusted repository.');const r=await fetch(url,{headers:{'User-Agent':'HyperFamily-Infrastructure-Updater'},redirect:'follow'});if(!r.ok)throw new ServiceUnavailableException(`GitHub asset download returned HTTP ${r.status}.`);if(!['release-assets.githubusercontent.com','objects.githubusercontent.com','github.com'].includes(new URL(r.url).hostname))throw new BadRequestException('GitHub redirected to an untrusted host.');return r;}
- private channel(v:unknown):Channel{if(v!=='main'&&v!=='beta'&&v!=='develop')throw new BadRequestException('Channel must be main, beta or develop.');return v;}
- private buildInfo():{version:string;commitSha:string}{try{return JSON.parse(readFileSync(join(process.cwd(),'build-info.json'),'utf8')) as {version:string;commitSha:string};}catch{return{version:'unknown',commitSha:'unknown'};}}
- private readPersisted():State{try{return JSON.parse(readFileSync(this.statusPath,'utf8').replace(String.fromCharCode(0xFEFF),'')) as State;}catch{return{state:'idle',updatedAt:new Date().toISOString()};}}
- private set(s:Omit<State,'updatedAt'>&{updatedAt?:string}){this.state={...s,updatedAt:new Date().toISOString()};const t=this.statusPath+'.tmp';writeFileSync(t,JSON.stringify(this.state),'utf8');renameSync(t,this.statusPath);}
+import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+type Channel = 'main' | 'beta' | 'develop';
+type PackageType = 'delta' | 'full';
+type State = { state: string; channel?: Channel; version?: string; message?: string; phase?: string; percent?: number; transferredBytes?: number; totalBytes?: number; bytesPerSecond?: number; releaseUrl?: string; downloadedPath?: string; packageType?: PackageType; baseVersion?: string; helperPid?: number; updatedAt: string };
+type Asset = { name: string; size: number; browser_download_url: string };
+type Release = { tag_name: string; draft: boolean; prerelease: boolean; html_url: string; created_at: string; published_at?: string; assets: Asset[] };
+type SelectedPackage = { asset: Asset; type: PackageType; baseVersion?: string; totalSize: number };
+type DeltaInfo = { baseVersion: string; targetVersion: string; assetName: string; size: number; sha256: string };
+
+const REPO = 'aliajeli/hyperfamily-infrastructure-management';
+const PAYLOAD = 'HyperFamily-Infrastructure-Payload-x64.zip';
+const DELTA = 'HyperFamily-Infrastructure-Delta-x64.zip';
+const DELTA_INFO = 'DELTA-INFO.json';
+const SUMS = 'SHA256SUMS.txt';
+const MAX = 700 * 1024 * 1024;
+
+export function recoverPersistedUpdate(state: State, helperIsRunning: boolean): State {
+  if (state.state === 'downloading') return { ...state, state: 'error', phase: 'recovery', message: 'The previous download was interrupted when the Windows Service restarted. Start the download again.', updatedAt: new Date().toISOString(), helperPid: undefined };
+  if (state.state === 'installing' && !helperIsRunning) return { ...state, state: 'error', phase: 'recovery', message: 'The previous installation process is no longer running. The update did not report success; the previous application version should remain available. Download and retry the update.', updatedAt: new Date().toISOString(), helperPid: undefined };
+  return state;
+}
+
+export function selectUpdatePackage(release: Release, currentVersion: string, deltaInfo?: DeltaInfo): SelectedPackage {
+  const full = release.assets.find(asset => asset.name === PAYLOAD);
+  if (!full) throw new Error('Selected release has no full update payload.');
+  const delta = release.assets.find(asset => asset.name === DELTA);
+  if (delta && deltaInfo && deltaInfo.targetVersion === release.tag_name && deltaInfo.baseVersion === currentVersion &&
+      deltaInfo.assetName === DELTA && deltaInfo.size === delta.size && /^[a-f0-9]{64}$/i.test(deltaInfo.sha256)) {
+    return { asset: delta, type: 'delta', baseVersion: deltaInfo.baseVersion, totalSize: delta.size };
+  }
+  return { asset: full, type: 'full', totalSize: full.size };
+}
+
+@Injectable()
+export class UpdatesService {
+  private readonly dataRoot = dirname(process.env.HYPERFAMILY_DATABASE_PATH ?? join(process.env.ProgramData ?? 'C:\\ProgramData', 'HyperFamily', 'Infrastructure', 'hyperfamily-web.sqlite'));
+  private readonly updateRoot = join(this.dataRoot, 'updates');
+  private readonly statusPath = join(this.dataRoot, 'update-status.json');
+  private busy = false;
+  private state: State;
+
+  constructor() {
+    mkdirSync(this.updateRoot, { recursive: true });
+    const persisted = this.readPersisted();
+    this.state = recoverPersistedUpdate(persisted, this.isProcessRunning(persisted.helperPid));
+    if (this.state.state !== persisted.state || this.state.message !== persisted.message) this.persistState();
+  }
+
+  async check(value: unknown) {
+    const channel = this.channel(value);
+    const release = await this.latest(channel);
+    const currentVersion = this.buildInfo().version;
+    if (currentVersion === release.tag_name) return { state: 'current', channel, currentVersion, version: release.tag_name, message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url };
+    const selected = await this.packageFor(release, currentVersion);
+    return { state: 'available', channel, currentVersion, version: release.tag_name,
+      message: selected.type === 'delta' ? 'An incremental update from ' + currentVersion + ' is available.' : 'A full update package is required for this version.',
+      size: selected.totalSize, packageType: selected.type, baseVersion: selected.baseVersion, releaseUrl: release.html_url };
+  }
+
+  async startDownload(value: unknown) {
+    const channel = this.channel(value);
+    this.refreshPersistedState();
+    if (this.busy || this.state.state === 'installing') throw new ConflictException('An update operation is already in progress.');
+    const release = await this.latest(channel);
+    const selected = await this.packageFor(release, this.buildInfo().version);
+    const manifestAsset = release.assets.find(asset => asset.name === SUMS);
+    if (!manifestAsset) throw new ServiceUnavailableException('Release is missing the checksum manifest.');
+    if (selected.totalSize < 1 || selected.totalSize > MAX) throw new ServiceUnavailableException('Update package exceeds the permitted size.');
+
+    this.busy = true;
+    const destination = join(this.updateRoot, 'package-' + release.tag_name + '.zip');
+    this.set({ state: 'downloading', channel, version: release.tag_name,
+      message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',
+      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
+      releaseUrl: release.html_url, packageType: selected.type, baseVersion: selected.baseVersion,
+      downloadedPath: destination, helperPid: undefined });
+    void this.download(selected, manifestAsset, release.tag_name, channel, release.html_url, destination);
+    return this.publicStatus();
+  }
+
+  publicStatus() {
+    this.refreshPersistedState();
+    const { downloadedPath: _path, helperPid: _pid, ...safe } = this.state;
+    return safe;
+  }
+
+  startInstall() {
+    this.refreshPersistedState();
+    if (this.state.state === 'installing') throw new ConflictException('An installation process is already running.');
+    if (this.state.state !== 'downloaded' || !this.state.downloadedPath || !this.state.version || !this.state.packageType) {
+      throw new ConflictException('Download and validate an update package before installing.');
+    }
+    const script = join(process.cwd(), 'scripts', 'apply-update.ps1');
+    if (!existsSync(script)) throw new ServiceUnavailableException('Update helper is missing.');
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2, message: 'Starting the update installer. The Windows Service will restart during installation.' });
+    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+      '-PayloadZip', this.state.downloadedPath, '-ReleaseVersion', this.state.version,
+      '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? ''];
+    const child = spawn(powershell, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('spawn', () => {
+      if (child.pid) this.set({ ...this.state, state: 'installing', helperPid: child.pid, phase: 'starting', percent: 3, message: 'Update installer started.' });
+    });
+    child.once('error', error => this.set({ ...this.state, state: 'error', phase: 'starting', helperPid: undefined, message: 'Could not launch update installer: ' + error.message }));
+    child.unref();
+    return this.publicStatus();
+  }
+
+  private async packageFor(release: Release, currentVersion: string): Promise<SelectedPackage> {
+    const infoAsset = release.assets.find(asset => asset.name === DELTA_INFO);
+    const sumsAsset = release.assets.find(asset => asset.name === SUMS);
+    if (!infoAsset || !sumsAsset) return selectUpdatePackage(release, currentVersion);
+    try {
+      const [infoText, sumsText] = await Promise.all([
+        (await this.asset(infoAsset.browser_download_url)).text(),
+        (await this.asset(sumsAsset.browser_download_url)).text()
+      ]);
+      const checksumFor = (name: string) => sumsText.split(/\r?\n/).find(entry => entry.trim().endsWith(name))?.trim().split(/\s+/)[0]?.toLowerCase();
+      const infoHash = createHash('sha256').update(infoText).digest('hex');
+      if (checksumFor(DELTA_INFO) !== infoHash) return selectUpdatePackage(release, currentVersion);
+      const info = JSON.parse(infoText) as DeltaInfo;
+      if (checksumFor(DELTA) !== info.sha256?.toLowerCase()) return selectUpdatePackage(release, currentVersion);
+      return selectUpdatePackage(release, currentVersion, info);
+    } catch { return selectUpdatePackage(release, currentVersion); }
+  }
+
+  private async download(selected: SelectedPackage, manifestAsset: Asset, version: string, channel: Channel, url: string, destination: string) {
+    const temporary = destination + '.download';
+    try {
+      const manifest = await (await this.asset(manifestAsset.browser_download_url)).text();
+      const line = manifest.split(/\r?\n/).find(entry => entry.trim().endsWith(selected.asset.name));
+      const expected = line?.trim().split(/\s+/)[0]?.toLowerCase();
+      if (!expected || !/^[a-f0-9]{64}$/.test(expected)) throw new Error('Release checksum manifest has no valid SHA-256 entry for ' + selected.asset.name + '.');
+      const response = await this.asset(selected.asset.browser_download_url);
+      const total = Number(response.headers.get('content-length')) || selected.asset.size;
+      if (total < 1 || total > MAX || !response.body) throw new Error('Invalid or oversized update package.');
+      let bytes = 0;
+      const started = Date.now();
+      const meter = new Transform({
+        transform: (chunk: Buffer, _encoding, callback) => {
+          bytes += chunk.length;
+          const elapsed = Math.max(1, Date.now() - started) / 1000;
+          this.set({ ...this.state, state: 'downloading', phase: 'download', percent: Math.min(99, Math.floor(bytes / total * 100)),
+            transferredBytes: bytes, totalBytes: total, bytesPerSecond: Math.round(bytes / elapsed),
+            message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…' });
+          callback(null, chunk);
+        }
+      });
+      await pipeline(Readable.fromWeb(response.body as never), meter, createWriteStream(temporary, { flags: 'w' }));
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(temporary)) hash.update(chunk as Buffer);
+      if (hash.digest('hex') !== expected) throw new Error('SHA-256 validation failed; update package rejected.');
+      if (existsSync(destination)) unlinkSync(destination);
+      renameSync(temporary, destination);
+      this.set({ ...this.state, state: 'downloaded', channel, version,
+        message: selected.type === 'delta' ? 'Incremental download verified and ready to install.' : 'Full download verified and ready to install.',
+        phase: 'verified', percent: 100, transferredBytes: bytes, totalBytes: total, releaseUrl: url,
+        downloadedPath: destination, packageType: selected.type, baseVersion: selected.baseVersion, helperPid: undefined });
+    } catch (error) {
+      if (existsSync(temporary)) { try { unlinkSync(temporary); } catch { /* best effort */ } }
+      this.set({ ...this.state, state: 'error', phase: 'download', channel, version, helperPid: undefined,
+        message: error instanceof Error ? error.message : String(error), releaseUrl: url });
+    } finally { this.busy = false; }
+  }
+
+  private async latest(channel: Channel): Promise<Release> {
+    const response = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=100', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HyperFamily-Infrastructure-Updater' }
+    });
+    if (!response.ok) throw new ServiceUnavailableException('GitHub Releases returned HTTP ' + response.status + '.');
+    const all = await response.json() as Release[];
+    const candidates = all.filter(release => !release.draft && (channel === 'main'
+      ? !release.prerelease
+      : channel === 'beta' ? release.prerelease && /beta/i.test(release.tag_name)
+      : release.prerelease && /develop/i.test(release.tag_name)));
+    candidates.sort((left, right) => Date.parse(right.published_at ?? right.created_at) - Date.parse(left.published_at ?? left.created_at));
+    if (!candidates.length) throw new ServiceUnavailableException('No published ' + channel + ' release found.');
+    const latest = candidates[0];
+    if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(latest.tag_name) || latest.tag_name.includes('..')) throw new ServiceUnavailableException('The release tag is not a safe version identifier.');
+    return latest;
+  }
+
+  private async asset(url: string) {
+    if (!url.startsWith('https://github.com/' + REPO + '/releases/download/')) throw new BadRequestException('Asset URL is outside the trusted repository.');
+    const response = await fetch(url, { headers: { 'User-Agent': 'HyperFamily-Infrastructure-Updater' }, redirect: 'follow' });
+    if (!response.ok) throw new ServiceUnavailableException('GitHub asset download returned HTTP ' + response.status + '.');
+    if (!['release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github.com'].includes(new URL(response.url).hostname)) throw new BadRequestException('GitHub redirected to an untrusted host.');
+    return response;
+  }
+
+  private channel(value: unknown): Channel {
+    if (value !== 'main' && value !== 'beta' && value !== 'develop') throw new BadRequestException('Channel must be main, beta or develop.');
+    return value;
+  }
+
+  private buildInfo(): { version: string; commitSha: string } {
+    try { return JSON.parse(readFileSync(join(process.cwd(), 'build-info.json'), 'utf8')) as { version: string; commitSha: string }; }
+    catch { return { version: 'unknown', commitSha: 'unknown' }; }
+  }
+
+  private readPersisted(): State {
+    try { return JSON.parse(readFileSync(this.statusPath, 'utf8').replace(String.fromCharCode(0xFEFF), '')) as State; }
+    catch { return { state: 'idle', updatedAt: new Date().toISOString() }; }
+  }
+
+  private refreshPersistedState() {
+    const persisted = this.readPersisted();
+    if (Date.parse(persisted.updatedAt) > Date.parse(this.state.updatedAt)) this.state = persisted;
+    if (this.state.state === 'downloading' && !this.busy) {
+      this.state = recoverPersistedUpdate(this.state, false);
+      this.persistState();
+    } else if (this.state.state === 'installing' && !this.isProcessRunning(this.state.helperPid)) {
+      this.state = recoverPersistedUpdate(this.state, false);
+      this.persistState();
+    }
+  }
+
+  private isProcessRunning(pid?: number) {
+    if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+  }
+
+  private set(state: Omit<State, 'updatedAt'> & { updatedAt?: string }) {
+    this.state = { ...state, updatedAt: new Date().toISOString() };
+    this.persistState();
+  }
+
+  private persistState() {
+    const temporary = this.statusPath + '.tmp';
+    writeFileSync(temporary, JSON.stringify(this.state), 'utf8');
+    renameSync(temporary, this.statusPath);
+  }
 }

@@ -26,7 +26,7 @@ The .NET 8 Windows Service supervises the Node backend, serves the staged browse
 
 The versioned installer copies a payload to a unique staging directory, validates required files, promotes it by same-volume rename to releases/<version>, and invokes the service installer. Existing version directories are never overwritten. SCM's service executable path is the source of truth; active-release.json is informational and updated atomically after health acceptance. Failed candidate directories are retained for diagnosis. Automatic release pruning is not enabled.
 
-This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable rate limiting, legacy data import, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
+This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable rate limiting, real-workstation legacy data reconciliation, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
 ## Browser-only delivery sequence
 
@@ -59,3 +59,8 @@ Complete browser visual acceptance across all seven themes and supported viewpor
 An explicit Node.js migration utility is included in the Windows payload. It takes an online SQLite backup from a read-only source connection, validates source and backup integrity, verifies table/column compatibility, and imports branches, devices, manual switch ports and audit history in a single target transaction. It refuses a non-empty inventory target, checks imported row counts and foreign keys, and writes an idempotency marker. The original source file is never written to or deleted. Authentication accounts and sessions are intentionally excluded; the operator creates a fresh browser administrator. Automated tests cover import, backup creation, source preservation, idempotency, same-file rejection and non-empty-target rejection.
 
 Status: IMPLEMENTED FOUNDATION. Remaining: operator-run import on a disposable Windows workstation, reconciliation against source counts and representative records, and a tested backup/restore procedure before production use.
+
+
+## Incremental updater and install-state recovery
+
+The updater now prefers a SHA-256-verified delta archive when the workstation version exactly matches the release's declared base version. Delta archives contain only changed/new files and a manifest of removed files; the helper assembles a complete immutable release from the current version plus the verified delta. If the base version differs or delta metadata is unavailable, the updater uses the full payload. A detached PowerShell helper writes durable install phases and errors to the shared status file. The API reconciles persisted state after Windows Service restarts, detects interrupted downloads and stale installer PIDs, and avoids permanently blocking future operations. The browser displays installation phases and failure details. Automated selection/recovery tests and Windows CI delta-generation validation are included; real workstation upgrade acceptance remains pending.

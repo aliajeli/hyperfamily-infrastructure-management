@@ -10,7 +10,7 @@
     "test": "npm run backend:build && npm run test:unit && npm run test:integration",
     "backend:build": "tsc -p tsconfig.backend.json",
     "backend:start": "node backend-dist/main.js",
-    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs",
+    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs",
     "test:integration": "node --trace-uncaught --trace-exit --test --test-concurrency=1 tests/http.integration.test.cjs",
     "db:import-legacy": "node scripts/import-legacy-database.cjs"
   },

@@ -251,6 +251,58 @@ jobs:
           $payloadHash = (Get-FileHash -LiteralPath "output/HyperFamily-Infrastructure-Payload-x64.zip" -Algorithm SHA256).Hash
           @("$hash  HyperFamily-Infrastructure-Setup-x64.exe", "$payloadHash  HyperFamily-Infrastructure-Payload-x64.zip") | Set-Content output/SHA256SUMS.txt -Encoding ASCII
 
+      - name: Validate incremental package generation
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'hyperfamily-delta-validation'
+          $old = Join-Path $root 'old'
+          $new = Join-Path $root 'new'
+          New-Item -ItemType Directory -Force $old, $new | Out-Null
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $old -Recurse -Force
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $new -Recurse -Force
+          Set-Content -LiteralPath (Join-Path $new 'delta-test.txt') -Value 'changed in v2'
+          Set-Content -LiteralPath (Join-Path $old 'obsolete-test.txt') -Value 'remove this file'
+          Compress-Archive -Path (Join-Path $old '*') -DestinationPath (Join-Path $root 'old.zip') -CompressionLevel Optimal
+          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory $new -PreviousPayloadZip (Join-Path $root 'old.zip') -BaseVersion 'ci-v1' -TargetVersion 'ci-v2' -OutputZip (Join-Path $root 'delta.zip') -InfoPath (Join-Path $root 'DELTA-INFO.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Delta package generation failed.' }
+          Expand-Archive -LiteralPath (Join-Path $root 'delta.zip') -DestinationPath (Join-Path $root 'verify') -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $root 'verify\delta-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.baseVersion -ne 'ci-v1' -or $manifest.targetVersion -ne 'ci-v2') { throw 'Delta manifest version metadata is incorrect.' }
+          if (-not ($manifest.files | Where-Object { $_.path -eq 'delta-test.txt' })) { throw 'Changed file was omitted from the delta.' }
+          if (-not ($manifest.deletedFiles -contains 'obsolete-test.txt')) { throw 'Deleted file was omitted from the delta.' }
+          $info = Get-Content -LiteralPath (Join-Path $root 'DELTA-INFO.json') -Raw | ConvertFrom-Json
+          if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1) { throw 'Delta metadata is invalid.' }
+          Write-Host "Delta package generation validated. Archive size: $($info.size) bytes."
+
+      - name: Create incremental update package
+        id: delta
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/${{ github.repository }}/releases?per_page=100' -Headers $headers
+          $previous = @($releases | Where-Object {
+            $_.prerelease -and -not $_.draft -and $_.tag_name -match '-develop\.' -and
+            ($_.assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' }).Count -gt 0
+          } | Sort-Object { [DateTime]$_.published_at } -Descending | Select-Object -First 1)
+          if ($previous.Count -eq 0) { throw 'No previous develop payload exists; cannot create a safe incremental package.' }
+          $asset = $previous[0].assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' } | Select-Object -First 1
+          $previousZip = Join-Path $env:RUNNER_TEMP 'previous-develop-payload.zip'
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $previousZip
+          $targetVersion = '${{ steps.version.outputs.release_version }}'
+          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory staging -PreviousPayloadZip $previousZip -BaseVersion $previous[0].tag_name -TargetVersion $targetVersion -OutputZip 'output/HyperFamily-Infrastructure-Delta-x64.zip' -InfoPath 'output/DELTA-INFO.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the incremental update package.' }
+          $deltaHash = (Get-FileHash -LiteralPath 'output/HyperFamily-Infrastructure-Delta-x64.zip' -Algorithm SHA256).Hash
+          $infoHash = (Get-FileHash -LiteralPath 'output/DELTA-INFO.json' -Algorithm SHA256).Hash
+          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$deltaHash  HyperFamily-Infrastructure-Delta-x64.zip" -Encoding ASCII
+          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$infoHash  DELTA-INFO.json" -Encoding ASCII
+          "available=true" >> $env:GITHUB_OUTPUT
+
       - name: Publish develop test release
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
         uses: softprops/action-gh-release@v2
@@ -263,4 +315,6 @@ jobs:
           files: |
             output/HyperFamily-Infrastructure-Setup-x64.exe
             output/HyperFamily-Infrastructure-Payload-x64.zip
+            output/HyperFamily-Infrastructure-Delta-x64.zip
+            output/DELTA-INFO.json
             output/SHA256SUMS.txt
