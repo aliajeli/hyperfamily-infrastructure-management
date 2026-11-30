@@ -14,6 +14,7 @@ The production product is a browser-only LAN web application. The operator insta
 - SQLite data is stored under %ProgramData%\HyperFamily\Infrastructure, outside release directories.
 - Windows CI validates clean install, failed upgrade rollback, backend/database health, browser entry point and uninstall data preservation.
 - Windows CI also validates child-process supervision/restart, automatic startup configuration, graceful service stop and a subsequent clean service restart.
+- An explicit legacy SQLite import utility creates and validates a consistent backup, imports inventory and audit history transactionally, checks counts/foreign keys and records an idempotency marker. The source database remains untouched.
 
 ## Versioned release deployment
 
@@ -33,4 +34,9 @@ active-release.json is an informational manifest written through a temporary fil
 
 ## Remaining production gates
 
-Durable authentication abuse controls, legacy SQLite backup/import/reconciliation, service identity and ACL hardening, actual Windows reboot acceptance, backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.
+Durable authentication abuse controls, real-workstation legacy import/reconciliation acceptance, service identity and ACL hardening, actual Windows reboot acceptance, end-to-end backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.
+
+
+## Legacy data migration
+
+Migration is explicit and operator-controlled; application startup never discovers or imports an old database automatically. The utility requires a stopped target service, a valid initialized target database and a source SQLite file. It opens the source read-only, creates an online SQLite backup, validates integrity and schema compatibility, then imports branches, devices, manually maintained switch ports and audit history in one transaction. Audit actor references are detached because authentication users and sessions are not migrated. The target must have no existing inventory; this avoids implicit merge or overwrite semantics. A migration marker prevents repeat imports. The source file and generated backup are retained.

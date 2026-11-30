@@ -6,7 +6,7 @@
 | 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
 | 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; CI verifies install, rollback, child-process recovery, graceful stop and restart |
-| 1E | Legacy database backup/import/reconciliation | TODO |
+| 1E | Legacy database backup/import/reconciliation | IMPLEMENTED FOUNDATION; automated migration tests pass; workstation reconciliation acceptance pending |
 | 1F | Version-managed host-local web installer | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; operational acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2 | Monitoring engine and approved device integrations | TODO |
@@ -35,7 +35,7 @@ This is not a production installer or production-ready deployment. A real Window
 3. Single-origin web host: stage Vite production assets beside NestJS and serve the browser entry point and API from one loopback origin.
 4. Windows Service lifecycle: verify install, automatic startup, graceful stop, child-process recovery, restart and Windows reboot. Keep loopback-only.
 5. Version-managed deployment: stage immutable releases, validate payload before activation, switch the service to the candidate release, verify health, and restore the previous release on failure. Retain the last known-good release.
-6. Legacy data migration: backup source SQLite, implement idempotent import, produce reconciliation report and verify counts/conflicts. Never remove source automatically.
+6. Legacy data migration: create a consistent source backup, validate integrity/schema, import branches/devices/manual ports/audit history transactionally, verify counts and foreign keys, and retain the original database. The explicit import utility and automated tests are implemented; real workstation reconciliation remains pending.
 7. LAN security gate: TLS certificate provisioning/renewal, secure cookies, durable rate limits, origin/CSRF validation and restrictive Firewall rules; test from a second LAN client.
 8. Operational UI completion: replace mock pages with service-backed functionality or keep clearly labelled as demo/unavailable.
 9. Windows web installer: clean install, upgrade, rollback, reboot/recovery, backup/restore and uninstall-preservation tests.
@@ -52,3 +52,10 @@ Authenticated mutation endpoints now parse request bodies as strict JSON objects
 ## Next active milestone
 
 Complete browser visual acceptance across all seven themes and supported viewport sizes, then add automated backup/restore validation and perform a real reboot/recovery acceptance run on a disposable Windows host. Keep the listener loopback-only. Do not spend further effort on Electron packaging.
+
+
+## Legacy SQLite migration increment
+
+An explicit Node.js migration utility is included in the Windows payload. It takes an online SQLite backup from a read-only source connection, validates source and backup integrity, verifies table/column compatibility, and imports branches, devices, manual switch ports and audit history in a single target transaction. It refuses a non-empty inventory target, checks imported row counts and foreign keys, and writes an idempotency marker. The original source file is never written to or deleted. Authentication accounts and sessions are intentionally excluded; the operator creates a fresh browser administrator. Automated tests cover import, backup creation, source preservation, idempotency, same-file rejection and non-empty-target rejection.
+
+Status: IMPLEMENTED FOUNDATION. Remaining: operator-run import on a disposable Windows workstation, reconciliation against source counts and representative records, and a tested backup/restore procedure before production use.

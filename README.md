@@ -10,7 +10,7 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, legacy database import/reconciliation, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and backup/restore acceptance remain incomplete. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and backup/restore acceptance remain incomplete. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
@@ -33,7 +33,38 @@ The versioned installer is idempotent for a byte-identical existing release: it 
 
 ## Browser-based update workflow
 
-The Settings page checks the selected Main, Beta or Develop GitHub Releases channel directly from the browser. It identifies the latest published release containing the Windows x64 installer and provides a direct download plus release notes. The browser does not attempt to execute installers: the operator closes the workspace and runs the downloaded EXE with Windows Administrator privileges. The installer updates the local Windows Service and preserves the application database. The full commit identifier is embedded during the Vite build so the release check can distinguish builds produced from different commits.
+The Settings page checks the selected Main, Beta or Develop GitHub Releases channel through the local Windows Service. The service downloads the versioned payload, displays transfer progress, validates the SHA-256 manifest, and prepares installation through a detached PowerShell helper. The installer updates the local Windows Service, performs a health check, retains the previous version for rollback, and the browser reloads after the new service becomes healthy. The full commit identifier is embedded in build metadata. This workflow is implemented but still requires an end-to-end upgrade test on a real workstation.
 
 
 The browser update checker contacts only the GitHub Releases API at `https://api.github.com`. The backend Content Security Policy explicitly allows that API origin in `connect-src`; other outbound browser connections remain disallowed by the policy.
+
+
+## Legacy SQLite database migration
+
+The legacy Electron database is not deleted or modified by the migration utility. The utility creates a consistent SQLite backup first, validates the backup and source integrity, checks schema compatibility, and imports branches, devices, manually maintained switch ports and historical audit events in one transaction. It refuses to merge into a target database that already contains inventory and records a migration marker so a successful import cannot run twice.
+
+Authentication users and sessions are deliberately not imported. Create the initial administrator in the browser application; old session tokens are never reused. Historical audit entries are retained with their legacy actor reference detached.
+
+Migration is an explicit operator action, not an automatic startup behavior. Fully exit the old Electron application, install and initialize the browser-based service, then stop the Windows Service before importing. Run the command from an elevated PowerShell session, replacing the source path if the old database is stored elsewhere:
+
+~~~powershell
+$service = Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'"
+$serviceExe = [regex]::Match($service.PathName, '^"([^"]+)"').Groups[1].Value
+$release = Split-Path $serviceExe -Parent
+Stop-Service -Name 'HyperFamilyInfrastructure'
+(Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+
+& "$release\runtime\node.exe" "$release\scripts\import-legacy-database.cjs" `
+  --source "$env:APPDATA\hyperfamily-infrastructure-management\hyperfamily.sqlite" `
+  --target "$env:ProgramData\HyperFamily\Infrastructure\hyperfamily-web.sqlite" `
+  --backup-dir "$env:ProgramData\HyperFamily\Infrastructure\backups"
+
+if ($LASTEXITCODE -ne 0) {
+  throw "Legacy import failed. Review the error and keep the original database unchanged."
+}
+
+Start-Service -Name 'HyperFamilyInfrastructure'
+(Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+~~~
+
+The source path above is the default Electron userData location for the current package name; verify that the file exists before running the import. The generated backup is stored under ProgramData. Keep the original database and backup until branch/device/port counts and representative records have been checked in the browser. Do not run this against a production database until a separate workstation backup and restore test has passed.
