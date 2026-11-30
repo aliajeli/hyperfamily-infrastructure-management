@@ -38,7 +38,7 @@ Source: "scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignore
 Source: "packaging\README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\HyperFamily Infrastructure"; Filename: "http://127.0.0.1:4317/"
+Name: "{group}\HyperFamily Infrastructure"; Filename: "{sys}\\explorer.exe"; Parameters: "http://127.0.0.1:4317/"
 Name: "{group}\Uninstall HyperFamily Infrastructure"; Filename: "{uninstallexe}"
 
 [Code]
