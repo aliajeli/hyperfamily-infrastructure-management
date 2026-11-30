@@ -1,10 +1,7 @@
 name: Windows Release
 on:
   push:
-    branches: [develop]
     tags: ['v*']
-  pull_request:
-    branches: [beta]
   workflow_dispatch:
     inputs:
       release_tag:
