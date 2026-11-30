@@ -47,8 +47,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $name = 'HyperFamilyInfrastructureCi'
           $exe = (Resolve-Path staging/HyperFamily.Service.exe).Path
-          $binPath = 'binPath= "' + $exe + '"'
-          & sc.exe create $name $binPath 'start= demand' | Out-Null
+          $quotedExe = '"' + $exe + '"'
+          & sc.exe create $name 'binPath=' $quotedExe 'start=' 'demand' | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Service creation failed: $LASTEXITCODE" }
           try {
             Start-Service -Name $name

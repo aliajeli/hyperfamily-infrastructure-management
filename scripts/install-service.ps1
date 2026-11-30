@@ -32,11 +32,11 @@ if ($existing) {
 }
 
 $binPath = '"' + $serviceExe + '"'
-& sc.exe create $serviceName "binPath= $binPath" 'start= auto' 'DisplayName= HyperFamily Infrastructure Web Service'
+& sc.exe create $serviceName 'binPath=' $binPath 'start=' 'auto' 'DisplayName=' 'HyperFamily Infrastructure Web Service'
 if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed with exit code $LASTEXITCODE" }
 
 & sc.exe description $serviceName 'Hosts the HyperFamily infrastructure management web application and API.'
-& sc.exe failure $serviceName 'reset= 86400' 'actions= restart/5000/restart/15000/restart/60000'
+& sc.exe failure $serviceName 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000'
 if ($LASTEXITCODE -ne 0) { throw "Could not configure service recovery (exit $LASTEXITCODE)." }
 
 Start-Service -Name $serviceName
