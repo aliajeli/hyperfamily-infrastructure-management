@@ -20,8 +20,8 @@ if (-not $LogPath) { $LogPath = Join-Path $dataRoot ('updates\helper-' + $Releas
 function Protect-LogText([string]$Value) {
     if ($null -eq $Value) { return '' }
     $safe = $Value
-    $safe = [regex]::Replace($safe, '(?i)(["']?(?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)["']?\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
-    $safe = [regex]::Replace($safe, '(?i)(["']?authorization["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?[^\s,;]+', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)("?(?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)"?\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)("?authorization"?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?[^\s,;]+', '$1[REDACTED]')
     $safe = [regex]::Replace($safe, '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]')
     $safe = [regex]::Replace($safe, '(?i)([?&](?:access_token|token|key|password|secret)=)[^&#\s]*', '$1[REDACTED]')
     if ($safe.Length -gt 16384) { $safe = $safe.Substring(0, 16384) + ' [truncated]' }
