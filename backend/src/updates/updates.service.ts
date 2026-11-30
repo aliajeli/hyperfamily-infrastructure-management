@@ -21,9 +21,21 @@ const DELTA_INFO = 'DELTA-INFO.json';
 const SUMS = 'SHA256SUMS.txt';
 const MAX = 700 * 1024 * 1024;
 
-export function recoverPersistedUpdate(state: State, helperIsRunning: boolean): State {
-  if (state.state === 'downloading') return { ...state, state: 'error', phase: 'recovery', message: 'The previous download was interrupted when the Windows Service restarted. Start the download again.', updatedAt: new Date().toISOString(), helperPid: undefined };
-  if (state.state === 'installing' && !helperIsRunning) return { ...state, state: 'error', phase: 'recovery', message: 'The previous installation process is no longer running. The update did not report success; the previous application version should remain available. Download and retry the update.', updatedAt: new Date().toISOString(), helperPid: undefined };
+const INSTALL_HELPER_STARTUP_GRACE_MS = 30_000;
+
+export function recoverPersistedUpdate(state: State, helperIsRunning: boolean, now = Date.now()): State {
+  if (state.state === 'downloading') return { ...state, state: 'error', phase: 'recovery', message: 'The previous download was interrupted when the Windows Service restarted. Start the download again.', updatedAt: new Date(now).toISOString(), helperPid: undefined };
+  if (state.state === 'installing' && !helperIsRunning) {
+    // spawn() assigns the child PID asynchronously. Do not mistake the short
+    // "starting" window for a dead helper, especially during an API poll or
+    // a service restart immediately after the install request.
+    const startedAt = Date.parse(state.updatedAt);
+    const awaitingPid = !state.helperPid && state.phase === 'starting' &&
+      Number.isFinite(startedAt) && now >= startedAt &&
+      now - startedAt < INSTALL_HELPER_STARTUP_GRACE_MS;
+    if (awaitingPid) return state;
+    return { ...state, state: 'error', phase: 'recovery', message: 'The previous installation process is no longer running. The update did not report success; the previous application version should remain available. Download and retry the update.', updatedAt: new Date(now).toISOString(), helperPid: undefined };
+  }
   return state;
 }
 
