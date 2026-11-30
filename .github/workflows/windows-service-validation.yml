@@ -54,6 +54,11 @@ jobs:
           try {
             & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Initial v1 installation failed: $LASTEXITCODE" }
+            # Reinstall the same immutable version: byte-identical payload must be reused and service health restored.
+            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
+            if ($LASTEXITCODE -ne 0) { throw "Idempotent v1 reinstallation failed: $LASTEXITCODE" }
+            $releaseDirectories = @(Get-ChildItem -LiteralPath (Join-Path $testRoot 'releases') -Directory | Where-Object { $_.Name -eq 'ci-v1' })
+            if ($releaseDirectories.Count -ne 1) { throw 'Idempotent reinstallation created or removed an unexpected immutable release directory.' }
             $v1Path = Join-Path $testRoot 'releases\ci-v1'
             $v1Exe = Join-Path $v1Path 'HyperFamily.Service.exe'
             $configuredV1 = (Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'").PathName
