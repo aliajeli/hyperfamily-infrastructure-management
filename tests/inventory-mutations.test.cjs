@@ -47,3 +47,27 @@ test('duplicate port numbers are rejected during update',t=>{
  f.db.prepare('INSERT INTO device_ports(id,device_id,port_number) VALUES(?,?,?)').run('00000000-0000-4000-8000-000000000006',f.device,2);
  assert.throws(()=>f.svc.updatePort(f.device,f.port,{portNumber:2},f.actor),/already exists/i);
 });
+
+
+test('device writes roll back when the audit record cannot be committed',t=>{
+ const f=fixture();t.after(()=>f.close());
+ f.db.exec(`CREATE TRIGGER reject_device_audit BEFORE INSERT ON audit_events
+  WHEN NEW.action IN ('device.updated','device.deleted')
+  BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END;`);
+ assert.throws(()=>f.svc.updateDevice(f.device,{name:'Must Roll Back'},f.actor),/audit storage unavailable/);
+ assert.equal(f.db.prepare('SELECT name FROM devices WHERE id=?').get(f.device).name,'Switch');
+ assert.throws(()=>f.svc.deleteDevice(f.device,f.actor),/audit storage unavailable/);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM devices WHERE id=?').get(f.device).n,1);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM device_ports WHERE device_id=?').get(f.device).n,1);
+});
+
+test('port writes roll back when their audit record cannot be committed',t=>{
+ const f=fixture();t.after(()=>f.close());
+ f.db.exec(`CREATE TRIGGER reject_port_audit BEFORE INSERT ON audit_events
+  WHEN NEW.action IN ('device_port.updated','device_port.deleted')
+  BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END;`);
+ assert.throws(()=>f.svc.updatePort(f.device,f.port,{portNumber:9},f.actor),/audit storage unavailable/);
+ assert.equal(f.db.prepare('SELECT port_number FROM device_ports WHERE id=?').get(f.port).port_number,1);
+ assert.throws(()=>f.svc.deletePort(f.device,f.port,f.actor),/audit storage unavailable/);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM device_ports WHERE id=?').get(f.port).n,1);
+});
