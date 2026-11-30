@@ -56,3 +56,17 @@ test('recovers a stale installation lock when its helper process has exited', ()
   assert.equal(result.state, 'error');
   assert.match(result.message, /no longer running/i);
 });
+
+test('keeps a starting installation active while the child process PID is being assigned', () => {
+  const now = Date.now();
+  const starting = { state: 'installing', phase: 'starting', updatedAt: new Date(now - 500).toISOString() };
+  assert.equal(recoverPersistedUpdate(starting, false, now), starting);
+});
+
+test('recovers a starting installation after the helper startup grace period expires', () => {
+  const now = Date.now();
+  const starting = { state: 'installing', phase: 'starting', updatedAt: new Date(now - 31_000).toISOString() };
+  const result = recoverPersistedUpdate(starting, false, now);
+  assert.equal(result.state, 'error');
+  assert.match(result.message, /no longer running/i);
+});
