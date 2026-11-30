@@ -34,3 +34,6 @@ The versioned installer is idempotent for a byte-identical existing release: it 
 ## Browser-based update workflow
 
 The Settings page checks the selected Main, Beta or Develop GitHub Releases channel directly from the browser. It identifies the latest published release containing the Windows x64 installer and provides a direct download plus release notes. The browser does not attempt to execute installers: the operator closes the workspace and runs the downloaded EXE with Windows Administrator privileges. The installer updates the local Windows Service and preserves the application database. The full commit identifier is embedded during the Vite build so the release check can distinguish builds produced from different commits.
+
+
+The browser update checker contacts only the GitHub Releases API at `https://api.github.com`. The backend Content Security Policy explicitly allows that API origin in `connect-src`; other outbound browser connections remain disallowed by the policy.

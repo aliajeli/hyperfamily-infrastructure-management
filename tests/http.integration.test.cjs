@@ -70,6 +70,7 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   assert.equal(status.status, 200);
   assert.deepEqual(status.body, { initialized: false });
   assert.match(status.securityHeaders.contentSecurityPolicy, /default-src 'self'/);
+  assert.match(status.securityHeaders.contentSecurityPolicy, /connect-src 'self' https:\/\/api\.github\.com/);
   assert.equal(status.securityHeaders.frameOptions, 'DENY');
   assert.equal(status.securityHeaders.contentTypeOptions, 'nosniff');
   assert.equal(status.securityHeaders.referrerPolicy, 'no-referrer');
