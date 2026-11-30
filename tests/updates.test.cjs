@@ -139,7 +139,7 @@ test('runs the updater as a SYSTEM scheduled task that survives its Node parent 
     '  workingDirectory: ' + JSON.stringify(directory) + ',',
     '  temporaryDirectory: ' + JSON.stringify(directory),
     '});'
-  ].join('\\n');
+  ].join('\n');
 
   const launch = spawnSync(process.execPath, ['-e', launcher], {
     encoding: 'utf8',
