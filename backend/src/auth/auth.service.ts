@@ -21,8 +21,6 @@ export class AuthService {
     const passwordHash = await argon2.hash(password, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
     const id = randomUUID();
     try {
-      // The count check and insert must share one SQLite write transaction.
-      // This prevents two concurrent first-run requests from creating multiple administrators.
       this.db.connection.transaction(() => {
         if (this.bootstrapStatus().initialized) {
           throw new ConflictException('Administrator is already initialized.');
@@ -47,10 +45,15 @@ export class AuthService {
     }
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-    this.db.connection.prepare(
-      'INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)'
-    ).run(randomUUID(), user.id, hashToken(token), expiresAt);
-    this.db.connection.prepare('UPDATE app_users SET last_login_at = strftime(\'%Y-%m-%dT%H:%M:%fZ\', \'now\') WHERE id = ?').run(user.id);
+
+    // Session creation and last-login tracking must either both commit or both roll back.
+    this.db.connection.transaction(() => {
+      this.db.connection.prepare(
+        'INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)'
+      ).run(randomUUID(), user.id, hashToken(token), expiresAt);
+      this.db.connection.prepare("UPDATE app_users SET last_login_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(user.id);
+    })();
+
     return { token, user: { id: user.id, username: user.username }, expiresAt };
   }
 

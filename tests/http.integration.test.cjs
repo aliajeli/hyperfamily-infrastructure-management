@@ -1,0 +1,155 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+require('reflect-metadata');
+const { NestFactory } = require('@nestjs/core');
+const cookieParser = require('cookie-parser');
+const { AppModule } = require('../backend-dist/app.module');
+const { DatabaseService } = require('../backend-dist/database/database.service');
+
+test('HTTP authentication, origin enforcement and inventory lifecycle', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hyperfamily-http-'));
+  const previousDatabasePath = process.env.HYPERFAMILY_DATABASE_PATH;
+  const previousMigrationsDir = process.env.HYPERFAMILY_MIGRATIONS_DIR;
+  process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'http.sqlite');
+  process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
+
+  const app = await NestFactory.create(AppModule, { logger: false });
+  app.use(cookieParser());
+  await app.listen(0, '127.0.0.1');
+  const address = app.getHttpServer().address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const origin = baseUrl;
+
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+    if (previousDatabasePath === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
+    else process.env.HYPERFAMILY_DATABASE_PATH = previousDatabasePath;
+    if (previousMigrationsDir === undefined) delete process.env.HYPERFAMILY_MIGRATIONS_DIR;
+    else process.env.HYPERFAMILY_MIGRATIONS_DIR = previousMigrationsDir;
+  });
+
+  async function call(route, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.origin !== false) headers.origin = options.originValue || origin;
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    if (options.cookie) headers.cookie = options.cookie;
+    const response = await fetch(baseUrl + route, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    const raw = await response.text();
+    let body;
+    try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
+    return { status: response.status, body, setCookie: response.headers.get('set-cookie') || '' };
+  }
+
+  const status = await call('/api/v1/auth/bootstrap-status');
+  assert.equal(status.status, 200);
+  assert.deepEqual(status.body, { initialized: false });
+
+  assert.equal((await call('/api/v1/auth/bootstrap', {
+    method: 'POST', origin: false, body: { username: 'admin', password: 'correct-horse-battery-42' },
+  })).status, 403);
+  assert.equal((await call('/api/v1/auth/bootstrap', {
+    method: 'POST', originValue: 'https://attacker.invalid',
+    body: { username: 'admin', password: 'correct-horse-battery-42' },
+  })).status, 403);
+
+  const bootstrapped = await call('/api/v1/auth/bootstrap', {
+    method: 'POST', body: { username: 'admin', password: 'correct-horse-battery-42' },
+  });
+  assert.equal(bootstrapped.status, 201);
+  assert.equal(bootstrapped.body.user.username, 'admin');
+  const bootstrapCookie = bootstrapped.setCookie.split(';')[0];
+  assert.match(bootstrapCookie, /^hf_session=/);
+
+  assert.equal((await call('/api/v1/auth/bootstrap', {
+    method: 'POST', body: { username: 'second-admin', password: 'correct-horse-battery-42' },
+  })).status, 409);
+  assert.equal((await call('/api/v1/auth/me')).status, 401);
+  assert.equal((await call('/api/v1/branches')).status, 401);
+  assert.equal((await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'admin', password: 'incorrect-password' },
+  })).status, 401);
+
+  const database = app.get(DatabaseService).connection;
+  const sessionsBeforeFault = database.prepare('SELECT COUNT(*) AS count FROM auth_sessions').get().count;
+  database.exec(`CREATE TRIGGER reject_last_login BEFORE UPDATE OF last_login_at ON app_users
+    BEGIN SELECT RAISE(ABORT, 'simulated last-login write failure'); END;`);
+  const failedLogin = await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'admin', password: 'correct-horse-battery-42' },
+  });
+  assert.equal(failedLogin.status, 500);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM auth_sessions').get().count, sessionsBeforeFault);
+  database.exec('DROP TRIGGER reject_last_login');
+
+  const login = await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'ADMIN', password: 'correct-horse-battery-42' },
+  });
+  assert.equal(login.status, 201);
+  const cookie = login.setCookie.split(';')[0];
+  assert.match(cookie, /^hf_session=/);
+  const me = await call('/api/v1/auth/me', { cookie });
+  assert.equal(me.status, 200);
+  assert.equal(me.body.username, 'admin');
+
+  assert.equal((await call('/api/v1/branches', {
+    method: 'POST', origin: false, cookie, body: { name: 'Originless Branch' },
+  })).status, 403);
+  assert.equal((await call('/api/v1/branches', {
+    method: 'POST', originValue: 'https://attacker.invalid', cookie, body: { name: 'Cross Origin Branch' },
+  })).status, 403);
+
+  const branch = await call('/api/v1/branches', {
+    method: 'POST', cookie, body: { name: 'HTTP Integration Branch', warehouseId: 'WH-HTTP' },
+  });
+  assert.equal(branch.status, 201);
+  const branchId = branch.body.id;
+
+  const switchDevice = await call('/api/v1/devices', {
+    method: 'POST', cookie, body: { branchId, name: 'Core Switch', deviceType: 'switch' },
+  });
+  assert.equal(switchDevice.status, 201);
+  const switchId = switchDevice.body.id;
+
+  const clientDevice = await call('/api/v1/devices', {
+    method: 'POST', cookie, body: { branchId, name: 'Office Client', deviceType: 'client' },
+  });
+  assert.equal(clientDevice.status, 201);
+  const clientId = clientDevice.body.id;
+
+  assert.equal((await call(`/api/v1/devices/${clientId}/ports`, { cookie })).status, 400);
+  assert.equal((await call(`/api/v1/devices/${clientId}/ports`, {
+    method: 'POST', cookie, body: { portNumber: 1 },
+  })).status, 400);
+
+  const createdPort = await call(`/api/v1/devices/${switchId}/ports`, {
+    method: 'POST', cookie, body: { portNumber: 1, name: 'Uplink', vlanId: 30, status: 'up' },
+  });
+  assert.equal(createdPort.status, 201);
+  const portId = createdPort.body.id;
+  assert.equal((await call(`/api/v1/devices/${switchId}/ports`, { cookie })).body.length, 1);
+
+  const updatedPort = await call(`/api/v1/devices/${switchId}/ports/${portId}`, {
+    method: 'PATCH', cookie, body: { name: 'WAN Uplink', vlanId: 40 },
+  });
+  assert.equal(updatedPort.status, 200);
+  assert.equal(updatedPort.body.name, 'WAN Uplink');
+  assert.equal(updatedPort.body.vlan_id, 40);
+
+  assert.equal((await call(`/api/v1/devices/${switchId}/ports/${portId}`, {
+    method: 'DELETE', cookie,
+  })).status, 200);
+  assert.equal((await call(`/api/v1/devices/${switchId}/ports`, { cookie })).body.length, 0);
+
+  assert.equal((await call('/api/v1/auth/logout', {
+    method: 'POST', cookie, body: {},
+  })).status, 201);
+  assert.equal((await call('/api/v1/auth/me', { cookie })).status, 401);
+});

@@ -18,7 +18,10 @@ Replace Electron-only persistence with a local authenticated HTTP backend. The p
 - Authenticated device list/create/update/delete endpoints.
 - Authenticated manual device-port list/create/update/delete endpoints.
 - Server-side field validation, branch-reference protection, unique port enforcement, switch-only port ownership and audit events for inventory mutations. All create/update/delete operations commit their data and audit records atomically.
+- A global OriginGuard now requires a valid same-origin Origin header for POST, PUT, PATCH and DELETE requests across the API, not only the authentication controller.
+- Login session creation and last-login timestamp update now commit in one SQLite transaction.
 - Automated service-level tests cover authentication and inventory repository behavior.
+- HTTP integration tests launch the actual NestJS app on an ephemeral loopback port and exercise bootstrap, duplicate-admin protection, login, cookie-backed identity, unauthorized access, origin rejection, branch/device/switch-port CRUD, switch-only port enforcement, logout revocation and login transaction rollback.
 - React browser authentication gate now calls bootstrap-status, bootstrap, login, me and logout through a typed same-origin HTTP client.
 - Branch and device list/create/update/delete workflows are connected to the authenticated API; the browser no longer imports sample branch/device records into the operational inventory or writes these records to localStorage.
 - Manual switch-port list/create/update/delete workflows use the authenticated API and preserve manual-only entry; no SNMP polling is started.
@@ -55,7 +58,7 @@ All inventory routes require a valid session. Mutations validate input server-si
 - Do not switch the frontend to the new API until integration tests pass against migrated records.
 
 ## Remaining delivery sequence
-1. Add API-level HTTP integration tests, DTO validation and harden cookie/origin/CSRF behavior.
+1. Add DTO validation and dedicated bootstrap/login abuse protection; continue expanding security tests.
 2. Complete typed frontend API adapters and browser auth/bootstrap flow. (Base implementation is in place.)
 3. Migrate persistent UI workflows away from Electron preload and browser localStorage, starting with branches and devices.
 4. Add data backup/import/reconciliation tooling for legacy SQLite.
