@@ -96,17 +96,17 @@ test('redacts common credential fields, authorization headers and bearer tokens'
   const input = 'password=secret123 Authorization: Bearer abc.def token:xyz api_key="private" https://host/path?access_token=hidden';
   const safe = redactSensitiveText(input);
   for (const secret of ['secret123', 'abc.def', 'xyz', 'private', 'hidden']) assert.equal(safe.includes(secret), false);
-  assert.match(safe, /\\[REDACTED\\]/);
+  assert.match(safe, /\[REDACTED\]/);
 });
 
 test('bounds updater logs and rotates the previous log before appending', () => {
   const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-updater-log-'));
   const logPath = join(directory, 'helper.log');
   try {
-    appendBoundedLog(logPath, 'A'.repeat(48) + '\\n', 64);
-    appendBoundedLog(logPath, 'B'.repeat(48) + '\\n', 64);
-    assert.ok(statSync(logPath).size <= 64);
-    assert.ok(statSync(logPath + '.1').size <= 64);
+    appendBoundedLog(logPath, 'A'.repeat(90) + '\n', 128);
+    appendBoundedLog(logPath, 'B'.repeat(90) + '\n', 128);
+    assert.ok(statSync(logPath).size <= 128);
+    assert.ok(statSync(logPath + '.1').size <= 128);
     assert.match(readFileSync(logPath, 'utf8'), /B{20,}/);
     assert.match(readFileSync(logPath + '.1', 'utf8'), /A{20,}/);
   } finally {
