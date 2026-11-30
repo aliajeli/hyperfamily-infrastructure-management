@@ -29,3 +29,8 @@ A successful Windows Service Validation run on a push to `develop` builds the x6
 The installer configures the local Windows Service and opens the browser workspace at `http://127.0.0.1:4317/`. It does not install Electron. PowerShell script execution is scoped to the installer process; no machine-wide ExecutionPolicy change is made. The installer is currently unsigned because no code-signing certificate is configured, so Windows SmartScreen or endpoint policy may display a warning.
 
 The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
+
+
+## Browser-based update workflow
+
+The Settings page checks the selected Main, Beta or Develop GitHub Releases channel directly from the browser. It identifies the latest published release containing the Windows x64 installer and provides a direct download plus release notes. The browser does not attempt to execute installers: the operator closes the workspace and runs the downloaded EXE with Windows Administrator privileges. The installer updates the local Windows Service and preserves the application database. The full commit identifier is embedded during the Vite build so the release check can distinguish builds produced from different commits.
