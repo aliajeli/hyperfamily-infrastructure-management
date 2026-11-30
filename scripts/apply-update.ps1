@@ -17,6 +17,17 @@ $expandedRoot = Join-Path $workRoot 'expanded'
 $sourceRoot = $expandedRoot
 if (-not $LogPath) { $LogPath = Join-Path $dataRoot ('updates\\helper-' + $ReleaseVersion + '.log') }
 
+function Protect-LogText([string]$Value) {
+    if ($null -eq $Value) { return '' }
+    $safe = $Value
+    $safe = [regex]::Replace($safe, '(?i)((?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)\\s*[:=]\\s*)(?:"[^"]*"|''[^'']*''|[^\\s,;]+)', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)(authorization\\s*[:=]\\s*)(?:(?:bearer|basic)\\s+)?[^\\s,;]+', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)([?&](?:access_token|token|key|password|secret)=)[^&#\\s]*', '$1[REDACTED]')
+    if ($safe.Length -gt 16384) { $safe = $safe.Substring(0, 16384) + ' [truncated]' }
+    return $safe
+}
+
 function Write-UpdateLog([string]$Event, [string]$Message, [string]$Detail = '') {
     try {
         $directory = Split-Path -Parent $LogPath
@@ -27,7 +38,7 @@ function Write-UpdateLog([string]$Event, [string]$Message, [string]$Detail = '')
             Move-Item -LiteralPath $LogPath -Destination $rotated -Force
         }
         $entry = [ordered]@{ timestamp=[DateTime]::UtcNow.ToString('o'); event=$Event; version=$ReleaseVersion;
-            packageType=$PackageType; pid=$PID; executable=(Get-Process -Id $PID).Path; message=$Message; detail=$Detail }
+            packageType=$PackageType; pid=$PID; executable=(Get-Process -Id $PID).Path; message=(Protect-LogText $Message); detail=(Protect-LogText $Detail) }
         [IO.File]::AppendAllText($LogPath, (($entry | ConvertTo-Json -Compress) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
     } catch { }
 }
@@ -36,7 +47,7 @@ function Set-UpdateStatus([string]$State, [string]$Phase, [int]$Percent, [string
     $record = [ordered]@{
         state = $State; version = $ReleaseVersion; packageType = $PackageType
         baseVersion = $BaseVersion; phase = $Phase; percent = $Percent
-        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; message = $Message; updatedAt = [DateTime]::UtcNow.ToString('o')
+        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; message = (Protect-LogText $Message); updatedAt = [DateTime]::UtcNow.ToString('o')
     }
     $temporary = $StatusPath + '.tmp'
     [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
@@ -123,8 +134,8 @@ try {
     Set-UpdateStatus 'installing' 'health-check' 95 'The new service is running; waiting for its health check.'
     Set-UpdateStatus 'completed' 'completed' 100 'The new version is installed and the Windows Service health check passed.'
 } catch {
-    $message = $_.Exception.Message
-    $detail = ($_ | Out-String).Trim()
+    $message = Protect-LogText $_.Exception.Message
+    $detail = Protect-LogText (($_ | Out-String).Trim())
     Write-UpdateLog -Event 'exception' -Message $message -Detail $detail
     try { Set-UpdateStatus 'error' 'failed' 100 $message } catch { }
     throw
