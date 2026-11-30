@@ -12,7 +12,7 @@ The production product is a **browser-only LAN web application**. The operator w
 - Auth bootstrap/login/logout/session endpoints and authenticated branch/device/manual-port REST CRUD are implemented.
 - Browser authentication gate and branch/device/manual-port screens use the API.
 - Backend unit/service tests, HTTP integration tests and frontend build/type checks pass in the current CI baseline.
-- The Windows Service host, Node child-process supervision, host-local static payload staging and service smoke workflow are implemented as an initial slice. Production installer, durable rate limiting, LAN HTTPS, legacy data import and full upgrade/recovery acceptance remain incomplete.
+- The Windows Service host, Node child-process supervision, host-local static payload staging and service smoke workflow are implemented as an initial slice. Windows CI verifies clean service install, rejection of a deliberately broken candidate release, restoration of the previous executable path, backend/database health recovery, browser asset response and uninstall data preservation. The installer also performs a health check after restoring a previously running service. A production version-managed installer, reboot/recovery acceptance, durable rate limiting, LAN HTTPS and legacy data import remain incomplete.
 - Monitoring, jobs, topology, notifications and some settings remain demonstrative.
 - Electron sources/database remain only as a legacy compatibility source; they are not an execution path for the web product.
 

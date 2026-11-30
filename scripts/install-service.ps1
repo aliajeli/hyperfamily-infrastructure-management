@@ -87,11 +87,37 @@ catch {
             Invoke-ServiceControl delete $serviceName
         } elseif ($existing -and $previousBinPath) {
             Invoke-ServiceControl config $serviceName 'binPath=' $previousBinPath
-            if ($wasRunning) { Start-Service -Name $serviceName }
+            if ($wasRunning) {
+                Start-Service -Name $serviceName
+                (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+
+                # Do not report a successful rollback merely because SCM says Running.
+                $rollbackDeadline = (Get-Date).AddSeconds(30)
+                $rollbackHealthy = $false
+                $lastRollbackHealthError = 'Previous backend has not responded yet.'
+                while ((Get-Date) -lt $rollbackDeadline) {
+                    try {
+                        $rollbackHealth = Invoke-RestMethod -Uri 'http://127.0.0.1:4317/health' -TimeoutSec 2
+                        if ($rollbackHealth.status -eq 'ok' -and $rollbackHealth.database -eq 'ready') {
+                            $rollbackHealthy = $true
+                            break
+                        }
+                        $lastRollbackHealthError = "Unexpected health response: $($rollbackHealth | ConvertTo-Json -Compress)"
+                    }
+                    catch {
+                        $lastRollbackHealthError = $_.Exception.Message
+                    }
+                    Start-Sleep -Seconds 2
+                }
+                if (-not $rollbackHealthy) {
+                    throw "Previous service path was restored, but backend health did not recover within 30 seconds. Last result: $lastRollbackHealthError"
+                }
+                Write-Warning 'The upgrade was rejected; the previous service version was restored and passed its backend health check.'
+            }
         }
     }
     catch {
-        Write-Warning "Automatic rollback failed: $($_.Exception.Message)"
+        Write-Warning "Automatic rollback could not be fully verified: $($_.Exception.Message)"
     }
     throw $installError
 }
