@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage } = require('../backend-dist/updates/updates.service');
+const { createScheduledTaskXml, deleteWindowsScheduledTask, launchWindowsScheduledTask } = require('../backend-dist/updates/windows-update-task');
 const { existsSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { tmpdir } = require('node:os');
@@ -94,13 +95,30 @@ test('does not turn a completed helper into a failure when its process exits', (
 
 
 
-test('keeps a detached PowerShell helper alive after its Node parent exits (Windows)', {
+test('escapes Task Scheduler XML and Windows command-line arguments safely', () => {
+  const xml = createScheduledTaskXml({
+    executable: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    args: ['-File', 'C:\\Program Files\\HyperFamily\\apply update.ps1', '-Value', 'quote " and & angle <'],
+    workingDirectory: 'C:\\Program Files\\HyperFamily'
+  });
+  assert.match(xml, /<UserId>S-1-5-18<\/UserId>/);
+  assert.match(xml, /<LogonType>ServiceAccount<\/LogonType>/);
+  assert.match(xml, /&amp;/);
+  assert.match(xml, /&lt;/);
+  assert.match(xml, /&quot;/);
+});
+
+test('runs the updater as a SYSTEM scheduled task that survives its Node parent (Windows)', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-detached-helper-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-scheduled-helper-'));
   const marker = join(directory, 'survived.txt');
+  const taskName = '\\HyperFamily-Infrastructure-Update-Test-' + process.pid + '-' + Date.now();
+  t.after(() => {
+    deleteWindowsScheduledTask(taskName);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
   const powershell = join(process.env.SystemRoot || 'C:\\Windows',
     'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const markerLiteral = "'" + marker.replace(/'/g, "''") + "'";
@@ -110,33 +128,32 @@ test('keeps a detached PowerShell helper alive after its Node parent exits (Wind
     '[IO.File]::WriteAllText(' + markerLiteral + ', "SURVIVED")'
   ].join('; ');
   const encodedCommand = Buffer.from(command, 'utf16le').toString('base64');
-  const launcher = `
-    const { spawn } = require('node:child_process');
-    const child = spawn(${JSON.stringify(powershell)}, [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-EncodedCommand', ${JSON.stringify(encodedCommand)}
-    ], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.once('error', error => {
-      process.stderr.write(error.message);
-      process.exitCode = 1;
+  const modulePath = require.resolve('../backend-dist/updates/windows-update-task');
+  const launcher = \`
+    const { launchWindowsScheduledTask } = require(\${JSON.stringify(modulePath)});
+    launchWindowsScheduledTask({
+      taskName: \${JSON.stringify(taskName)},
+      executable: \${JSON.stringify(powershell)},
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', \${JSON.stringify(encodedCommand)}],
+      workingDirectory: \${JSON.stringify(directory)},
+      temporaryDirectory: \${JSON.stringify(directory)}
     });
-    child.unref();
-  `;
+  \`;
 
   const launch = spawnSync(process.execPath, ['-e', launcher], {
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: 30_000,
     windowsHide: true
   });
   assert.equal(launch.error, undefined, launch.error?.message);
-  assert.equal(launch.status, 0, launch.stderr || 'Detached helper launcher did not exit successfully.');
+  assert.equal(launch.status, 0, launch.stderr || 'Task Scheduler helper launcher did not exit successfully.');
 
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 15_000;
   while (!existsSync(marker) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   assert.equal(existsSync(marker), true,
-    'Detached PowerShell helper did not survive its Node parent process.');
+    'SYSTEM scheduled task did not survive its Node parent process.');
   assert.equal(readFileSync(marker, 'utf8'), 'SURVIVED');
 });
 

@@ -5,11 +5,31 @@ param(
     [Parameter(Mandatory=$true)][string]$StatusPath,
     [ValidateSet('full','delta')][string]$PackageType = 'full',
     [string]$BaseVersion = '',
-    [string]$LogPath = ''
+    [string]$LogPath = '',
+    [string]$ScheduledTaskName = ''
 )
 $ErrorActionPreference = 'Stop'
-if ($ReleaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $ReleaseVersion -match '\.\.') { throw 'Invalid release version.' }
-if (-not (Test-Path -LiteralPath $PayloadZip -PathType Leaf)) { throw 'Downloaded update package was not found.' }
+function Remove-UpdateScheduledTask {
+    if (-not $ScheduledTaskName) { return }
+    try {
+        $systemRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+        $scheduler = Join-Path $systemRoot 'System32\schtasks.exe'
+        if (Test-Path -LiteralPath $scheduler -PathType Leaf) {
+            & $scheduler /Delete /TN $ScheduledTaskName /F *> $null
+        }
+    } catch { }
+}
+if ($ReleaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $ReleaseVersion -match '\.\.') {
+    Remove-UpdateScheduledTask
+    throw 'Invalid release version.'
+}
+if ($ScheduledTaskName -and $ScheduledTaskName -notmatch '^\\HyperFamily-Infrastructure-Update-[A-Za-z0-9._-]{1,100}$') {
+    throw 'Invalid scheduled task name.'
+}
+if (-not (Test-Path -LiteralPath $PayloadZip -PathType Leaf)) {
+    Remove-UpdateScheduledTask
+    throw 'Downloaded update package was not found.'
+}
 $installRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $dataRoot = Split-Path -Parent $StatusPath
 $workRoot = Join-Path $dataRoot ('updates\stage-' + [Guid]::NewGuid().ToString('N'))
@@ -47,7 +67,7 @@ function Set-UpdateStatus([string]$State, [string]$Phase, [int]$Percent, [string
     $record = [ordered]@{
         state = $State; version = $ReleaseVersion; packageType = $PackageType
         baseVersion = $BaseVersion; phase = $Phase; percent = $Percent
-        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; message = (Protect-LogText $Message); updatedAt = [DateTime]::UtcNow.ToString('o')
+        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; scheduledTaskName = $ScheduledTaskName; message = (Protect-LogText $Message); updatedAt = [DateTime]::UtcNow.ToString('o')
     }
     $temporary = $StatusPath + '.tmp'
     [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
@@ -141,5 +161,8 @@ try {
     throw
 } finally {
     Write-UpdateLog -Event 'finished' -Message 'Update helper script is exiting.'
+    # Deleting a task registration does not interrupt an action that is already running.
+    # This leaves no reusable SYSTEM task behind after the one-shot update completes.
+    Remove-UpdateScheduledTask
     if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }

@@ -1,14 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { launchWindowsScheduledTask } from './windows-update-task';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 type Channel = 'main' | 'beta' | 'develop';
 type PackageType = 'delta' | 'full';
-type State = { state: string; channel?: Channel; version?: string; message?: string; phase?: string; percent?: number; transferredBytes?: number; totalBytes?: number; bytesPerSecond?: number; releaseUrl?: string; downloadedPath?: string; packageType?: PackageType; baseVersion?: string; helperPid?: number; updatedAt: string };
+type State = { state: string; channel?: Channel; version?: string; message?: string; phase?: string; percent?: number; transferredBytes?: number; totalBytes?: number; bytesPerSecond?: number; releaseUrl?: string; downloadedPath?: string; packageType?: PackageType; baseVersion?: string; helperPid?: number; scheduledTaskName?: string; updatedAt: string };
 type Asset = { name: string; size: number; browser_download_url: string };
 type Release = { tag_name: string; draft: boolean; prerelease: boolean; html_url: string; created_at: string; published_at?: string; assets: Asset[] };
 type SelectedPackage = { asset: Asset; type: PackageType; baseVersion?: string; totalSize: number };
@@ -132,63 +132,59 @@ export class UpdatesService {
 
   publicStatus() {
     this.refreshPersistedState();
-    const { downloadedPath: _path, helperPid: _pid, ...safe } = this.state;
+    const { downloadedPath: _path, helperPid: _pid, scheduledTaskName: _task, ...safe } = this.state;
     return safe;
   }
 
   startInstall() {
     this.refreshPersistedState();
-    if (this.state.state === 'installing') throw new ConflictException('An installation process is already running.');
+    if (this.state.state === 'installing') throw new ConflictException('An installation process is already in progress.');
     if (this.state.state !== 'downloaded' || !this.state.downloadedPath || !this.state.version || !this.state.packageType) {
       throw new ConflictException('Download and validate an update package before installing.');
     }
     const script = join(process.cwd(), 'scripts', 'apply-update.ps1');
     if (!existsSync(script)) throw new ServiceUnavailableException('Update helper is missing.');
-    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const powershell = join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const logDirectory = join(this.updateRoot, 'logs');
     mkdirSync(logDirectory, { recursive: true });
     const helperLogPath = join(logDirectory, 'helper-' + this.state.version + '.log');
+    const taskName = '\\HyperFamily-Infrastructure-Update-' + randomUUID();
     const helperStartedAt = new Date().toISOString();
-    appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'launch-requested', version: this.state.version,
-      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\n');
     this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2,
-      message: 'Starting the update installer. The Windows Service will restart during installation.' });
+      helperPid: undefined, scheduledTaskName: taskName,
+      message: 'Registering the update helper with Windows Task Scheduler. The Windows Service will restart during installation.' });
+    appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'task-launch-requested',
+      version: this.state.version, packageType: this.state.packageType, executable: powershell, script,
+      taskName, servicePid: process.pid }) + '\n');
+
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
       '-PayloadZip', this.state.downloadedPath, '-ReleaseVersion', this.state.version,
       '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? '',
-      '-LogPath', helperLogPath];
-    // Do not connect this detached helper to Node-owned pipes. The service installer
-    // stops the Windows Service (and therefore this Node process) during activation;
-    // inherited pipe handles can make the PowerShell helper exit with the parent.
-    // The helper writes its own detailed, redacted log to helperLogPath.
-    const child = spawn(powershell, args, { detached: true, stdio: 'ignore', windowsHide: true });
-    child.once('spawn', () => {
-      const pid = child.pid;
-      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
-        pid, executable: powershell, startedAt: helperStartedAt }) + '\n');
-      if (pid) this.set({ ...this.state, state: 'installing', helperPid: pid, phase: 'starting', percent: 3,
-        message: 'Update installer started.' });
-    });
-    child.once('error', error => {
-      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
-        code: (error as NodeJS.ErrnoException).code, message: redactSensitiveText(error.message) }) + '\n');
+      '-LogPath', helperLogPath, '-ScheduledTaskName', taskName];
+    try {
+      launchWindowsScheduledTask({
+        taskName,
+        executable: powershell,
+        args,
+        workingDirectory: dirname(script),
+        temporaryDirectory: this.updateRoot
+      });
+      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'task-started',
+        taskName, executable: powershell }) + '\n');
+      return this.publicStatus();
+    } catch (error) {
+      const detail = redactSensitiveText(error instanceof Error ? error.message : String(error));
+      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'task-launch-error',
+        taskName, message: detail }) + '\n');
       const persisted = this.readPersisted();
-      if (persisted.state === 'installing') this.set({ ...persisted, state: 'error', phase: 'spawn-error',
-        helperPid: undefined, message: 'Could not launch the update installer. Check the helper log for a redacted diagnostic.' });
-    });
-    child.once('exit', (code, signal) => {
-      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
-        pid: child.pid, exitCode: code, signal }) + '\n');
-      const persisted = this.readPersisted();
-      if (persisted.state === 'installing') {
-        const recovered = resolveHelperExitState(persisted, code);
-        this.set({ ...recovered, helperPid: undefined });
+      if (persisted.state === 'installing' && persisted.phase === 'starting') {
+        this.set({ ...persisted, state: 'error', phase: 'task-launch', helperPid: undefined,
+          scheduledTaskName: undefined,
+          message: 'Could not register or start the Windows update task. Inspect the updater helper log for a redacted diagnostic.' });
       }
-    });
-    child.unref();
-    return this.publicStatus();
+      throw new ServiceUnavailableException('Could not start the Windows update helper through Task Scheduler. Inspect the updater helper log.');
+    }
   }
-
   private async packageFor(release: Release, currentVersion: string): Promise<SelectedPackage> {
     const infoAsset = release.assets.find(asset => asset.name === DELTA_INFO);
     const sumsAsset = release.assets.find(asset => asset.name === SUMS);
