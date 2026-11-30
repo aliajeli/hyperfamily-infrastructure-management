@@ -144,7 +144,7 @@ export class UpdatesService {
     }
     const script = join(process.cwd(), 'scripts', 'apply-update.ps1');
     if (!existsSync(script)) throw new ServiceUnavailableException('Update helper is missing.');
-    const powershell = join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const logDirectory = join(this.updateRoot, 'logs');
     mkdirSync(logDirectory, { recursive: true });
     const helperLogPath = join(logDirectory, 'helper-' + this.state.version + '.log');
