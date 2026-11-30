@@ -4,13 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-require('reflect-metadata');
-const { NestFactory } = require('@nestjs/core');
-const cookieParser = require('cookie-parser');
-const { AppModule } = require('../backend-dist/app.module');
-const { DatabaseService } = require('../backend-dist/database/database.service');
-
 test('HTTP authentication, origin enforcement and inventory lifecycle', async t => {
+  // Load the application inside the test so bootstrap errors retain their stack.
+  require('reflect-metadata');
+  const { NestFactory } = require('@nestjs/core');
+  const cookieParser = require('cookie-parser');
+  const { AppModule } = require('../backend-dist/app.module');
+  const { DatabaseService } = require('../backend-dist/database/database.service');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hyperfamily-http-'));
   const previousDatabasePath = process.env.HYPERFAMILY_DATABASE_PATH;
   const previousMigrationsDir = process.env.HYPERFAMILY_MIGRATIONS_DIR;
