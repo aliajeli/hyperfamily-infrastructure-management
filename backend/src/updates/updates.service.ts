@@ -22,6 +22,32 @@ const SUMS = 'SHA256SUMS.txt';
 const MAX = 700 * 1024 * 1024;
 
 const INSTALL_HELPER_STARTUP_GRACE_MS = 30_000;
+const MAX_HELPER_LOG_BYTES = 5 * 1024 * 1024;
+
+export function redactSensitiveText(value: string): string {
+  return value
+    .replace(/((?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;]+)/gi, '$1[REDACTED]')
+    .replace(/(authorization\\s*[:=]\\s*)(?:(?:bearer|basic)\\s+)?(?:"[^"]*"|'[^']*'|[^\\s,;]+)/gi, '$1[REDACTED]')
+    .replace(/\\bBearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:access_token|token|key|password|secret)=)[^&#\\s]*/gi, '$1[REDACTED]');
+}
+
+export function appendBoundedLog(filePath: string, content: string, maxBytes = MAX_HELPER_LOG_BYTES): void {
+  if (!Number.isInteger(maxBytes) || maxBytes < 128) throw new Error('Log size limit must be at least 128 bytes.');
+  try {
+    const safe = Buffer.from(redactSensitiveText(content), 'utf8');
+    const previous = existsSync(filePath) ? readFileSync(filePath) : Buffer.alloc(0);
+    if (previous.length + safe.length > maxBytes) {
+      writeFileSync(filePath + '.1', previous.subarray(Math.max(0, previous.length - maxBytes)));
+      writeFileSync(filePath, safe.length > maxBytes ? safe.subarray(safe.length - maxBytes) : safe);
+      return;
+    }
+    writeFileSync(filePath, safe, { flag: 'a' });
+  } catch {
+    // Diagnostic logging must never interrupt an update or service lifecycle.
+  }
+}
+
 
 export function recoverPersistedUpdate(state: State, helperIsRunning: boolean, now = Date.now()): State {
   if (state.state === 'downloading') return { ...state, state: 'error', phase: 'recovery', message: 'The previous download was interrupted when the Windows Service restarted. Start the download again.', updatedAt: new Date(now).toISOString(), helperPid: undefined };
@@ -97,8 +123,7 @@ export class UpdatesService {
     this.busy = true;
     const destination = join(this.updateRoot, 'package-' + release.tag_name + '.zip');
     this.set({ state: 'downloading', channel, version: release.tag_name,
-      message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',
-      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
+      message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
       releaseUrl: release.html_url, packageType: selected.type, baseVersion: selected.baseVersion,
       downloadedPath: destination, helperPid: undefined });
     void this.download(selected, manifestAsset, release.tag_name, channel, release.html_url, destination);
@@ -124,8 +149,8 @@ export class UpdatesService {
     mkdirSync(logDirectory, { recursive: true });
     const helperLogPath = join(logDirectory, 'helper-' + this.state.version + '.log');
     const helperStartedAt = new Date().toISOString();
-    writeFileSync(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'launch-requested', version: this.state.version,
-      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\\n', { flag: 'a' });
+    appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'launch-requested', version: this.state.version,
+      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\\n');
     this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2,
       message: 'Starting the update installer. The Windows Service will restart during installation.' });
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
@@ -133,28 +158,42 @@ export class UpdatesService {
       '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? '',
       '-LogPath', helperLogPath];
     const child = spawn(powershell, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const appendOutput = (stream: string, chunk: Buffer) => {
-      writeFileSync(helperLogPath, '[' + new Date().toISOString() + '] ' + stream + ': ' + chunk.toString('utf8'), { flag: 'a' });
+    const pendingOutput = new Map<string, string>();
+    const appendOutput = (stream: string, chunk: Buffer, flush = false) => {
+      const combined = (pendingOutput.get(stream) ?? '') + chunk.toString('utf8');
+      const lines = combined.split(/\\r?\\n/);
+      const remainder = flush ? '' : (lines.pop() ?? '');
+      if (flush && lines.length === 0 && combined) lines.push(combined);
+      for (const line of lines) {
+        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: line }) + '\\n');
+      }
+      if (remainder.length > 16_384) {
+        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: remainder.slice(0, 16_384) + ' [truncated]' }) + '\\n');
+        pendingOutput.delete(stream);
+      } else if (remainder) pendingOutput.set(stream, remainder);
+      else pendingOutput.delete(stream);
     };
     child.stdout?.on('data', chunk => appendOutput('stdout', chunk as Buffer));
     child.stderr?.on('data', chunk => appendOutput('stderr', chunk as Buffer));
     child.once('spawn', () => {
       const pid = child.pid;
-      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
-        pid, executable: powershell, startedAt: helperStartedAt }) + '\\n', { flag: 'a' });
+      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
+        pid, executable: powershell, startedAt: helperStartedAt }) + '\\n');
       if (pid) this.set({ ...this.state, state: 'installing', helperPid: pid, phase: 'starting', percent: 3,
         message: 'Update installer started.' });
     });
     child.once('error', error => {
-      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
-        code: (error as NodeJS.ErrnoException).code, message: error.message }) + '\\n', { flag: 'a' });
+      for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
+      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
+        code: (error as NodeJS.ErrnoException).code, message: redactSensitiveText(error.message) }) + '\\n');
       const persisted = this.readPersisted();
       if (persisted.state === 'installing') this.set({ ...persisted, state: 'error', phase: 'spawn-error',
-        helperPid: undefined, message: 'Could not launch update installer: ' + error.message });
+        helperPid: undefined, message: 'Could not launch the update installer. Check the helper log for a redacted diagnostic.' });
     });
     child.once('exit', (code, signal) => {
-      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
-        pid: child.pid, exitCode: code, signal }) + '\\n', { flag: 'a' });
+      for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
+      appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
+        pid: child.pid, exitCode: code, signal }) + '\\n');
       const persisted = this.readPersisted();
       if (persisted.state === 'installing') {
         const recovered = resolveHelperExitState(persisted, code);
@@ -197,8 +236,7 @@ export class UpdatesService {
       const started = Date.now();
       const meter = new Transform({
         transform: (chunk: Buffer, _encoding, callback) => {
-          bytes += chunk.length;
-          const elapsed = Math.max(1, Date.now() - started) / 1000;
+          bytes += chunk.length;          const elapsed = Math.max(1, Date.now() - started) / 1000;
           this.set({ ...this.state, state: 'downloading', phase: 'download', percent: Math.min(99, Math.floor(bytes / total * 100)),
             transferredBytes: bytes, totalBytes: total, bytesPerSecond: Math.round(bytes / elapsed),
             message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…' });
