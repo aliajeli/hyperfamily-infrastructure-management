@@ -26,7 +26,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - name: Set isolated test-build version
         shell: pwsh
         run: npm pkg set "version=0.6.1-webtest.${{ github.run_number }}"
