@@ -3,7 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage } = require('../backend-dist/updates/updates.service');
-const { mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { existsSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
@@ -91,6 +92,53 @@ test('does not turn a completed helper into a failure when its process exits', (
   assert.equal(resolveHelperExitState(completed, 0), completed);
 });
 
+
+
+test('keeps a detached PowerShell helper alive after its Node parent exits (Windows)', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-detached-helper-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+
+  const marker = join(directory, 'survived.txt');
+  const powershell = join(process.env.SystemRoot || 'C:\\Windows',
+    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const markerLiteral = "'" + marker.replace(/'/g, "''") + "'";
+  const command = [
+    '$ErrorActionPreference = "Stop"',
+    'Start-Sleep -Seconds 3',
+    '[IO.File]::WriteAllText(' + markerLiteral + ', "SURVIVED")'
+  ].join('; ');
+  const encodedCommand = Buffer.from(command, 'utf16le').toString('base64');
+  const launcher = `
+    const { spawn } = require('node:child_process');
+    const child = spawn(${JSON.stringify(powershell)}, [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', ${JSON.stringify(encodedCommand)}
+    ], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('error', error => {
+      process.stderr.write(error.message);
+      process.exitCode = 1;
+    });
+    child.unref();
+  `;
+
+  const launch = spawnSync(process.execPath, ['-e', launcher], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    windowsHide: true
+  });
+  assert.equal(launch.error, undefined, launch.error?.message);
+  assert.equal(launch.status, 0, launch.stderr || 'Detached helper launcher did not exit successfully.');
+
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(marker) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  assert.equal(existsSync(marker), true,
+    'Detached PowerShell helper did not survive its Node parent process.');
+  assert.equal(readFileSync(marker, 'utf8'), 'SURVIVED');
+});
 
 test('redacts common credential fields, authorization headers and bearer tokens', () => {
   const input = 'password=secret123 "password":"json-secret" Authorization: Bearer abc.def token:xyz api_key="private" https://host/path?access_token=hidden';

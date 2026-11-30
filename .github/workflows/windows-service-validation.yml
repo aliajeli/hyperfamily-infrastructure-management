@@ -27,6 +27,8 @@ jobs:
         run: |
           npm run backend:build
           npm run build
+      - name: Run backend unit tests (including detached Windows updater regression)
+        run: npm run test:unit
       - name: Publish production Node dependencies
         shell: pwsh
         run: npm prune --omit=dev

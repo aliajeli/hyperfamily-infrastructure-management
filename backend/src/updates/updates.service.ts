@@ -157,25 +157,11 @@ export class UpdatesService {
       '-PayloadZip', this.state.downloadedPath, '-ReleaseVersion', this.state.version,
       '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? '',
       '-LogPath', helperLogPath];
-    const child = spawn(powershell, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const pendingOutput = new Map<string, string>();
-    const appendOutput = (stream: string, chunk: Buffer, flush = false) => {
-      const combined = (pendingOutput.get(stream) ?? '') + chunk.toString('utf8');
-      const lines = combined.split(/\r?\n/);
-      const remainder = flush ? '' : (lines.pop() ?? '');
-      if (flush && lines.length === 0 && combined) lines.push(combined);
-      for (const line of lines) {
-        const safeLine = line.length > 16_384 ? line.slice(0, 16_384) + ' [truncated]' : line;
-        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: safeLine }) + '\n');
-      }
-      if (remainder.length > 16_384) {
-        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: remainder.slice(0, 16_384) + ' [truncated]' }) + '\n');
-        pendingOutput.delete(stream);
-      } else if (remainder) pendingOutput.set(stream, remainder);
-      else pendingOutput.delete(stream);
-    };
-    child.stdout?.on('data', chunk => appendOutput('stdout', chunk as Buffer));
-    child.stderr?.on('data', chunk => appendOutput('stderr', chunk as Buffer));
+    // Do not connect this detached helper to Node-owned pipes. The service installer
+    // stops the Windows Service (and therefore this Node process) during activation;
+    // inherited pipe handles can make the PowerShell helper exit with the parent.
+    // The helper writes its own detailed, redacted log to helperLogPath.
+    const child = spawn(powershell, args, { detached: true, stdio: 'ignore', windowsHide: true });
     child.once('spawn', () => {
       const pid = child.pid;
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
@@ -184,7 +170,6 @@ export class UpdatesService {
         message: 'Update installer started.' });
     });
     child.once('error', error => {
-      for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
         code: (error as NodeJS.ErrnoException).code, message: redactSensitiveText(error.message) }) + '\n');
       const persisted = this.readPersisted();
@@ -192,7 +177,6 @@ export class UpdatesService {
         helperPid: undefined, message: 'Could not launch the update installer. Check the helper log for a redacted diagnostic.' });
     });
     child.once('exit', (code, signal) => {
-      for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
         pid: child.pid, exitCode: code, signal }) + '\n');
       const persisted = this.readPersisted();
