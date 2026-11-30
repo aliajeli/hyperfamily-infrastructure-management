@@ -7,12 +7,14 @@ import { AuthModule } from './auth/auth.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { OriginGuard } from './common/origin.guard';
 import { SecurityHeadersMiddleware } from './common/security-headers.middleware';
+import { UpdatesModule } from './updates/updates.module';
 
 @Module({
   imports: [
     DatabaseModule,
     AuthModule,
     InventoryModule,
+    UpdatesModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],

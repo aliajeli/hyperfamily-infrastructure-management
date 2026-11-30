@@ -24,3 +24,11 @@
 .update-actions .update-release-link {display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 .update-footnote {max-width:900px}
 @media(max-width:620px) {.filters .device-filter {flex:1 1 calc(33.333% - 6px);padding:0 8px}.filters {gap:7px}}
+
+.update-progress{margin:16px 0 4px;padding:14px 15px;border:1px solid var(--line);border-radius:10px;background:var(--canvas)}
+.update-progress-track{height:9px;overflow:hidden;border-radius:99px;background:var(--line)}
+.update-progress-track span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--teal),#35c3a7);transition:width .25s ease}
+.update-progress-meta{display:flex;align-items:center;gap:14px;margin-top:9px;color:var(--muted);font-size:10px}
+.update-progress-meta b{color:var(--ink);font-variant-numeric:tabular-nums}
+.update-progress-meta span:first-of-type{margin-left:auto}
+@media(prefers-reduced-motion:reduce){.update-progress-track span{transition:none}}

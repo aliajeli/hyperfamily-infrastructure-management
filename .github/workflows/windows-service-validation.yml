@@ -40,6 +40,8 @@ jobs:
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item dist/* staging/wwwroot/ -Recurse
+          New-Item -ItemType Directory -Force staging/scripts | Out-Null
+          Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1 staging/scripts/
           Copy-Item node_modules staging/node_modules -Recurse
       - name: Install immutable release, reject broken upgrade and verify rollback
         shell: pwsh
@@ -241,10 +243,13 @@ jobs:
           if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          @{ version=$releaseVersion; commitSha='${{ github.sha }}' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
+          Compress-Archive -Path 'staging/*' -DestinationPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -CompressionLevel Optimal
           $installer = 'output/HyperFamily-Infrastructure-Setup-x64.exe'
           if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The Windows setup executable was not produced.' }
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-          "$hash  HyperFamily-Infrastructure-Setup-x64.exe" | Set-Content output/SHA256SUMS.txt -Encoding ASCII
+          $payloadHash = (Get-FileHash -LiteralPath "output/HyperFamily-Infrastructure-Payload-x64.zip" -Algorithm SHA256).Hash
+          @("$hash  HyperFamily-Infrastructure-Setup-x64.exe", "$payloadHash  HyperFamily-Infrastructure-Payload-x64.zip") | Set-Content output/SHA256SUMS.txt -Encoding ASCII
 
       - name: Publish develop test release
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
@@ -257,4 +262,5 @@ jobs:
           generate_release_notes: true
           files: |
             output/HyperFamily-Infrastructure-Setup-x64.exe
+            output/HyperFamily-Infrastructure-Payload-x64.zip
             output/SHA256SUMS.txt

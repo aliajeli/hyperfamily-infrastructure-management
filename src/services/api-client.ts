@@ -37,6 +37,12 @@ export const api = {
     update: (id: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(id), json('PATCH', input)),
     remove: (id: string) => request<{ success: boolean }>('/api/v1/devices/' + encodeURIComponent(id), json('DELETE')),
   },
+  updates: {
+    check: (channel: string) => request<{state:string;channel:string;currentVersion:string;version:string;message:string;size:number;releaseUrl:string}>('/api/v1/updates/check?channel='+encodeURIComponent(channel)),
+    status: () => request<{state:string;channel?:string;version?:string;message?:string;percent?:number;transferredBytes?:number;totalBytes?:number;bytesPerSecond?:number;releaseUrl?:string}>('/api/v1/updates/status'),
+    download: (channel: string) => request<Record<string,unknown>>('/api/v1/updates/download?channel='+encodeURIComponent(channel), json('POST')),
+    install: () => request<Record<string,unknown>>('/api/v1/updates/install', json('POST')),
+  },
   ports: {
     list: (deviceId: string) => request<Record<string, unknown>[]>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports'),
     create: (deviceId: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports', json('POST', input)),
