@@ -1,34 +1,30 @@
-# Roadmap — Browser Web Product
+# Delivery Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Legacy Electron UI prototype | RETIRED — reference/data migration only; no builds or releases |
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
 | 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
-| 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; Windows CI install/failed-upgrade rollback smoke passed |
+| 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; Windows CI install/rollback smoke passed |
 | 1E | Legacy database backup/import/reconciliation | TODO |
-| 1F | Version-managed host-local web installer and acceptance | TODO |
+| 1F | Version-managed host-local web installer | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; operational acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2 | Monitoring engine and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
-| 4 | Remote management and terminal | TODO |
-| 5 | Checkout operations, jobs and maintenance | TODO |
-| 6 | Hardening, release channels and operations | TODO |
 
-## Verified baseline
+## Current implementation
 
-The backend includes NestJS, service-owned SQLite, WAL/foreign-key setup, migrations, health endpoint, one-time administrator bootstrap, login/logout, revocable sessions, Argon2id hashes, HttpOnly cookies, same-origin Origin validation for mutations, baseline CSP/security headers, global throttling and per-IP bootstrap/login throttles. Throttling is process-local and resets on restart; durable controls remain a pre-LAN requirement.
+The backend includes NestJS, service-owned SQLite, WAL/foreign-key setup, migrations, authentication, session revocation and authenticated inventory endpoints. Branch, device and manual switch-port workflows use the typed browser API client. Mutations write audit records transactionally. Backend tests cover auth, origin checks, inventory CRUD and transactional behavior.
 
-React/Vite has an authentication gate and typed same-origin HTTP client. Branch, device and manual switch-port workflows use authenticated API endpoints. Mutations write audit records transactionally. Unit/service and HTTP integration tests cover core auth, origin checks, inventory CRUD and rollback. Frontend type-check and production build pass in CI.
+The .NET 8 Windows Service supervises the Node backend, serves the staged browser assets on loopback and stores SQLite under ProgramData. Windows CI validates clean install from an immutable release directory, rejects a deliberately broken candidate, restores the previous executable path and active-release metadata, confirms backend/database health and browser assets, then uninstalls without deleting ProgramData.
 
-The .NET 8 Windows Service supervises the Node backend, serves the staged browser assets on loopback and stores SQLite under ProgramData. Windows CI on commit 718d934 passed both application validation and an end-to-end Windows service scenario: install a valid v1 payload, reject a deliberately broken v2 payload, restore the v1 service executable path, confirm backend/database health and browser entry point, then uninstall without deleting ProgramData. The installer performs a health check after initial start and now re-checks health after restoring a previously running service.
+The versioned installer copies a payload to a unique staging directory, validates required files, promotes it by same-volume rename to releases/<version>, and invokes the service installer. Existing version directories are never overwritten. SCM's service executable path is the source of truth; active-release.json is informational and updated atomically after health acceptance. Failed candidate directories are retained for diagnosis. Automatic release pruning is not enabled.
 
-This is not a production installer or production-ready deployment. The installer still accepts a caller-supplied payload directory; immutable version directories, active-release metadata, retention/cleanup policy and atomic promotion are not yet implemented. Windows reboot/recovery, backup/restore, durable rate limiting, legacy data import, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
+This is not a production installer or production-ready deployment. Windows reboot/recovery, backup/restore, durable rate limiting, legacy data import, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
 ## Browser-only delivery sequence
 
-1. Web-only guardrails: this roadmap and IMPLEMENTATION_PROMPT.md are authoritative. Retire Electron installer workflows; no CI workflow may build Electron installers.
+1. Web-only guardrails: no CI workflow may build Electron installers.
 2. Backend hardening: durable abuse controls, DTO validation, authorization and expanded security tests.
 3. Single-origin web host: stage Vite production assets beside NestJS and serve the browser entry point and API from one loopback origin.
 4. Windows Service lifecycle: verify install, automatic startup, graceful stop, child-process recovery, restart and Windows reboot. Keep loopback-only.
@@ -45,4 +41,4 @@ A phase is DONE only after implementation, automated tests, documentation and re
 
 ## Next active milestone
 
-Implement immutable versioned release directories and a safe active-release switch with health-checked rollback. Keep the listener loopback-only. Do not spend further effort on Electron packaging.
+Extend Windows lifecycle acceptance to automatic startup after reboot, service recovery after backend termination, graceful shutdown, and database backup/restore. Keep the listener loopback-only. Do not spend further effort on Electron packaging.

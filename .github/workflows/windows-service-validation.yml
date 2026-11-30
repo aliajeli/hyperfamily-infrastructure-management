@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-service-validation-${{ github.ref }}
+  group: windows-service-validation-\${{ github.ref }}
   cancel-in-progress: true
 jobs:
   service-smoke:
@@ -41,49 +41,46 @@ jobs:
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item dist/* staging/wwwroot/ -Recurse
           Copy-Item node_modules staging/node_modules -Recurse
-      - name: Install, upgrade, rollback and verify Windows Service
+      - name: Install immutable release, reject broken upgrade and verify rollback
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $sourcePath = (Resolve-Path staging).Path
-          $testRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-service-upgrade-test'
-          $v1Path = Join-Path $testRoot 'releases\v1'
-          $v2Path = Join-Path $testRoot 'releases\v2'
+          $testRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-versioned-install-test'
           $dataDirectory = Join-Path $env:ProgramData 'HyperFamily\Infrastructure'
           $marker = Join-Path $dataDirectory 'ci-preservation-marker.txt'
-          New-Item -ItemType Directory -Force $v1Path, $v2Path, $dataDirectory | Out-Null
-          Copy-Item (Join-Path $sourcePath '*') $v1Path -Recurse -Force
-          Copy-Item (Join-Path $sourcePath '*') $v2Path -Recurse -Force
+          New-Item -ItemType Directory -Force $testRoot, $dataDirectory | Out-Null
           Set-Content -LiteralPath $marker -Value 'preserve-across-upgrade-and-uninstall'
-
           try {
-            # Install a known-good v1 from its own immutable release directory.
-            & pwsh -NoProfile -File scripts/install-service.ps1 -InstallDirectory $v1Path
+            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Initial v1 installation failed: $LASTEXITCODE" }
+            $v1Path = Join-Path $testRoot 'releases\ci-v1'
             $v1Exe = Join-Path $v1Path 'HyperFamily.Service.exe'
             $configuredV1 = (Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'").PathName
             if ($configuredV1 -notlike "*$v1Exe*") { throw "Service is not configured to use v1: $configuredV1" }
-
-            # v2 retains required files but has deliberately invalid backend entrypoint.
-            Set-Content -LiteralPath (Join-Path $v2Path 'backend-dist\main.js') -Value 'this is deliberately invalid javascript !!!'
+            $manifestV1 = Get-Content -LiteralPath (Join-Path $testRoot 'active-release.json') -Raw | ConvertFrom-Json
+            if ($manifestV1.version -ne 'ci-v1' -or $manifestV1.path -ne $v1Path) { throw 'Active release manifest does not describe v1.' }
+            $brokenSource = Join-Path $env:RUNNER_TEMP 'hyperfamily-broken-v2-source'
+            New-Item -ItemType Directory -Force $brokenSource | Out-Null
+            Copy-Item (Join-Path $sourcePath '*') $brokenSource -Recurse -Force
+            Set-Content -LiteralPath (Join-Path $brokenSource 'backend-dist\main.js') -Value 'this is deliberately invalid javascript !!!'
             $upgradeFailed = $false
             try {
-              & pwsh -NoProfile -File scripts/install-service.ps1 -InstallDirectory $v2Path
+              & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $brokenSource -ReleaseVersion 'ci-v2' -InstallRoot $testRoot
               if ($LASTEXITCODE -ne 0) { throw "v2 installer exited with code $LASTEXITCODE" }
-            }
-            catch {
+            } catch {
               $upgradeFailed = $true
               Write-Host "Expected v2 startup failure detected: $($_.Exception.Message)"
             }
             if (-not $upgradeFailed) { throw 'The intentionally broken v2 payload was unexpectedly accepted.' }
-
-            # Rollback must restore the v1 executable path and recover real backend health.
             $service = Get-Service -Name 'HyperFamilyInfrastructure'
             $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
             $configuredAfterRollback = (Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'").PathName
-            if ($configuredAfterRollback -notlike "*$v1Exe*") {
-              throw "Rollback did not restore v1 service path: $configuredAfterRollback"
-            }
+            if ($configuredAfterRollback -notlike "*$v1Exe*") { throw "Rollback did not restore v1: $configuredAfterRollback" }
+            $manifestAfterRollback = Get-Content -LiteralPath (Join-Path $testRoot 'active-release.json') -Raw | ConvertFrom-Json
+            if ($manifestAfterRollback.version -ne 'ci-v1' -or $manifestAfterRollback.path -ne $v1Path) { throw 'Failed v2 upgrade changed the active release manifest.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $v1Path 'HyperFamily.Service.exe'))) { throw 'Previous immutable release was removed.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $testRoot 'releases\ci-v2\HyperFamily.Service.exe'))) { throw 'Failed candidate release was not retained for diagnostics.' }
             $deadline = (Get-Date).AddSeconds(30)
             $healthy = $false
             $lastError = 'No health response received.'
@@ -95,17 +92,11 @@ jobs:
               } catch { $lastError = $_.Exception.Message; Start-Sleep -Seconds 2 }
             }
             if (-not $healthy) { throw "v1 backend did not recover after rollback: $lastError" }
-
             $page = Invoke-WebRequest http://127.0.0.1:4317/ -TimeoutSec 10
-            if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<div id="root">') {
-              throw 'The browser entry point was not served by the rolled-back v1 service.'
-            }
-
+            if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<div id="root">') { throw 'Browser entry point was not served after rollback.' }
             & pwsh -NoProfile -File scripts/uninstall-service.ps1
             if ($LASTEXITCODE -ne 0) { throw "Service uninstall failed: $LASTEXITCODE" }
-            if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
-              throw 'Uninstall unexpectedly removed application data from ProgramData.'
-            }
+            if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall unexpectedly removed application data from ProgramData.' }
           }
           finally {
             $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
