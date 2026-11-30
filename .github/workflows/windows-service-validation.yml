@@ -239,11 +239,11 @@ jobs:
           if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw "package.json version is not a stable semver: $($package.version)" }
           $releaseVersion = "$($package.version)-develop.${{ github.run_id }}"
           "release_version=$releaseVersion" >> $env:GITHUB_OUTPUT
+          @{ version=$releaseVersion; commitSha='${{ github.sha }}' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-          @{ version=$releaseVersion; commitSha='${{ github.sha }}' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
           Compress-Archive -Path 'staging/*' -DestinationPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -CompressionLevel Optimal
           $installer = 'output/HyperFamily-Infrastructure-Setup-x64.exe'
           if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The Windows setup executable was not produced.' }
