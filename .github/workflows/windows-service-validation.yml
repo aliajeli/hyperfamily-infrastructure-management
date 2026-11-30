@@ -151,6 +151,17 @@ jobs:
             if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall unexpectedly removed application data from ProgramData.' }
           }
 
+          finally {
+            $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
+            if ($service) {
+              if ($service.Status -ne 'Stopped') {
+                Stop-Service -Name 'HyperFamilyInfrastructure' -Force -ErrorAction SilentlyContinue
+                $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+              }
+              & sc.exe delete 'HyperFamilyInfrastructure' | Out-Null
+            }
+          }
+
       - name: Assemble browser-only Windows test package
         if: success()
         shell: pwsh
@@ -206,14 +217,3 @@ jobs:
           path: ${{ runner.temp }}/hyperfamily-web-windows-x64/
           if-no-files-found: error
           retention-days: 14
-
-          finally {
-            $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
-            if ($service) {
-              if ($service.Status -ne 'Stopped') {
-                Stop-Service -Name 'HyperFamilyInfrastructure' -Force -ErrorAction SilentlyContinue
-                $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-              }
-              & sc.exe delete 'HyperFamilyInfrastructure' | Out-Null
-            }
-          }
