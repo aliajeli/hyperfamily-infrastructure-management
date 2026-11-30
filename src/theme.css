@@ -539,3 +539,48 @@ footer {color:var(--hf-muted)}
  .download-size-row {gap:6px}
  .download-size-row b {font-size:9px}
 }
+
+/* Compact-height navigation: preserve every destination without introducing sidebar scrolling. */
+@media (max-height: 760px) and (min-width: 901px) {
+  .sidebar {padding-top:12px;padding-bottom:8px}
+  .brand {padding-bottom:10px}
+  .logo {width:33px;height:33px}
+  .workspace {padding:8px 9px;margin-bottom:10px}
+  .nav-caption {padding-bottom:4px}
+  .nav {height:clamp(25px,3.8vh,30px);margin:0}
+  .sidebar-spacer {min-height:0}
+  .help-card {display:none}
+  .user {padding-top:8px}
+}
+@media (max-height: 620px) and (min-width: 901px) {
+  .sidebar {padding:8px 10px 7px}
+  .brand {padding-bottom:7px}
+  .brand small {display:none}
+  .workspace {padding:6px 8px;margin-bottom:6px}
+  .workspace small {display:none}
+  .nav-caption {padding-bottom:3px}
+  .nav {height:25px;gap:8px;font-size:10px}
+  .nav svg {width:15px;height:15px}
+  .user {padding-top:6px}
+  .avatar {width:25px;height:25px}
+}
+@media (max-height: 560px) and (min-width: 901px) {
+  .sidebar .workspace,.sidebar .nav-caption {display:none}
+  .nav {height:23px}
+  .brand {padding-bottom:5px}
+  .user {padding-top:4px}
+}
+/* Consistent keyboard affordances and tactile feedback across every workspace page. */
+:where(button,a,input,select,textarea,[tabindex]):focus-visible {
+  outline:3px solid var(--hf-focus);
+  outline-offset:2px;
+}
+:where(button,.btn,.nav,.quick,.theme-option,.dots,.bell):active {
+  transform:translateY(0) scale(.985);
+}
+:where(input,select,textarea) {
+  accent-color:var(--hf-brand);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {scroll-behavior:auto}
+}

@@ -12,6 +12,12 @@
 | 2 | Monitoring engine and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
+## Browser UI and interaction design
+
+The browser workspace has a shared semantic-token design system and seven persistent palettes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. The original HyperFamily teal/navy palette remains the default. The responsive shell uses a fixed-height sidebar with no sidebar scrollbar; compact-height breakpoints reduce nonessential decoration while keeping all 13 destinations reachable. The workspace includes modern page, card, dialog and toast motion, keyboard-visible focus, tactile interaction feedback and reduced-motion handling. Tables, forms, dialogs, settings and secondary workspaces use the shared token layer.
+
+Status: IMPLEMENTED FOUNDATION. Remaining acceptance: visual review at desktop, compact-height laptop, tablet and narrow browser widths; verify every page in all seven themes; verify no clipped navigation or horizontal overflow; test keyboard-only navigation and reduced-motion settings. Do not mark visual acceptance complete based on compilation alone.
+
 ## Current implementation
 
 The backend includes NestJS, service-owned SQLite, WAL/foreign-key setup, migrations, authentication, session revocation and authenticated inventory endpoints. Branch, device and manual switch-port workflows use the typed browser API client. Mutations write audit records transactionally. Backend tests cover auth, origin checks, inventory CRUD and transactional behavior.
@@ -41,4 +47,4 @@ A phase is DONE only after implementation, automated tests, documentation and re
 
 ## Next active milestone
 
-Add automated backup/restore validation and perform a real reboot/recovery acceptance run on a disposable Windows host. Keep the listener loopback-only. Do not spend further effort on Electron packaging.
+Complete browser visual acceptance across all seven themes and supported viewport sizes, then add automated backup/restore validation and perform a real reboot/recovery acceptance run on a disposable Windows host. Keep the listener loopback-only. Do not spend further effort on Electron packaging.

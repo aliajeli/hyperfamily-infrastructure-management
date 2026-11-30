@@ -20,7 +20,7 @@ See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and rema
 
 ## Browser UI design system
 
-The browser workspace uses a persistent, token-based visual system with seven selectable palettes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. Theme selection is stored in browser local storage. The UI is designed for browser viewport sizes, with a fixed-height non-scrolling navigation rail, responsive content layouts, modern scrollbars and reduced-motion support. The original HyperFamily teal and navy palette remains the default brand theme.
+The browser workspace uses a persistent, token-based visual system with seven selectable palettes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. Theme selection is stored in browser local storage. The UI is designed for browser viewport sizes, with a fixed-height non-scrolling navigation rail, compact-height navigation behavior that preserves every destination, responsive content layouts, modern scrollbars, keyboard-visible focus states, purposeful motion and reduced-motion support. Visual acceptance across all seven themes and multiple viewport sizes remains an explicit test gate. The original HyperFamily teal and navy palette remains the default brand theme.
 
 ## Windows release distribution
 

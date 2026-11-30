@@ -88,3 +88,16 @@ Never describe the product as production-ready until these gaps are closed and v
 - Never claim an installer, release, service, LAN endpoint or feature exists until its runtime behavior is verified.
 
 Proceed autonomously on routine reversible engineering decisions. Ask only for materially ambiguous, high-risk or irreversible decisions. Report exact commit, branch, CI and artifact status.
+
+
+## Browser UI, design system and interaction requirements
+
+- The product is a browser application first. Design against actual browser viewport sizes and responsive breakpoints, not a fixed desktop canvas.
+- Keep the left navigation fixed to the viewport height and never add a sidebar scrollbar. At compact viewport heights, reduce vertical spacing and hide only decorative/help content; preserve access to every navigation destination.
+- Support the seven persistent themes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. The HyperFamily brand theme must retain the established teal/navy identity. Use semantic CSS variables; do not hardcode a light palette into page components.
+- Keep typography, spacing, surfaces, focus rings, tables, forms, empty states, loading states, errors, dialogs, toasts and status indicators consistent across every page.
+- Use Lucide React icons consistently and pair icon-only controls with accessible labels and tooltips.
+- Use restrained, purposeful motion for page transitions, cards, dialogs, menus, progress and feedback. Respect `prefers-reduced-motion`; animation must never delay or block an action.
+- Use modern thin scrollbars for scrollable content regions, prevent horizontal overflow at supported widths, and preserve clear focus-visible states for keyboard users.
+- Every page/theme combination must be visually checked at desktop, compact-height laptop, tablet and narrow browser sizes. Automated build success is not a substitute for visual acceptance.
+- Do not add a large UI framework or replace the current React/Vite architecture solely for visual styling. Prefer the existing design tokens and small accessible primitives; introduce dependencies only when they materially reduce complexity.
