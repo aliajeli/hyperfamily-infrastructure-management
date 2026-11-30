@@ -31,6 +31,10 @@ function configureChannel(channel) {
   autoUpdater.autoInstallOnAppQuit = false;
 }
 async function checkUpdates() {
+  if (app.getVersion().includes('-webtest.')) {
+    emit('unsupported', { message: 'Automatic updates are disabled in the web migration test build.' });
+    return false;
+  }
   if (!app.isPackaged || process.platform !== 'win32') {
     emit('unsupported', { message: 'Updates are available only in the packaged Windows application.' });
     return false;
@@ -104,11 +108,9 @@ function createWindow() {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
-  const index = path.join(__dirname, '..', 'dist', 'index.html');
-  if (fs.existsSync(index)) mainWindow.loadFile(index);
-  else dialog.showErrorBox('Application files missing', 'The application UI was not found. Reinstall HyperFamily Infrastructure.');
+  mainWindow.loadURL('http://127.0.0.1:4317/');
 }
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   try {
     database = createDatabase({
       databasePath: path.join(app.getPath('userData'), 'hyperfamily.sqlite'),
@@ -120,8 +122,22 @@ app.whenReady().then(() => {
     app.quit();
     return;
   }
-  loadSettings(); configureChannel(settings.channel); createWindow();
-  if (app.isPackaged && process.platform === 'win32') {
+  loadSettings(); configureChannel(settings.channel);
+  try {
+    process.env.HYPERFAMILY_HOST = '127.0.0.1';
+    process.env.HYPERFAMILY_PORT = '4317';
+    process.env.HYPERFAMILY_DATABASE_PATH = path.join(app.getPath('userData'), 'hyperfamily-web.sqlite');
+    process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(app.getAppPath(), 'backend', 'db', 'migrations');
+    process.env.HYPERFAMILY_WEB_ROOT = path.join(app.getAppPath(), 'dist');
+    const backend = require(path.join(app.getAppPath(), 'backend-dist', 'main.js'));
+    await backend.startBackend();
+  } catch (error) {
+    dialog.showErrorBox('Web backend startup failed', error.message || String(error));
+    app.quit();
+    return;
+  }
+  createWindow();
+  if (app.isPackaged && process.platform === 'win32' && !app.getVersion().includes('-webtest.')) {
     if (settings.autoCheck) setTimeout(checkUpdates, 10000);
     if (settings.autoCheck) timer = setInterval(checkUpdates, CHECK_INTERVAL);
   }

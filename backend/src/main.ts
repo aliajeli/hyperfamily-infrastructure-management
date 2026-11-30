@@ -1,15 +1,15 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import cookieParser from 'cookie-parser';
+import { existsSync } from 'node:fs';
 
-async function bootstrap(): Promise<void> {
+export async function startBackend(): Promise<NestExpressApplication> {
   const host = process.env.HYPERFAMILY_HOST ?? '127.0.0.1';
   const port = Number(process.env.HYPERFAMILY_PORT ?? 4317);
 
-  // The first backend slice is intentionally loopback-only. LAN access is
-  // blocked until authentication, CSRF/origin checks, TLS and firewall policy
-  // are implemented and covered by integration tests.
+  // The backend remains loopback-only; this test shell does not enable LAN access.
   if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
     throw new Error('Backend is restricted to loopback until LAN security gates are complete.');
   }
@@ -17,10 +17,19 @@ async function bootstrap(): Promise<void> {
     throw new Error('HYPERFAMILY_PORT must be an integer between 1024 and 65535.');
   }
 
-  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'] });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   app.use(cookieParser());
+
+  const webRoot = process.env.HYPERFAMILY_WEB_ROOT;
+  if (webRoot && existsSync(webRoot)) {
+    app.useStaticAssets(webRoot);
+  }
+
   app.enableShutdownHooks();
   await app.listen(port, host);
+  return app;
 }
 
-void bootstrap();
+if (require.main === module) {
+  void startBackend();
+}
