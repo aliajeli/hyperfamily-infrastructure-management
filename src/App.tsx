@@ -72,7 +72,7 @@ const themes:{id:ThemeId;label:string;description:string;preview:string;dark:boo
 
 export default function App(){
 const [theme,setTheme]=useState<ThemeId>(()=>{try{const saved=localStorage.getItem('hf-theme');return themes.some(item=>item.id===saved)?saved as ThemeId:'family-light'}catch{return 'family-light'}});
-useEffect(()=>{document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=themes.find(item=>item.id===theme)?.dark?'dark':'light';try{localStorage.setItem('hf-theme',theme)}catch{}},[theme]);
+useEffect(()=>{document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=themes.find(item=>item.id===theme)?.dark?'dark':'light';const themeMeta=document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');if(themeMeta)themeMeta.content=themes.find(item=>item.id===theme)?.dark?'#101c25':'#f3f6f8';try{localStorage.setItem('hf-theme',theme)}catch{}},[theme]);
 const [updateChannel,setUpdateChannel]=useState('develop');
 const [autoUpdate,setAutoUpdate]=useState(true);
 const [updateStatus,setUpdateStatus]=useState<{state:string;version?:string;percent?:number;message?:string;channel?:string;transferredBytes?:number;totalBytes?:number;remainingBytes?:number;bytesPerSecond?:number}>({state:'idle'});
