@@ -228,6 +228,7 @@ jobs:
         run: choco install innosetup --no-progress -y
 
       - name: Compile release installer
+        id: version
         if: success()
         shell: pwsh
         run: |
