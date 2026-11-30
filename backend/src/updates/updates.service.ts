@@ -165,7 +165,8 @@ export class UpdatesService {
       const remainder = flush ? '' : (lines.pop() ?? '');
       if (flush && lines.length === 0 && combined) lines.push(combined);
       for (const line of lines) {
-        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: line }) + '\n');
+        const safeLine = line.length > 16_384 ? line.slice(0, 16_384) + ' [truncated]' : line;
+        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: safeLine }) + '\n');
       }
       if (remainder.length > 16_384) {
         appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: remainder.slice(0, 16_384) + ' [truncated]' }) + '\n');
