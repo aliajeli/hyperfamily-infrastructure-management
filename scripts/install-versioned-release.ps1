@@ -26,21 +26,49 @@ if ($sourcePath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -or
 }
 $releasesPath = Join-Path $rootPath 'releases'
 $releasePath = Join-Path $releasesPath $ReleaseVersion
-if (Test-Path -LiteralPath $releasePath) { throw "Release already exists and is immutable: $releasePath" }
-New-Item -ItemType Directory -Force -Path $releasesPath | Out-Null
-$stagingPath = Join-Path $releasesPath ('.staging-' + $ReleaseVersion + '-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $stagingPath | Out-Null
-try {
-    Copy-Item -Path (Join-Path $sourcePath '*') -Destination $stagingPath -Recurse -Force
-    $requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
-    foreach ($relativePath in $requiredFiles) {
-        $candidate = Join-Path $stagingPath $relativePath
-        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Candidate release is incomplete; required file is missing: $relativePath" }
+$requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
+if (Test-Path -LiteralPath $releasePath -PathType Container) {
+    # Re-running with the same version is safe only when every file is byte-identical.
+    # This permits repair/restart without mutating an immutable release.
+    $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePath -File -Recurse | Sort-Object FullName)
+    $existingFiles = @(Get-ChildItem -LiteralPath $releasePath -File -Recurse | Sort-Object FullName)
+    if ($sourceFiles.Count -ne $existingFiles.Count) {
+        throw "Release '$ReleaseVersion' already exists with different contents; immutable releases cannot be overwritten."
     }
-    Move-Item -LiteralPath $stagingPath -Destination $releasePath
+    foreach ($sourceFile in $sourceFiles) {
+        $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart('\','/')
+        $existingFile = Join-Path $releasePath $relativePath
+        if (-not (Test-Path -LiteralPath $existingFile -PathType Leaf)) {
+            throw "Release '$ReleaseVersion' is immutable and differs from the supplied payload at '$relativePath'."
+        }
+        $sourceHash = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256).Hash
+        $existingHash = (Get-FileHash -LiteralPath $existingFile -Algorithm SHA256).Hash
+        if ($sourceHash -ne $existingHash) {
+            throw "Release '$ReleaseVersion' is immutable and differs from the supplied payload at '$relativePath'."
+        }
+    }
+    foreach ($relativePath in $requiredFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $releasePath $relativePath) -PathType Leaf)) {
+            throw "Existing release is incomplete; required file is missing: $relativePath"
+        }
+    }
+    Write-Host "Verified byte-identical immutable release '$ReleaseVersion'; reusing it."
 }
-finally {
-    if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
+else {
+    New-Item -ItemType Directory -Force -Path $releasesPath | Out-Null
+    $stagingPath = Join-Path $releasesPath ('.staging-' + $ReleaseVersion + '-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stagingPath | Out-Null
+    try {
+        Copy-Item -Path (Join-Path $sourcePath '*') -Destination $stagingPath -Recurse -Force
+        foreach ($relativePath in $requiredFiles) {
+            $candidate = Join-Path $stagingPath $relativePath
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Candidate release is incomplete; required file is missing: $relativePath" }
+        }
+        Move-Item -LiteralPath $stagingPath -Destination $releasePath
+    }
+    finally {
+        if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
+    }
 }
 try {
     & $installerPath -InstallDirectory $releasePath
