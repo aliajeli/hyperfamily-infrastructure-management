@@ -19,8 +19,11 @@ Replace Electron-only persistence with a local authenticated HTTP backend. The p
 - Authenticated manual device-port list/create/update/delete endpoints.
 - Server-side field validation, branch-reference protection, unique port enforcement and audit events for inventory mutations.
 - Automated service-level tests cover authentication and inventory repository behavior.
+- React browser authentication gate now calls bootstrap-status, bootstrap, login, me and logout through a typed same-origin HTTP client.
+- The frontend API client exposes typed branch, device and manual-port CRUD methods; UI workflows are not yet migrated to these methods.
+- Vite development server proxies API and health requests to the loopback backend.
 
-This is an API foundation, not a completed browser product. The React frontend is not yet wired to these endpoints; the Windows Service host, LAN HTTPS, legacy data import and web installer are not implemented.
+This is an API foundation, not a completed browser product. The Windows Service host, production static hosting, LAN HTTPS, legacy data import and web installer are not implemented.
 
 ## API contract
 All application routes are versioned under `/api/v1`.
@@ -52,8 +55,8 @@ All inventory routes require a valid session. Mutations validate input server-si
 
 ## Remaining delivery sequence
 1. Add API-level HTTP integration tests, DTO validation and harden cookie/origin/CSRF behavior.
-2. Add typed frontend HTTP adapters and browser auth/bootstrap flow.
-3. Migrate persistent UI workflows away from Electron preload and browser localStorage.
+2. Complete typed frontend API adapters and browser auth/bootstrap flow. (Base implementation is in place.)
+3. Migrate persistent UI workflows away from Electron preload and browser localStorage, starting with branches and devices.
 4. Add data backup/import/reconciliation tooling for legacy SQLite.
 5. Retire Electron runtime and deliver the Windows Service web installer only after browser and LAN acceptance.
 

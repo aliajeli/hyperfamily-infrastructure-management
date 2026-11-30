@@ -1,0 +1,46 @@
+export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); this.name = 'ApiError'; } }
+export interface AuthUser { id: string; username: string; }
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  let response: Response;
+  try { response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' }); }
+  catch { throw new ApiError('Backend is unreachable. Confirm that the local service is running.', 0); }
+  if (response.status === 204) return undefined as T;
+  const type = response.headers.get('content-type') || '';
+  const payload: unknown = type.includes('application/json') ? await response.json().catch(() => null) : await response.text().catch(() => '');
+  if (!response.ok) {
+    const body = payload as { message?: string | string[]; error?: string } | null;
+    const message = Array.isArray(body?.message) ? body.message.join(' ') : body?.message || body?.error || (typeof payload === 'string' ? payload : '');
+    throw new ApiError(message || 'Request failed (HTTP ' + response.status + ').', response.status);
+  }
+  return payload as T;
+}
+const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+export const api = {
+  auth: {
+    bootstrapStatus: () => request<{ initialized: boolean }>('/api/v1/auth/bootstrap-status'),
+    bootstrap: (username: string, password: string) => request<{ user: AuthUser; expiresAt: string }>('/api/v1/auth/bootstrap', json('POST', { username, password })),
+    login: (username: string, password: string) => request<{ user: AuthUser; expiresAt: string }>('/api/v1/auth/login', json('POST', { username, password })),
+    me: () => request<AuthUser>('/api/v1/auth/me'),
+    logout: () => request<{ success: boolean }>('/api/v1/auth/logout', json('POST')),
+  },
+  branches: {
+    list: () => request<Record<string, unknown>[]>('/api/v1/branches'),
+    create: (input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/branches', json('POST', input)),
+    update: (id: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/branches/' + encodeURIComponent(id), json('PATCH', input)),
+    remove: (id: string) => request<{ success: boolean }>('/api/v1/branches/' + encodeURIComponent(id), json('DELETE')),
+  },
+  devices: {
+    list: (filters: { branchId?: string; type?: string } = {}) => { const query = new URLSearchParams(); if (filters.branchId) query.set('branchId', filters.branchId); if (filters.type) query.set('type', filters.type); const suffix = query.toString(); return request<Record<string, unknown>[]>('/api/v1/devices' + (suffix ? '?' + suffix : '')); },
+    create: (input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices', json('POST', input)),
+    update: (id: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(id), json('PATCH', input)),
+    remove: (id: string) => request<{ success: boolean }>('/api/v1/devices/' + encodeURIComponent(id), json('DELETE')),
+  },
+  ports: {
+    list: (deviceId: string) => request<Record<string, unknown>[]>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports'),
+    create: (deviceId: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports', json('POST', input)),
+    update: (deviceId: string, portId: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports/' + encodeURIComponent(portId), json('PATCH', input)),
+    remove: (deviceId: string, portId: string) => request<{ success: boolean }>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports/' + encodeURIComponent(portId), json('DELETE')),
+  },
+};
