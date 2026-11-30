@@ -34,10 +34,17 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.event.inputs.release_tag || github.ref_name }}"
-          if ($tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$') { throw "Invalid release tag: $tag" }
+          if ($tag -match '^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$') {
+            $version = $Matches[1]
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -or $env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $tag = ''
+            $version = '0.0.0-dev'
+          } else {
+            throw "Invalid release tag: $tag"
+          }
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
-          "APP_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
       - name: Install dependencies and build application
         shell: pwsh
         run: |
