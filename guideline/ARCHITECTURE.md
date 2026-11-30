@@ -12,6 +12,7 @@ The production product is a browser-only LAN web application. The operator insta
 - .NET 8 Windows Service supervises the Node backend and serves static browser assets on loopback.
 - SQLite data is stored under %ProgramData%\HyperFamily\Infrastructure, outside release directories.
 - Windows CI validates clean install, failed upgrade rollback, backend/database health, browser entry point and uninstall data preservation.
+- Windows CI also validates child-process supervision/restart, automatic startup configuration, graceful service stop and a subsequent clean service restart.
 
 ## Versioned release deployment
 
@@ -31,4 +32,4 @@ active-release.json is an informational manifest written through a temporary fil
 
 ## Remaining production gates
 
-Durable authentication abuse controls, legacy SQLite backup/import/reconciliation, service identity and ACL hardening, automatic startup/recovery and reboot tests, backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.
+Durable authentication abuse controls, legacy SQLite backup/import/reconciliation, service identity and ACL hardening, actual Windows reboot acceptance, backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.

@@ -5,7 +5,7 @@
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
 | 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
-| 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; Windows CI install/rollback smoke passed |
+| 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; CI verifies install, rollback, child-process recovery, graceful stop and restart |
 | 1E | Legacy database backup/import/reconciliation | TODO |
 | 1F | Version-managed host-local web installer | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; operational acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
@@ -16,11 +16,11 @@
 
 The backend includes NestJS, service-owned SQLite, WAL/foreign-key setup, migrations, authentication, session revocation and authenticated inventory endpoints. Branch, device and manual switch-port workflows use the typed browser API client. Mutations write audit records transactionally. Backend tests cover auth, origin checks, inventory CRUD and transactional behavior.
 
-The .NET 8 Windows Service supervises the Node backend, serves the staged browser assets on loopback and stores SQLite under ProgramData. Windows CI validates clean install from an immutable release directory, rejects a deliberately broken candidate, restores the previous executable path and active-release metadata, confirms backend/database health and browser assets, then uninstalls without deleting ProgramData.
+The .NET 8 Windows Service supervises the Node backend, serves the staged browser assets on loopback and stores SQLite under ProgramData. Windows CI validates clean install from an immutable release directory, rejects a deliberately broken candidate, restores the previous executable path and active-release metadata, confirms backend/database health and browser assets, and uninstalls without deleting ProgramData. It additionally terminates the child Node process and verifies automatic restart and health recovery, checks the service Automatic startup setting, confirms graceful stop terminates the child, then restarts the service and verifies health again.
 
 The versioned installer copies a payload to a unique staging directory, validates required files, promotes it by same-volume rename to releases/<version>, and invokes the service installer. Existing version directories are never overwritten. SCM's service executable path is the source of truth; active-release.json is informational and updated atomically after health acceptance. Failed candidate directories are retained for diagnosis. Automatic release pruning is not enabled.
 
-This is not a production installer or production-ready deployment. Windows reboot/recovery, backup/restore, durable rate limiting, legacy data import, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
+This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable rate limiting, legacy data import, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
 ## Browser-only delivery sequence
 
@@ -41,4 +41,4 @@ A phase is DONE only after implementation, automated tests, documentation and re
 
 ## Next active milestone
 
-Extend Windows lifecycle acceptance to automatic startup after reboot, service recovery after backend termination, graceful shutdown, and database backup/restore. Keep the listener loopback-only. Do not spend further effort on Electron packaging.
+Add automated backup/restore validation and perform a real reboot/recovery acceptance run on a disposable Windows host. Keep the listener loopback-only. Do not spend further effort on Electron packaging.

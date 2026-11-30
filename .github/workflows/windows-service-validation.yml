@@ -94,6 +94,58 @@ jobs:
             if (-not $healthy) { throw "v1 backend did not recover after rollback: $lastError" }
             $page = Invoke-WebRequest http://127.0.0.1:4317/ -TimeoutSec 10
             if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<div id="root">') { throw 'Browser entry point was not served after rollback.' }
+
+            # Validate child-process supervision: killing Node must result in a new backend PID and healthy API.
+            $nodeExe = Join-Path $v1Path 'runtime\node.exe'
+            $backendProcess = Get-CimInstance Win32_Process | Where-Object {
+              $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+            } | Select-Object -First 1
+            if (-not $backendProcess) { throw 'Could not locate the supervised backend process.' }
+            $oldBackendPid = [int]$backendProcess.ProcessId
+            Stop-Process -Id $oldBackendPid -Force
+            $restartDeadline = (Get-Date).AddSeconds(50)
+            $newBackendPid = $null
+            $recovered = $false
+            while ((Get-Date) -lt $restartDeadline) {
+              Start-Sleep -Seconds 2
+              $candidate = Get-CimInstance Win32_Process | Where-Object {
+                $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+              } | Select-Object -First 1
+              if ($candidate -and [int]$candidate.ProcessId -ne $oldBackendPid) {
+                try {
+                  $health = Invoke-RestMethod http://127.0.0.1:4317/health -TimeoutSec 2
+                  if ($health.status -eq 'ok' -and $health.database -eq 'ready') {
+                    $newBackendPid = [int]$candidate.ProcessId
+                    $recovered = $true
+                    break
+                  }
+                } catch { }
+              }
+            }
+            if (-not $recovered) { throw 'Windows Service did not restart the terminated backend and restore health.' }
+            Write-Host "Backend supervision recovered: PID $oldBackendPid -> $newBackendPid."
+
+            # Validate graceful service stop and automatic startup configuration.
+            $serviceConfig = Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'"
+            if ($serviceConfig.StartMode -ne 'Auto') { throw "Service startup mode is not Automatic: $($serviceConfig.StartMode)" }
+            Stop-Service -Name 'HyperFamilyInfrastructure'
+            (Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+            $stoppedChild = Get-CimInstance Win32_Process | Where-Object {
+              $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+            } | Select-Object -First 1
+            if ($stoppedChild) { throw 'Backend child process remained after graceful service stop.' }
+            Start-Service -Name 'HyperFamilyInfrastructure'
+            (Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+            $startupDeadline = (Get-Date).AddSeconds(40)
+            $startupHealthy = $false
+            while ((Get-Date) -lt $startupDeadline) {
+              try {
+                $health = Invoke-RestMethod http://127.0.0.1:4317/health -TimeoutSec 2
+                if ($health.status -eq 'ok' -and $health.database -eq 'ready') { $startupHealthy = $true; break }
+              } catch { Start-Sleep -Seconds 2 }
+            }
+            if (-not $startupHealthy) { throw 'Backend did not become healthy after service restart.' }
+
             & pwsh -NoProfile -File scripts/uninstall-service.ps1
             if ($LASTEXITCODE -ne 0) { throw "Service uninstall failed: $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall unexpectedly removed application data from ProgramData.' }
