@@ -7,7 +7,7 @@ The production product is a browser-based LAN web application. Electron is a Pha
 - React + TypeScript + Vite renders the frontend.
 - The current packaged prototype still hosts that frontend in Electron.
 - SQLite CRUD currently runs in the Electron main process through a narrow preload bridge.
-- The repository contains the initial SQLite schema, but now contains the first loopback-only NestJS runtime slice and SQLite connection/migration bootstrap, but does not yet contain the inventory REST API, Windows Service host, browser authentication flow, LAN HTTPS endpoint, or web deployment installer.
+- The repository contains a loopback-only NestJS runtime, service-owned SQLite connection and migration bootstrap, authenticated browser bootstrap/login/session endpoints, and authenticated branch/device/manual-switch-port REST CRUD. The React browser authentication gate and persistent inventory screens use this API. The Windows Service host, production static hosting, LAN HTTPS endpoint and web deployment installer are not implemented.
 - The browser preview is not equivalent to the production web application; some persistence still uses demo/local browser storage.
 
 ## Target production topology
@@ -15,7 +15,7 @@ The production product is a browser-based LAN web application. Electron is a Pha
 - Backend: NestJS modular monolith running as a Windows Service on the operator's Windows workstation.
 - API: versioned REST endpoints under `/api/v1`; WebSocket events may be added after the authenticated REST slice is stable.
 - Persistence: SQLite on local disk, WAL mode, foreign keys enabled on every connection, Drizzle ORM and versioned transactional migrations.
-- Authentication: one initial administrator, Argon2id password hashes, opaque revocable server-side sessions and HttpOnly cookies.
+- Authentication: one initial administrator, Argon2id password hashes, opaque revocable server-side sessions and HttpOnly cookies. The current API enforces same-origin POST requests and a global 60-requests-per-minute throttle; dedicated bootstrap/login abuse controls and full HTTP security integration coverage remain outstanding.
 - LAN access: browser clients connect to the workstation's LAN hostname/IP over HTTPS. The service must not bind to LAN interfaces until authentication, origin/CSRF controls, rate limiting, TLS certificate provisioning and Windows Firewall behavior are implemented and tested.
 - Deployment: a Windows x64 installer installs and manages the web-host Windows Service, static frontend assets, database/migration assets and an uninstall-safe data directory. It does not launch an Electron window.
 - Operations: monitoring and job engines execute centrally in the service; the browser is never the execution host.

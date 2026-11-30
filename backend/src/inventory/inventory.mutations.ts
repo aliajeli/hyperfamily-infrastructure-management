@@ -20,6 +20,7 @@ export class InventoryMutationService {
     validId(id); const row=this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id) as Record<string,unknown>|undefined;
     if(!row) throw new NotFoundException('Device not found.'); return row;
   }
+  private switchDevice(id:string) { const row=this.device(id); if(row.device_type!=='switch') throw new BadRequestException('Manual ports can only be assigned to switch devices.'); return row; }
   private port(id:string) {
     validId(id); const row=this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id) as Record<string,unknown>|undefined;
     if(!row) throw new NotFoundException('Port not found.'); return row;
@@ -49,7 +50,7 @@ export class InventoryMutationService {
   }
   updatePort(deviceId:string,portId:string,input:Input,actor:string) {
     return this.atomic(()=>{
-      validId(deviceId); const port=this.port(portId);
+      this.switchDevice(deviceId); const port=this.port(portId);
       if(port.device_id!==deviceId) throw new NotFoundException('Port not found on this device.');
       const sets:string[]=[]; const params:Record<string,unknown>={id:portId};
       if(input.portNumber!==undefined) { const n=Number(input.portNumber); if(!Number.isInteger(n)||n<1||n>4096) throw new BadRequestException('portNumber must be between 1 and 4096.'); sets.push('port_number=@portNumber'); params.portNumber=n; }
@@ -66,7 +67,7 @@ export class InventoryMutationService {
   }
   deletePort(deviceId:string,portId:string,actor:string) {
     return this.atomic(()=>{
-      validId(deviceId); const port=this.port(portId);
+      this.switchDevice(deviceId); const port=this.port(portId);
       if(port.device_id!==deviceId) throw new NotFoundException('Port not found on this device.');
       this.db.connection.prepare('DELETE FROM device_ports WHERE id=?').run(portId);
       this.audit(actor,'device_port.deleted','device_port',portId); return {success:true};

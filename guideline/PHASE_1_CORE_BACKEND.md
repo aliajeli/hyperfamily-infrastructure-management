@@ -17,7 +17,7 @@ Replace Electron-only persistence with a local authenticated HTTP backend. The p
 - Authenticated branch list/detail/create/update/delete endpoints.
 - Authenticated device list/create/update/delete endpoints.
 - Authenticated manual device-port list/create/update/delete endpoints.
-- Server-side field validation, branch-reference protection, unique port enforcement and audit events for inventory mutations.
+- Server-side field validation, branch-reference protection, unique port enforcement, switch-only port ownership and audit events for inventory mutations. All create/update/delete operations commit their data and audit records atomically.
 - Automated service-level tests cover authentication and inventory repository behavior.
 - React browser authentication gate now calls bootstrap-status, bootstrap, login, me and logout through a typed same-origin HTTP client.
 - Branch and device list/create/update/delete workflows are connected to the authenticated API; the browser no longer imports sample branch/device records into the operational inventory or writes these records to localStorage.

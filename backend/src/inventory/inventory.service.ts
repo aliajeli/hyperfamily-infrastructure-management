@@ -89,7 +89,7 @@ export class InventoryService {
     });
   }
   listPorts(deviceId: string) {
-    idParam(deviceId); this.requireDevice(deviceId);
+    idParam(deviceId); this.requireSwitchDevice(deviceId);
     return this.db.connection.prepare('SELECT * FROM device_ports WHERE device_id=? ORDER BY port_number').all(deviceId);
   }
   createPort(deviceId: string, input: Input, actorId: string) {
@@ -101,12 +101,13 @@ export class InventoryService {
     if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094)) throw new BadRequestException('vlanId must be between 1 and 4094.');
     const id=randomUUID();
     try { return this.atomic(() => {
-      this.requireDevice(deviceId);
+      this.requireSwitchDevice(deviceId);
       this.db.connection.prepare('INSERT INTO device_ports(id,device_id,port_number,name,status,vlan_id,ip_address,details,source) VALUES(?,?,?,?,?,?,?,?,\'manual\')').run(id,deviceId,number,optionalText(input.name,'name',100),status,vlan,optionalText(input.ipAddress,'ipAddress',64),optionalText(input.details,'details',1000));
       this.audit(actorId,'device_port.created','device_port',id); return this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id);
     }); } catch(error) { if(String(error).includes('UNIQUE')) throw new ConflictException('This port number already exists on the device.'); throw error; }
   }
   private requireDevice(id:string) { const row=this.db.connection.prepare('SELECT id FROM devices WHERE id=?').get(id); if(!row) throw new NotFoundException('Device not found.'); }
+  private requireSwitchDevice(id:string) { const row=this.db.connection.prepare('SELECT device_type FROM devices WHERE id=?').get(id) as {device_type:string}|undefined; if(!row) throw new NotFoundException('Device not found.'); if(row.device_type!=='switch') throw new BadRequestException('Manual ports can only be assigned to switch devices.'); }
   private audit(actorId:string,action:string,entity:string,id:string) {
     this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id) VALUES(?,?,?,?,?)').run(randomUUID(),actorId,action,entity,id);
   }

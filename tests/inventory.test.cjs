@@ -78,3 +78,14 @@ test('device and manual port creation roll back when audit writes fail',t=>{
   assert.throws(()=>f.service.createPort('00000000-0000-4000-8000-000000000099',{portNumber:1},f.actor),/audit storage unavailable/);
   assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM device_ports WHERE device_id=?').get('00000000-0000-4000-8000-000000000099').n,0);
 });
+
+
+test('manual ports can only be listed or created for switch devices',t=>{
+  const f=fixture();t.after(()=>f.close());
+  const branch=f.service.createBranch({name:'Port Ownership Branch'},f.actor);
+  const client=f.service.createDevice({branchId:branch.id,name:'Office Client',deviceType:'client'},f.actor);
+  assert.throws(()=>f.service.createPort(client.id,{portNumber:1},f.actor),/only be assigned to switch/i);
+  assert.throws(()=>f.service.listPorts(client.id),/only be assigned to switch/i);
+  const sw=f.service.createDevice({branchId:branch.id,name:'Access Switch',deviceType:'switch'},f.actor);
+  assert.equal(f.service.createPort(sw.id,{portNumber:1},f.actor).source,'manual');
+});

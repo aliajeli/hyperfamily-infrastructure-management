@@ -71,3 +71,14 @@ test('port writes roll back when their audit record cannot be committed',t=>{
  assert.throws(()=>f.svc.deletePort(f.device,f.port,f.actor),/audit storage unavailable/);
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM device_ports WHERE id=?').get(f.port).n,1);
 });
+
+
+test('port mutation endpoints reject non-switch parent devices',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const branch='00000000-0000-4000-8000-000000000010';
+ const client='00000000-0000-4000-8000-000000000011';
+ f.db.prepare('INSERT INTO branches(id,name) VALUES(?,?)').run(branch,'Client Branch');
+ f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name) VALUES(?,?,?,?)').run(client,branch,'client','Office Client');
+ assert.throws(()=>f.svc.updatePort(client,f.port,{name:'Invalid'},f.actor),/only be assigned to switch/i);
+ assert.throws(()=>f.svc.deletePort(client,f.port,f.actor),/only be assigned to switch/i);
+});
