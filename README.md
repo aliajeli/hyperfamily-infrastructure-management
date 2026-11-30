@@ -21,7 +21,7 @@ Migration is in progress; this is not yet a production-ready web deployment.
 
 Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
 
-Not implemented: Windows Service host and recovery behavior; production same-origin static hosting; durable abuse controls; legacy database import/reconciliation; HTTPS and LAN/Firewall acceptance; production web installer and upgrade/rollback tests. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
+Implemented foundation: .NET 8 Windows Service host with supervised Node.js backend, loopback-only binding, production payload layout and a Windows CI smoke workflow for /health and the browser entry point. Not yet production accepted: durable abuse controls; legacy database import/reconciliation; HTTPS and LAN/Firewall acceptance; production web installer and upgrade/rollback tests. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
@@ -34,6 +34,8 @@ npm install
 npm run backend:build
 npm run backend:start
 ~~~
+
+The initial Windows Service host is in windows-service/. It expects a staged payload containing runtime/node.exe, backend-dist/, production node_modules/, wwwroot/ and backend/db/migrations/. See windows-service/README.md. The service binds to loopback only; this is not yet a production installer or LAN deployment.
 
 In another terminal:
 

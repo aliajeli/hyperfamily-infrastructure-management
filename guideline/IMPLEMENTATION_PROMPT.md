@@ -44,7 +44,7 @@ Build a reliable LAN-first infrastructure management web application for Hyper F
 
 Implemented: NestJS and SQLite foundation; health endpoint; administrator bootstrap/login/logout/session API; origin validation and baseline security headers; global and per-IP throttling (currently process-local); authenticated branch/device/manual-port CRUD with audit events; typed browser API client and auth gate; browser inventory integration; backend unit/service and real HTTP integration tests; frontend type-check and production build.
 
-Incomplete: Windows Service host and recovery; production static hosting/entry point; durable abuse controls; complete DTO/security hardening; legacy database import/reconciliation; HTTPS/LAN/Firewall acceptance; remaining operational UI pages; production installer and upgrade/rollback tests.
+Implemented foundation (Windows acceptance pending): .NET 8 Windows Service host supervises the NestJS Node child process, uses a ProgramData SQLite location, stages Vite assets on the same origin and includes a Windows CI smoke workflow. Incomplete: production installer, service identity/ACL hardening and full service recovery/reboot acceptance; durable abuse controls; complete DTO/security hardening; legacy database import/reconciliation; HTTPS/LAN/Firewall acceptance; remaining operational UI pages; production installer and upgrade/rollback tests.
 
 Never describe the product as production-ready until these gaps are closed and verified on Windows.
 

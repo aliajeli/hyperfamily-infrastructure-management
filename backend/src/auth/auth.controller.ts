@@ -5,7 +5,9 @@ import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
 
 const COOKIE = 'hf_session';
-const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 60 * 60 * 1000 };
+const secureCookie = process.env.HYPERFAMILY_COOKIE_SECURE === 'true' ||
+  (process.env.HYPERFAMILY_COOKIE_SECURE !== 'false' && process.env.NODE_ENV === 'production');
+const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: secureCookie, path: '/', maxAge: 12 * 60 * 60 * 1000 };
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -38,7 +40,7 @@ export class AuthController {
   logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
     this.auth.logout(request.cookies?.[COOKIE]);
-    response.clearCookie(COOKIE, { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/' });
+    response.clearCookie(COOKIE, { httpOnly: true, sameSite: 'strict', secure: secureCookie, path: '/' });
     return { success: true };
   }
 

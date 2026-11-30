@@ -7,12 +7,12 @@ The production product is a **browser-only LAN web application**. The operator w
 ## Current implementation reality
 
 - React + TypeScript + Vite builds the browser frontend.
-- NestJS runs as a standalone Node process today and is loopback-only.
+- A .NET 8 Windows Service host supervises the NestJS Node.js child process; the backend remains loopback-only. Windows service lifecycle and same-origin hosting are under Windows CI acceptance.
 - SQLite provider, WAL/foreign-key setup and versioned schema migration are present.
 - Auth bootstrap/login/logout/session endpoints and authenticated branch/device/manual-port REST CRUD are implemented.
 - Browser authentication gate and branch/device/manual-port screens use the API.
 - Backend unit/service tests, HTTP integration tests and frontend build/type checks pass in the current CI baseline.
-- Windows Service hosting, production static hosting, LAN HTTPS, legacy data import and web installer are not implemented.
+- The Windows Service host, Node child-process supervision, host-local static payload staging and service smoke workflow are implemented as an initial slice. Production installer, durable rate limiting, LAN HTTPS, legacy data import and full upgrade/recovery acceptance remain incomplete.
 - Monitoring, jobs, topology, notifications and some settings remain demonstrative.
 - Electron sources/database remain only as a legacy compatibility source; they are not an execution path for the web product.
 
@@ -23,7 +23,7 @@ The production product is a **browser-only LAN web application**. The operator w
 - API: versioned REST under /api/v1; same-origin browser requests.
 - Persistence: SQLite on local disk, WAL, foreign keys on every connection, versioned transactional migrations.
 - Authentication: one initial administrator, Argon2id hashes, opaque revocable server-side sessions and HttpOnly cookies. SameSite Strict; Secure in HTTPS production.
-- Service lifecycle: automatic startup, controlled stop, crash recovery, health checks, structured logs and safe shutdown.
+- Service lifecycle: automatic startup, controlled stop, bounded child-process restart, health checks, structured logs and safe shutdown. The current service host runs under the default LocalSystem identity; service-account hardening and ACL acceptance remain open.
 - Web hosting: service serves compiled frontend and API from one origin; no Electron preload or IPC bridge.
 - Deployment: Windows x64 installer installs service/runtime, static frontend, migrations, data/log/backup directories and upgrade/uninstall support. It does not launch browser or Electron.
 - LAN access: loopback-only until TLS provisioning, origin/CSRF controls, durable rate limiting, authentication and Firewall behavior are fully tested. Then authorized clients use HTTPS via workstation hostname.

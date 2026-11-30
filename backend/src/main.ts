@@ -31,5 +31,17 @@ export async function startBackend(): Promise<NestExpressApplication> {
 }
 
 if (require.main === module) {
-  void startBackend();
+  void startBackend()
+    .then((app) => {
+      if (process.env.HYPERFAMILY_SERVICE_MODE === '1') {
+        process.stdin.resume();
+        process.stdin.once('end', () => {
+          void app.close();
+        });
+      }
+    })
+    .catch((error: unknown) => {
+      console.error('HyperFamily backend failed to start:', error);
+      process.exitCode = 1;
+    });
 }

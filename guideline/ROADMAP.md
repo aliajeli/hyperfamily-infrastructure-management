@@ -6,7 +6,7 @@
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
 | 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
-| 1D | Same-origin static hosting and Windows Service lifecycle | TODO |
+| 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; Windows CI smoke acceptance pending |
 | 1E | Legacy database backup/import/reconciliation | TODO |
 | 1F | Host-local web installer and acceptance | TODO |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
@@ -28,8 +28,8 @@ Backend currently binds to loopback. There is no production Windows Service host
 
 1. Web-only guardrails: this roadmap and IMPLEMENTATION_PROMPT.md are authoritative. Retire Electron installer workflows; no CI workflow may build Electron installers.
 2. Backend hardening: durable abuse controls, DTO validation, authorization and expanded security tests.
-3. Single-origin web host: serve Vite production assets and versioned API from one NestJS host; define SPA fallback, cache policy and health/readiness endpoints.
-4. Windows Service: implement wrapper, automatic startup, stop/shutdown, crash recovery, service identity/ACLs, structured logs and health monitoring.
+3. Single-origin web host: stage Vite production assets beside NestJS and serve the browser entry point and API from one loopback origin; Windows smoke acceptance verifies / and /health.
+4. Windows Service: .NET 8 Worker Service supervises the Node.js backend, supports graceful stop through stdin EOF and bounded restart backoff. Service identity/ACL hardening, production packaging and full reboot/recovery acceptance remain.
 5. Legacy data migration: backup source SQLite, implement idempotent import, produce reconciliation report and verify counts/conflicts. Never remove source automatically.
 6. Host-local web package: install service and static assets; browser opens local URL; no Electron and no LAN binding.
 7. LAN security gate: TLS certificate provisioning/renewal, secure cookies, durable rate limits, origin/CSRF validation and restrictive Firewall rules; test from a second LAN client.

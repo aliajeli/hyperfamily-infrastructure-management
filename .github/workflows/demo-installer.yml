@@ -1,9 +1,9 @@
-name: Web Application Validation
+name: Web Migration Validation
 on:
   push:
     branches: [develop, beta, main]
   pull_request:
-    branches: [beta]
+    branches: [develop]
   workflow_dispatch:
 permissions:
   contents: read
