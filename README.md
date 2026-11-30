@@ -15,3 +15,12 @@ This is not a production-ready web deployment. Durable abuse controls, legacy da
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
 See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and remaining release gates.
+
+
+## Windows release distribution
+
+A successful Windows Service Validation run on a push to `develop` builds the x64 Inno Setup installer and publishes a prerelease to GitHub Releases. The release includes `HyperFamily-Infrastructure-Setup-x64.exe` and `SHA256SUMS.txt`. Stable tagged releases (`vX.Y.Z`) use the dedicated Windows Release workflow.
+
+The installer configures the local Windows Service and opens the browser workspace at `http://127.0.0.1:4317/`. It does not install Electron. PowerShell script execution is scoped to the installer process; no machine-wide ExecutionPolicy change is made. The installer is currently unsigned because no code-signing certificate is configured, so Windows SmartScreen or endpoint policy may display a warning.
+
+The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
