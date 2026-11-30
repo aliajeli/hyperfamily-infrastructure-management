@@ -69,3 +69,8 @@ The updater now prefers a SHA-256-verified delta archive when the workstation ve
 ### Updater helper diagnostics increment
 
 The detached PowerShell helper now writes structured, timestamped phase and exception events to a per-release log under ProgramData, with one rotated backup after the log exceeds 5 MiB. The Windows Service captures helper stdout/stderr and records launch, spawn failure, PID, executable path, process exit code and signal. If the helper exits before publishing a terminal status, the API records a retryable failure; a specific failure already written by the helper is preserved rather than replaced by a generic recovery message. Logs contain operational metadata and exception details, not command-line arguments or credentials. Automated tests cover exit-code recovery and preservation of helper-reported terminal states. Real workstation validation is still required.
+
+
+### Updater log hardening increment
+
+The Windows Service now redacts common credential patterns from captured helper output and applies a 5 MiB active-log limit with a single rotated backup. Output is buffered by line to avoid splitting ordinary secret-bearing values across stream chunks, and oversized unterminated lines are truncated. PowerShell helper messages and exception details are redacted and capped before being written to the helper log or update status. Diagnostic logging is best-effort and must not interrupt the update lifecycle. Regression tests cover credential redaction and bounded rotation. This is defense-in-depth, not a guarantee that every proprietary or application-specific secret format is recognized; real workstation validation remains required.
