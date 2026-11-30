@@ -234,10 +234,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $package = Get-Content package.json -Raw | ConvertFrom-Json
-          if ($package.version -notmatch '^\\d+\\.\\d+\\.\\d+$') { throw "package.json version is not a stable semver: $($package.version)" }
+          if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw "package.json version is not a stable semver: $($package.version)" }
           $releaseVersion = "$($package.version)-develop.${{ github.run_id }}"
           "release_version=$releaseVersion" >> $env:GITHUB_OUTPUT
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\\ISCC.exe'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
