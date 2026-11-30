@@ -50,8 +50,30 @@ try {
     Invoke-ServiceControl description $serviceName 'Hosts the HyperFamily infrastructure management web application and API.'
     Invoke-ServiceControl failure $serviceName 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000'
     Start-Service -Name $serviceName
-    (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
-    Write-Host 'HyperFamily Infrastructure service is running. Open http://127.0.0.1:4317/ in a browser.'
+    (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+
+    # SCM Running is not sufficient: the child backend may have failed during startup.
+    $healthDeadline = (Get-Date).AddSeconds(30)
+    $healthy = $false
+    $lastHealthError = 'Health endpoint has not responded yet.'
+    while ((Get-Date) -lt $healthDeadline) {
+        try {
+            $health = Invoke-RestMethod -Uri 'http://127.0.0.1:4317/health' -TimeoutSec 2
+            if ($health.status -eq 'ok' -and $health.database -eq 'ready') {
+                $healthy = $true
+                break
+            }
+            $lastHealthError = "Unexpected health response: $($health | ConvertTo-Json -Compress)"
+        }
+        catch {
+            $lastHealthError = $_.Exception.Message
+        }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $healthy) {
+        throw "Backend health check failed within 30 seconds. Last result: $lastHealthError"
+    }
+    Write-Host 'HyperFamily Infrastructure service and backend are healthy. Open http://127.0.0.1:4317/ in a browser.'
 }
 catch {
     $installError = $_
