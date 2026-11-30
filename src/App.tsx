@@ -23,7 +23,7 @@ function validateDeviceInput(name:string,ip:string,branch:string,devices:Device[
  if(!validIp)return 'Enter a valid IPv4 address, for example 172.18.168.60.';
  if(!branch.trim())return 'Branch is required.';
  if(!branches.some(item=>item.name===branch.trim()))return 'Select a branch from the registered branch list.';
- if(devices.some(device=>device.id!==excludeId&&device.ip.trim()===cleanIp))return 'This IP address is already assigned to another device.';
+ if(devices.some(device=>device.id!==excludeId&&device.branch===branch.trim()&&device.ip.trim()===cleanIp))return 'This IP address is already assigned to another device in this branch.';
  return null;
 }
 declare global {

@@ -82,3 +82,16 @@ test('port mutation endpoints reject non-switch parent devices',t=>{
  assert.throws(()=>f.svc.updatePort(client,f.port,{name:'Invalid'},f.actor),/only be assigned to switch/i);
  assert.throws(()=>f.svc.deletePort(client,f.port,f.actor),/only be assigned to switch/i);
 });
+
+
+test('device updates enforce management IP uniqueness within the target branch only',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const branch2='00000000-0000-4000-8000-000000000020';
+ f.db.prepare('INSERT INTO branches(id,name) VALUES(?,?)').run(branch2,'Second Branch');
+ const secondDevice='00000000-0000-4000-8000-000000000021';
+ f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)').run(secondDevice,branch2,'router','Router B','10.0.0.1');
+ f.svc.updateDevice(f.device,{managementIp:'10.0.0.1'},f.actor);
+ assert.equal(f.db.prepare('SELECT management_ip FROM devices WHERE id=?').get(f.device).management_ip,'10.0.0.1');
+ assert.throws(()=>f.svc.updateDevice(f.device,{branchId:branch2},f.actor),/already assigned within the branch/i);
+ assert.equal(f.db.prepare('SELECT branch_id FROM devices WHERE id=?').get(f.device).branch_id,'00000000-0000-4000-8000-000000000002');
+});

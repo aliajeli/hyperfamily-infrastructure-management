@@ -82,9 +82,11 @@ export class InventoryService {
     const vlan=input.managementVlan===undefined||input.managementVlan===null?null:Number(input.managementVlan);
     if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094)) throw new BadRequestException('managementVlan must be between 1 and 4094.');
     const id=randomUUID();
+    const managementIp=optionalText(input.managementIp,'managementIp',64);
     return this.atomic(() => {
+      this.assertUniqueManagementIp(branchId,managementIp);
       this.db.connection.prepare(`INSERT INTO devices(id,branch_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes)
-        VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:optionalText(input.managementIp,'managementIp',64),mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status,notes:optionalText(input.notes,'notes',2000)});
+        VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:managementIp,mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status,notes:optionalText(input.notes,'notes',2000)});
       this.audit(actorId,'device.created','device',id); return this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id);
     });
   }
@@ -105,6 +107,13 @@ export class InventoryService {
       this.db.connection.prepare('INSERT INTO device_ports(id,device_id,port_number,name,status,vlan_id,ip_address,details,source) VALUES(?,?,?,?,?,?,?,?,\'manual\')').run(id,deviceId,number,optionalText(input.name,'name',100),status,vlan,optionalText(input.ipAddress,'ipAddress',64),optionalText(input.details,'details',1000));
       this.audit(actorId,'device_port.created','device_port',id); return this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id);
     }); } catch(error) { if(String(error).includes('UNIQUE')) throw new ConflictException('This port number already exists on the device.'); throw error; }
+  }
+  private assertUniqueManagementIp(branchId:string,managementIp:string,excludeId?:string) {
+    if(!managementIp) return;
+    const duplicate=this.db.connection.prepare(
+      'SELECT 1 FROM devices WHERE branch_id=? AND management_ip=? AND management_ip<>\'\' AND id<>COALESCE(?,\'\') LIMIT 1'
+    ).get(branchId,managementIp,excludeId??'');
+    if(duplicate) throw new ConflictException('This management IP address is already assigned within the branch.');
   }
   private requireDevice(id:string) { const row=this.db.connection.prepare('SELECT id FROM devices WHERE id=?').get(id); if(!row) throw new NotFoundException('Device not found.'); }
   private requireSwitchDevice(id:string) { const row=this.db.connection.prepare('SELECT device_type FROM devices WHERE id=?').get(id) as {device_type:string}|undefined; if(!row) throw new NotFoundException('Device not found.'); if(row.device_type!=='switch') throw new BadRequestException('Manual ports can only be assigned to switch devices.'); }

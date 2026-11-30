@@ -25,9 +25,16 @@ export class InventoryMutationService {
     validId(id); const row=this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id) as Record<string,unknown>|undefined;
     if(!row) throw new NotFoundException('Port not found.'); return row;
   }
+  private assertUniqueManagementIp(branchId:string,managementIp:string,excludeId:string) {
+    if(!managementIp) return;
+    const duplicate=this.db.connection.prepare(
+      'SELECT 1 FROM devices WHERE branch_id=? AND management_ip=? AND management_ip<>\'\' AND id<>? LIMIT 1'
+    ).get(branchId,managementIp,excludeId);
+    if(duplicate) throw new ConflictException('This management IP address is already assigned within the branch.');
+  }
   updateDevice(id:string,input:Input,actor:string) {
     return this.atomic(()=>{
-      this.device(id);
+      const current=this.device(id);
       const fields:Record<string,{column:string,max:number}>={name:{column:'name',max:160},hostname:{column:'hostname',max:160},vendor:{column:'vendor',max:100},model:{column:'model',max:120},managementIp:{column:'management_ip',max:64},macAddress:{column:'mac_address',max:32},location:{column:'location',max:160},notes:{column:'notes',max:2000}};
       const sets:string[]=[]; const params:Record<string,unknown>={id};
       for(const [key,field] of Object.entries(fields)) if(input[key]!==undefined) { const v=value(input,key,field.max); if(key==='name'&&!v) throw new BadRequestException('Device name is required.'); sets.push(field.column+'=@'+key); params[key]=v; }
@@ -35,6 +42,9 @@ export class InventoryMutationService {
       if(input.status!==undefined) { const v=value(input,'status',20); if(!['unknown','online','warning','offline','maintenance'].includes(v)) throw new BadRequestException('Invalid device status.'); sets.push('status=@status'); params.status=v; }
       if(input.managementVlan!==undefined) { const v=input.managementVlan===null?null:Number(input.managementVlan); if(v!==null&&(!Number.isInteger(v)||v<1||v>4094)) throw new BadRequestException('Invalid management VLAN.'); sets.push('management_vlan=@managementVlan'); params.managementVlan=v; }
       if(input.branchId!==undefined) { const branchId=validId(value(input,'branchId',36)); if(!this.db.connection.prepare('SELECT 1 FROM branches WHERE id=?').get(branchId)) throw new NotFoundException('Branch not found.'); sets.push('branch_id=@branchId'); params.branchId=branchId; }
+      const targetBranchId=String(params.branchId??current.branch_id);
+      const targetManagementIp=String(params.managementIp??current.management_ip??'');
+      this.assertUniqueManagementIp(targetBranchId,targetManagementIp,id);
       if(!sets.length) throw new BadRequestException('No supported fields supplied.');
       sets.push("updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')");
       this.db.connection.prepare('UPDATE devices SET '+sets.join(',')+' WHERE id=@id').run(params);

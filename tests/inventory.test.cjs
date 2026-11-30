@@ -89,3 +89,15 @@ test('manual ports can only be listed or created for switch devices',t=>{
   const sw=f.service.createDevice({branchId:branch.id,name:'Access Switch',deviceType:'switch'},f.actor);
   assert.equal(f.service.createPort(sw.id,{portNumber:1},f.actor).source,'manual');
 });
+
+
+test('management IP uniqueness is scoped to a branch',t=>{
+  const f=fixture();t.after(()=>f.close());
+  const first=f.service.createBranch({name:'IP Branch A'},f.actor);
+  const second=f.service.createBranch({name:'IP Branch B'},f.actor);
+  const device=f.service.createDevice({branchId:first.id,name:'Router A',deviceType:'router',managementIp:'192.168.1.1'},f.actor);
+  assert.throws(()=>f.service.createDevice({branchId:first.id,name:'Switch A',deviceType:'switch',managementIp:'192.168.1.1'},f.actor),/already assigned within the branch/i);
+  const sameAddressInOtherBranch=f.service.createDevice({branchId:second.id,name:'Router B',deviceType:'router',managementIp:'192.168.1.1'},f.actor);
+  assert.equal(sameAddressInOtherBranch.management_ip,'192.168.1.1');
+  assert.equal(device.management_ip,'192.168.1.1');
+});
