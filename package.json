@@ -37,5 +37,8 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.2",
     "@types/cookie-parser": "^1.4.8"
+  },
+  "overrides": {
+    "rollup": "4.69.0"
   }
 }
