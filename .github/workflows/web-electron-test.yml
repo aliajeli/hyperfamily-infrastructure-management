@@ -20,7 +20,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build-test-installer:
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      GYP_MSVS_VERSION: '2022'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
