@@ -8,7 +8,9 @@ The production application is a web app hosted on the operator's Windows x64 wor
 
 ## Current implementation status — migration in progress
 
-The current repository is still a legacy Electron-hosted React/Vite prototype. It has Electron main-process SQLite persistence for branches, devices and manually maintained switch ports, plus an initial SQLite schema. It does **not** yet have the production NestJS HTTP API, browser authentication, Windows Service host, LAN HTTPS endpoint or web installer.
+The repository still contains a legacy Electron-hosted React/Vite prototype and its main-process SQLite persistence. The production web cutover is not complete: the React UI is not yet wired to the NestJS API, the backend is loopback-only, and the Windows Service host, LAN HTTPS endpoint and web installer are not implemented.
+
+The web backend now includes a NestJS runtime, service-owned SQLite schema/migrations, health endpoint, initial administrator bootstrap/login/session API, and authenticated branch/device/manual-port inventory endpoints. These endpoints are an API foundation; they do not imply that the browser UI or LAN deployment is ready.
 
 The existing Electron package is retained only as a migration reference. Its SQLite data must be preserved and imported safely. It is not the production web application. New Electron installer releases are disabled while the web migration is underway.
 
@@ -21,7 +23,7 @@ npm install
 npm run dev
 ```
 
-The Vite browser preview currently uses demo/browser storage for some workflows. It is not yet connected to the production web API. Run the existing SQLite repository tests with:
+The Vite browser preview currently uses demo/browser storage for some workflows. It is not yet connected to the production web API. Run the backend build and automated tests with:
 
 ```bash
 npm test
