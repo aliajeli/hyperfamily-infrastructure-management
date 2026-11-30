@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-service-validation-\${{ github.ref }}
+  group: windows-service-validation-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   service-smoke:
@@ -150,6 +150,63 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Service uninstall failed: $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall unexpectedly removed application data from ProgramData.' }
           }
+
+      - name: Assemble browser-only Windows test package
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-web-windows-x64'
+          $payload = Join-Path $packageRoot 'payload'
+          $packageScripts = Join-Path $packageRoot 'scripts'
+          New-Item -ItemType Directory -Force $payload, $packageScripts | Out-Null
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $payload -Recurse -Force
+          Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1 $packageScripts
+          @'
+          # HyperFamily Infrastructure — Windows x64 test build
+
+          This is a browser-based local test package. It does not install or launch Electron.
+          The Windows Service listens only on 127.0.0.1:4317. LAN access is intentionally disabled.
+
+          ## Requirements
+          - Windows 10/11 x64 or Windows Server 2019+ x64
+          - PowerShell 7 (pwsh) and an elevated Administrator session
+          - Keep this extracted folder in place until installation finishes; the installer copies payload into Program Files.
+
+          ## Install
+          Open PowerShell as Administrator in this extracted folder and run:
+
+          ~~~powershell
+          .\scripts\install-versioned-release.ps1 -SourceDirectory .\payload -ReleaseVersion "test-${{ github.run_number }}" -InstallRoot "$env:ProgramFiles\HyperFamily\Infrastructure"
+          ~~~
+
+          After the installer reports a healthy backend, open http://127.0.0.1:4317/ in a browser on the same PC. On first launch, create the initial administrator account.
+
+          ## Uninstall
+          From an elevated PowerShell session run:
+
+          ~~~powershell
+          .\scripts\uninstall-service.ps1
+          ~~~
+
+          Uninstall removes the Windows Service but deliberately preserves database and application data under %ProgramData%\HyperFamily\Infrastructure. It does not delete installed version folders; remove those manually only after confirming you no longer need rollback files.
+
+          ## Test-build limitations
+          - This is a CI test artifact, not a signed production installer.
+          - HTTPS and LAN binding are not enabled. Do not expose port 4317 to the network.
+          - Monitoring, topology, remote access, device discovery and live network integrations are not enabled.
+          - Back up any existing application data before testing. Do not point this build at a production database.
+          '@ | Set-Content -LiteralPath (Join-Path $packageRoot 'README-INSTALL.txt') -Encoding UTF8
+
+      - name: Upload Windows x64 browser test package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperfamily-web-windows-x64
+          path: ${{ runner.temp }}/hyperfamily-web-windows-x64/
+          if-no-files-found: error
+          retention-days: 14
+
           finally {
             $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
             if ($service) {
