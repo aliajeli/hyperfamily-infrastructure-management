@@ -45,6 +45,10 @@ This is not a production installer or production-ready deployment. A real Window
 
 A phase is DONE only after implementation, automated tests, documentation and relevant Windows acceptance evidence pass. A successful compile alone does not make a phase complete. Do not label production-ready until service lifecycle, static hosting, data migration, installer and security gates pass.
 
+## API request validation increment
+
+Authenticated mutation endpoints now parse request bodies as strict JSON objects. Arrays, null/primitives, missing required string fields and unrecognized properties are rejected with HTTP 400 before reaching inventory/authentication business logic. This is intentionally implemented without adding runtime validation dependencies; domain-specific range, enum, identifier and length checks remain in the services. HTTP integration tests cover malformed shapes, unknown fields and incorrect required-field types.
+
 ## Next active milestone
 
 Complete browser visual acceptance across all seven themes and supported viewport sizes, then add automated backup/restore validation and perform a real reboot/recovery acceptance run on a disposable Windows host. Keep the listener loopback-only. Do not spend further effort on Electron packaging.

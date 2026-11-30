@@ -134,6 +134,20 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
     method: 'POST', originValue: 'https://attacker.invalid', cookie, body: { name: 'Cross Origin Branch' },
   })).status, 403);
 
+  // Request DTO boundaries reject non-object payloads and unknown properties.
+  assert.equal((await call('/api/v1/branches', {
+    method: 'POST', cookie, body: [],
+  })).status, 400);
+  assert.equal((await call('/api/v1/branches', {
+    method: 'POST', cookie, body: { name: 'Unexpected Field Branch', isAdmin: true },
+  })).status, 400);
+  assert.equal((await call('/api/v1/branches', {
+    method: 'POST', cookie, body: { name: 42 },
+  })).status, 400);
+  assert.equal((await call('/api/v1/devices', {
+    method: 'POST', cookie, body: { branchId: 'not-an-id', name: 'Bad Device', deviceType: 'switch', extra: 'blocked' },
+  })).status, 400);
+
   const branch = await call('/api/v1/branches', {
     method: 'POST', cookie, body: { name: 'HTTP Integration Branch', warehouseId: 'WH-HTTP' },
   });

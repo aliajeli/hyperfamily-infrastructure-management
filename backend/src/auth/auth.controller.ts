@@ -3,11 +3,13 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
+import { parseInputObject } from '../common/input-validation';
 
 const COOKIE = 'hf_session';
 const secureCookie = process.env.HYPERFAMILY_COOKIE_SECURE === 'true' ||
   (process.env.HYPERFAMILY_COOKIE_SECURE !== 'false' && process.env.NODE_ENV === 'production');
 const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: secureCookie, path: '/', maxAge: 12 * 60 * 60 * 1000 };
+const AUTH_FIELDS = ['username', 'password'] as const;
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -18,19 +20,21 @@ export class AuthController {
 
   @Post('bootstrap')
   @Throttle({ default: { limit: 5, ttl: 60 * 60 * 1000 } })
-  async bootstrap(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
+  async bootstrap(@Req() request: Request, @Body() rawBody: unknown, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
-    const user = await this.auth.bootstrap(body.username ?? '', body.password ?? '');
-    const session = await this.auth.login(user.username, body.password ?? '');
+    const body = parseInputObject(rawBody, AUTH_FIELDS, AUTH_FIELDS);
+    const user = await this.auth.bootstrap(body.username as string, body.password as string);
+    const session = await this.auth.login(user.username, body.password as string);
     response.cookie(COOKIE, session.token, cookieOptions);
     return { user: session.user, expiresAt: session.expiresAt };
   }
 
   @Post('login')
   @Throttle({ default: { limit: 5, ttl: 15 * 60 * 1000 } })
-  async login(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
+  async login(@Req() request: Request, @Body() rawBody: unknown, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
-    const session = await this.auth.login(body.username ?? '', body.password ?? '');
+    const body = parseInputObject(rawBody, AUTH_FIELDS, AUTH_FIELDS);
+    const session = await this.auth.login(body.username as string, body.password as string);
     response.cookie(COOKIE, session.token, cookieOptions);
     return { user: session.user, expiresAt: session.expiresAt };
   }

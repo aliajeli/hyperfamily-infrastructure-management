@@ -9,6 +9,7 @@ The production product is a browser-only LAN web application. The operator insta
 - SQLite owned by the backend, WAL, foreign keys and versioned migrations.
 - Administrator bootstrap/login/logout and opaque server-side sessions.
 - Authenticated branch, device and manual switch-port CRUD with transactional audit records.
+- Strict API request-body parsing rejects non-object payloads, unknown fields and missing required string fields before service execution; domain-specific range and enum validation remains in services.
 - .NET 8 Windows Service supervises the Node backend and serves static browser assets on loopback.
 - SQLite data is stored under %ProgramData%\HyperFamily\Infrastructure, outside release directories.
 - Windows CI validates clean install, failed upgrade rollback, backend/database health, browser entry point and uninstall data preservation.
