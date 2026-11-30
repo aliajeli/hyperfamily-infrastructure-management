@@ -16,6 +16,7 @@ const idParam = (id: string): string => {
 @Injectable()
 export class InventoryService {
   constructor(private readonly db: DatabaseService) {}
+  private atomic<T>(operation: () => T): T { return this.db.connection.transaction(operation)(); }
 
   listBranches() {
     return this.db.connection.prepare(`SELECT b.*, (SELECT COUNT(*) FROM devices d WHERE d.branch_id=b.id) AS device_count FROM branches b ORDER BY b.name COLLATE NOCASE`).all();
@@ -30,11 +31,13 @@ export class InventoryService {
     if (!name) throw new BadRequestException('Branch name is required.');
     const id = randomUUID();
     try {
-      this.db.connection.prepare(`INSERT INTO branches (id,name,warehouse_id,manager_name,manager_phone,deputy_name,deputy_phone,link_1,link_2,link_3)
-        VALUES (@id,@name,@warehouse_id,@manager_name,@manager_phone,@deputy_name,@deputy_phone,@link_1,@link_2,@link_3)`)
-        .run({id,name,warehouse_id:optionalText(input.warehouseId,'warehouseId',80),manager_name:optionalText(input.managerName,'managerName',120),manager_phone:optionalText(input.managerPhone,'managerPhone',40),deputy_name:optionalText(input.deputyName,'deputyName',120),deputy_phone:optionalText(input.deputyPhone,'deputyPhone',40),link_1:optionalText(input.link1,'link1',500),link_2:optionalText(input.link2,'link2',500),link_3:optionalText(input.link3,'link3',500)});
+      this.atomic(() => {
+        this.db.connection.prepare(`INSERT INTO branches (id,name,warehouse_id,manager_name,manager_phone,deputy_name,deputy_phone,link_1,link_2,link_3)
+          VALUES (@id,@name,@warehouse_id,@manager_name,@manager_phone,@deputy_name,@deputy_phone,@link_1,@link_2,@link_3)`)
+          .run({id,name,warehouse_id:optionalText(input.warehouseId,'warehouseId',80),manager_name:optionalText(input.managerName,'managerName',120),manager_phone:optionalText(input.managerPhone,'managerPhone',40),deputy_name:optionalText(input.deputyName,'deputyName',120),deputy_phone:optionalText(input.deputyPhone,'deputyPhone',40),link_1:optionalText(input.link1,'link1',500),link_2:optionalText(input.link2,'link2',500),link_3:optionalText(input.link3,'link3',500)});
+        this.audit(actorId,'branch.created','branch',id);
+      });
     } catch (error) { if (String(error).includes('UNIQUE')) throw new ConflictException('A branch with this name already exists.'); throw error; }
-    this.audit(actorId,'branch.created','branch',id);
     return this.getBranch(id);
   }
   updateBranch(id: string, input: Input, actorId: string) {
@@ -45,16 +48,19 @@ export class InventoryService {
     for (const [key,column] of Object.entries(fields)) if (input[key] !== undefined) { const value=text(input[key],key,limits[key]); if(key==='name'&&!value) throw new BadRequestException('Branch name is required.'); sets.push(column+'=@'+key); values[key]=value; }
     if (!sets.length) throw new BadRequestException('No supported fields supplied.');
     sets.push("updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')");
-    try { this.db.connection.prepare('UPDATE branches SET '+sets.join(',')+' WHERE id=@id').run(values); }
+    try { this.atomic(() => { this.db.connection.prepare('UPDATE branches SET '+sets.join(',')+' WHERE id=@id').run(values); this.audit(actorId,'branch.updated','branch',id); }); }
     catch(error) { if(String(error).includes('UNIQUE')) throw new ConflictException('A branch with this name already exists.'); throw error; }
-    this.audit(actorId,'branch.updated','branch',id); return this.getBranch(id);
+    return this.getBranch(id);
   }
   deleteBranch(id: string, actorId: string) {
-    idParam(id); this.getBranch(id);
-    const count=(this.db.connection.prepare('SELECT COUNT(*) AS count FROM devices WHERE branch_id=?').get(id) as {count:number}).count;
-    if(count) throw new ConflictException('Branch cannot be deleted while devices are assigned to it.');
-    this.db.connection.prepare('DELETE FROM branches WHERE id=?').run(id);
-    this.audit(actorId,'branch.deleted','branch',id); return {success:true};
+    idParam(id);
+    return this.atomic(() => {
+      this.getBranch(id);
+      const count=(this.db.connection.prepare('SELECT COUNT(*) AS count FROM devices WHERE branch_id=?').get(id) as {count:number}).count;
+      if(count) throw new ConflictException('Branch cannot be deleted while devices are assigned to it.');
+      this.db.connection.prepare('DELETE FROM branches WHERE id=?').run(id);
+      this.audit(actorId,'branch.deleted','branch',id); return {success:true};
+    });
   }
 
   listDevices(branchId?: string, type?: string) {
@@ -76,25 +82,29 @@ export class InventoryService {
     const vlan=input.managementVlan===undefined||input.managementVlan===null?null:Number(input.managementVlan);
     if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094)) throw new BadRequestException('managementVlan must be between 1 and 4094.');
     const id=randomUUID();
-    this.db.connection.prepare(`INSERT INTO devices(id,branch_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes)
-      VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:optionalText(input.managementIp,'managementIp',64),mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status,notes:optionalText(input.notes,'notes',2000)});
-    this.audit(actorId,'device.created','device',id); return this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id);
+    return this.atomic(() => {
+      this.db.connection.prepare(`INSERT INTO devices(id,branch_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes)
+        VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:optionalText(input.managementIp,'managementIp',64),mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status,notes:optionalText(input.notes,'notes',2000)});
+      this.audit(actorId,'device.created','device',id); return this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id);
+    });
   }
   listPorts(deviceId: string) {
     idParam(deviceId); this.requireDevice(deviceId);
     return this.db.connection.prepare('SELECT * FROM device_ports WHERE device_id=? ORDER BY port_number').all(deviceId);
   }
   createPort(deviceId: string, input: Input, actorId: string) {
-    idParam(deviceId); this.requireDevice(deviceId);
+    idParam(deviceId);
     const number=Number(input.portNumber); if(!Number.isInteger(number)||number<1||number>4096) throw new BadRequestException('portNumber must be between 1 and 4096.');
     const status=input.status===undefined?'unknown':text(input.status,'status',20);
     if(!['unknown','up','down'].includes(status)) throw new BadRequestException('Invalid port status.');
     const vlan=input.vlanId===undefined||input.vlanId===null?null:Number(input.vlanId);
     if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094)) throw new BadRequestException('vlanId must be between 1 and 4094.');
     const id=randomUUID();
-    try { this.db.connection.prepare('INSERT INTO device_ports(id,device_id,port_number,name,status,vlan_id,ip_address,details,source) VALUES(?,?,?,?,?,?,?,?,\'manual\')').run(id,deviceId,number,optionalText(input.name,'name',100),status,vlan,optionalText(input.ipAddress,'ipAddress',64),optionalText(input.details,'details',1000)); }
-    catch(error) { if(String(error).includes('UNIQUE')) throw new ConflictException('This port number already exists on the device.'); throw error; }
-    this.audit(actorId,'device_port.created','device_port',id); return this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id);
+    try { return this.atomic(() => {
+      this.requireDevice(deviceId);
+      this.db.connection.prepare('INSERT INTO device_ports(id,device_id,port_number,name,status,vlan_id,ip_address,details,source) VALUES(?,?,?,?,?,?,?,?,\'manual\')').run(id,deviceId,number,optionalText(input.name,'name',100),status,vlan,optionalText(input.ipAddress,'ipAddress',64),optionalText(input.details,'details',1000));
+      this.audit(actorId,'device_port.created','device_port',id); return this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(id);
+    }); } catch(error) { if(String(error).includes('UNIQUE')) throw new ConflictException('This port number already exists on the device.'); throw error; }
   }
   private requireDevice(id:string) { const row=this.db.connection.prepare('SELECT id FROM devices WHERE id=?').get(id); if(!row) throw new NotFoundException('Device not found.'); }
   private audit(actorId:string,action:string,entity:string,id:string) {

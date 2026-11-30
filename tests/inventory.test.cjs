@@ -47,3 +47,34 @@ test('device creation rejects unknown branch, invalid type and invalid VLAN',t=>
   assert.throws(()=>f.service.createDevice({branchId:branch.id,name:'X',deviceType:'unknown'},f.actor),/device type/i);
   assert.throws(()=>f.service.createDevice({branchId:branch.id,name:'X',deviceType:'router',managementVlan:4095},f.actor),/managementVlan/i);
 });
+
+test('branch create, update and delete roll back when audit writes fail',t=>{
+  const f=fixture();t.after(()=>f.close());
+  f.database.exec(`CREATE TRIGGER reject_branch_audit BEFORE INSERT ON audit_events
+    WHEN NEW.action IN ('branch.created','branch.updated','branch.deleted')
+    BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END;`);
+  assert.throws(()=>f.service.createBranch({name:'Atomic Branch'},f.actor),/audit storage unavailable/);
+  assert.equal(f.database.prepare("SELECT COUNT(*) AS n FROM branches WHERE name='Atomic Branch'").get().n,0);
+  f.database.exec('DROP TRIGGER reject_branch_audit');
+  const created=f.service.createBranch({name:'Stable Branch'},f.actor);
+  f.database.exec(`CREATE TRIGGER reject_branch_audit BEFORE INSERT ON audit_events
+    WHEN NEW.action IN ('branch.updated','branch.deleted')
+    BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END;`);
+  assert.throws(()=>f.service.updateBranch(created.id,{name:'Changed Branch'},f.actor),/audit storage unavailable/);
+  assert.equal(f.database.prepare('SELECT name FROM branches WHERE id=?').get(created.id).name,'Stable Branch');
+  assert.throws(()=>f.service.deleteBranch(created.id,f.actor),/audit storage unavailable/);
+  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM branches WHERE id=?').get(created.id).n,1);
+});
+
+test('device and manual port creation roll back when audit writes fail',t=>{
+  const f=fixture();t.after(()=>f.close());
+  const branch=f.service.createBranch({name:'Atomic Device Branch'},f.actor);
+  f.database.exec(`CREATE TRIGGER reject_create_audit BEFORE INSERT ON audit_events
+    WHEN NEW.action IN ('device.created','device_port.created')
+    BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END;`);
+  assert.throws(()=>f.service.createDevice({branchId:branch.id,name:'Must Roll Back',deviceType:'switch'},f.actor),/audit storage unavailable/);
+  assert.equal(f.database.prepare("SELECT COUNT(*) AS n FROM devices WHERE name='Must Roll Back'").get().n,0);
+  f.database.prepare('INSERT INTO devices(id,branch_id,device_type,name) VALUES(?,?,?,?)').run('00000000-0000-4000-8000-000000000099',branch.id,'switch','Fixture Switch');
+  assert.throws(()=>f.service.createPort('00000000-0000-4000-8000-000000000099',{portNumber:1},f.actor),/audit storage unavailable/);
+  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM device_ports WHERE device_id=?').get('00000000-0000-4000-8000-000000000099').n,0);
+});
