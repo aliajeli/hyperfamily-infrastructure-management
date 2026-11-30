@@ -16,7 +16,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
-OutputDir=output
+OutputDir=..\output
 OutputBaseFilename=HyperFamily-Infrastructure-Setup-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -30,11 +30,11 @@ SetupLogging=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "staging\*"; DestDir: "{app}\payload"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "scripts\install-versioned-release.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "scripts\install-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "packaging\README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\staging\*"; DestDir: "{app}\payload"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\scripts\install-versioned-release.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\scripts\install-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\HyperFamily Infrastructure"; Filename: "{sys}\\explorer.exe"; Parameters: "http://127.0.0.1:4317/"
