@@ -20,7 +20,7 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
-      - name: Test backend authentication and SQLite repository
+      - name: Test backend authentication and inventory
         run: npm test
       - name: Validate frontend TypeScript and production build
         run: npm run build

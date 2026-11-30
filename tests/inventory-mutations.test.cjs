@@ -1,0 +1,49 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const os=require('node:os');
+const Database=require('better-sqlite3');
+const {InventoryMutationService}=require('../backend-dist/inventory/inventory.mutations');
+
+function fixture(){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hf-mutations-'));
+ const db=new Database(path.join(dir,'test.sqlite'));
+ db.pragma('foreign_keys=ON');
+ db.exec(fs.readFileSync(path.join(__dirname,'..','backend','db','migrations','0001_core.sql'),'utf8'));
+ const actor='00000000-0000-4000-8000-000000000001';
+ db.prepare('INSERT INTO app_users(id,username,password_hash) VALUES(?,?,?)').run(actor,'admin','hash');
+ const branch='00000000-0000-4000-8000-000000000002';
+ db.prepare('INSERT INTO branches(id,name) VALUES(?,?)').run(branch,'Branch');
+ const device='00000000-0000-4000-8000-000000000003';
+ db.prepare('INSERT INTO devices(id,branch_id,device_type,name) VALUES(?,?,?,?)').run(device,branch,'switch','Switch');
+ const port='00000000-0000-4000-8000-000000000004';
+ db.prepare('INSERT INTO device_ports(id,device_id,port_number) VALUES(?,?,?)').run(port,device,1);
+ return {db,svc:new InventoryMutationService({connection:db}),actor,device,port,close(){db.close();fs.rmSync(dir,{recursive:true,force:true});}};
+}
+
+test('device update validates fields and delete cascades ports with audit records',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const updated=f.svc.updateDevice(f.device,{name:'Core Switch',managementVlan:7},f.actor);
+ assert.equal(updated.name,'Core Switch'); assert.equal(updated.management_vlan,7);
+ assert.throws(()=>f.svc.updateDevice(f.device,{managementVlan:4095},f.actor),/VLAN/i);
+ f.svc.deleteDevice(f.device,f.actor);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM device_ports').get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action='device.deleted'").get().n,1);
+});
+
+test('port update is scoped to parent device and delete is audited',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const updated=f.svc.updatePort(f.device,f.port,{portNumber:8,status:'up',vlanId:40},f.actor);
+ assert.equal(updated.port_number,8);assert.equal(updated.status,'up');assert.equal(updated.vlan_id,40);
+ assert.throws(()=>f.svc.updatePort('00000000-0000-4000-8000-000000000005',f.port,{name:'wrong'},f.actor),/not found/i);
+ f.svc.deletePort(f.device,f.port,f.actor);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM device_ports').get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action='device_port.deleted'").get().n,1);
+});
+
+test('duplicate port numbers are rejected during update',t=>{
+ const f=fixture();t.after(()=>f.close());
+ f.db.prepare('INSERT INTO device_ports(id,device_id,port_number) VALUES(?,?,?)').run('00000000-0000-4000-8000-000000000006',f.device,2);
+ assert.throws(()=>f.svc.updatePort(f.device,f.port,{portNumber:2},f.actor),/already exists/i);
+});
