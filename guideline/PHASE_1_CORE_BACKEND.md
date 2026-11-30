@@ -20,7 +20,8 @@ Replace Electron-only persistence with a local authenticated HTTP backend. The p
 - Server-side field validation, branch-reference protection, unique port enforcement and audit events for inventory mutations.
 - Automated service-level tests cover authentication and inventory repository behavior.
 - React browser authentication gate now calls bootstrap-status, bootstrap, login, me and logout through a typed same-origin HTTP client.
-- The frontend API client exposes typed branch, device and manual-port CRUD methods; UI workflows are not yet migrated to these methods.
+- Branch and device list/create/update/delete workflows are connected to the authenticated API; the browser no longer imports sample branch/device records into the operational inventory or writes these records to localStorage.
+- Manual switch-port list/create/update/delete workflows use the authenticated API and preserve manual-only entry; no SNMP polling is started.
 - Vite development server proxies API and health requests to the loopback backend.
 
 This is an API foundation, not a completed browser product. The Windows Service host, production static hosting, LAN HTTPS, legacy data import and web installer are not implemented.

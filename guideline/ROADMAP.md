@@ -5,7 +5,7 @@
 | 0 | Electron UI prototype and demo workflows | LEGACY — retained for migration reference |
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
 | 1B | NestJS API, authentication and service-owned SQLite | API FOUNDATION IMPLEMENTED; HTTP integration/security tests remain |
-| 1C | Browser frontend adapters and Electron bridge retirement | IN PROGRESS — typed API client and browser authentication gate implemented |
+| 1C | Browser frontend adapters and Electron bridge retirement | IN PROGRESS — browser authentication, branch/device CRUD and manual switch-port API cutover implemented |
 | 1D | Windows Service host, web installer and LAN HTTPS | TODO |
 | 2 | Monitoring engine and device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
@@ -17,7 +17,7 @@
 
 The React/Vite interface now has a browser authentication gate backed by the NestJS administrator bootstrap, login, current-session and logout endpoints. A typed same-origin HTTP client exposes the authenticated branch, device and manual-port API operations. Vite proxies `/api` and `/health` to the loopback-only NestJS listener for local browser development. Credentials and session tokens are not stored in localStorage; the server issues an HttpOnly session cookie.
 
-The inventory pages have not yet been cut over: existing page workflows still contain legacy/demo and Electron bridge paths. The Electron main-process SQLite implementation remains in the repository as migration reference and must not be treated as the target runtime. Windows Service hosting, production same-origin static hosting, legacy database import/reconciliation, LAN HTTPS and browser inventory acceptance remain incomplete.
+The branch and device inventory pages now read and mutate records through the authenticated API. Manual switch-port listing and CRUD also use the API. Monitoring, jobs, topology and other operational pages remain demonstrative; legacy Electron bridge declarations and unrelated settings paths remain pending retirement. The Electron main-process SQLite implementation remains in the repository as migration reference and must not be treated as the target runtime. Windows Service hosting, production same-origin static hosting, legacy database import/reconciliation, LAN HTTPS and browser inventory acceptance remain incomplete.
 
 ## Web migration delivery sequence
 
