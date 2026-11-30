@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {Activity,AlertTriangle,Bell,Building2,CheckCircle2,ChevronDown,ChevronRight,Download,HardDrive,LayoutDashboard,ListChecks,Monitor,Network,Plus,RefreshCw,Router,Search,Settings,ShieldCheck,Terminal,X,FileBarChart,Camera,Ellipsis,Gauge,HelpCircle,Sparkles,Play,Clock} from 'lucide-react';
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
 import {TopologyPage,NotificationsPage,DiagnosticsPage,ReportsPage,TerminalPage,RemoteDesktopPage,HelpCenterPage} from './features';
+import {api} from './services/api-client';
 type Status='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:Status;updated:string};
 type SwitchPort={id:string;deviceId:string;deviceName:string;branch:string;portNumber:number;name:string;status:'Up'|'Down'|'Unknown';vlanId:number|null;ipAddress:string;details:string;source:'manual'|'snmp';updated:string};
@@ -84,6 +85,11 @@ declare global {
   onStatus:(callback:(status:{state:string;version?:string;percent?:number;message?:string;channel?:string;transferredBytes?:number;totalBytes?:number;remainingBytes?:number;bytesPerSecond?:number})=>void)=>()=>void;
  } }
 }
+type ApiRow=Record<string,unknown>;
+const apiBranch=(row:ApiRow):BranchRecord=>({id:String(row.id),name:String(row.name??''),warehouseId:String(row.warehouse_id??''),manager:String(row.manager_name??''),managerPhone:String(row.manager_phone??''),deputy:String(row.deputy_name??''),deputyPhone:String(row.deputy_phone??''),links:[String(row.link_1??''),String(row.link_2??''),String(row.link_3??'')]});
+const apiDevice=(row:ApiRow,branchRows:BranchRecord[]):Device=>{const type=String(row.device_type??'other');const types:Record<string,string>={access_point:'Access Point',router:'Router',switch:'Switch',nvr:'NVR',camera:'Camera',checkout:'Checkout',client:'Client',pos:'POS',server:'Server',printer:'Printer',scale:'Scale',pda:'PDA',other:'Other'};const status=String(row.status??'unknown');const statuses:Record<string,Status>={online:'Online',warning:'Warning',offline:'Offline',maintenance:'Maintenance',unknown:'Warning'};const branchId=String(row.branch_id??'');return{id:String(row.id),name:String(row.name??''),type:types[type]??'Other',branch:String(row.branch_name??branchRows.find(b=>b.id===branchId)?.name??'Unassigned'),ip:String(row.management_ip??''),status:statuses[status]??'Warning',updated:String(row.updated_at??'—')};};
+const apiDeviceType=(type:string)=>type.toLowerCase().replace(/\s+/g,'_');
+
 function formatBytes(bytes?:number){if(typeof bytes!=='number'||!Number.isFinite(bytes)||bytes<0)return '—';if(bytes===0)return '0 B';const u=['B','KB','MB','GB'];const i=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),3);return `${(bytes/Math.pow(1024,i)).toFixed(i===0?0:2)} ${u[i]}`}
 export default function App(){
 const [updateChannel,setUpdateChannel]=useState('develop');
@@ -93,35 +99,19 @@ const [updateSupported,setUpdateSupported]=useState(false);
 const [applicationVersion,setApplicationVersion]=useState('—');
 const [commandOpen,setCommandOpen]=useState(false),[commandQuery,setCommandQuery]=useState(''),[commandIndex,setCommandIndex]=useState(0);
 useEffect(()=>{const api=window.hyperfamilyUpdates;if(!api)return;let active=true;api.getSettings().then(s=>{if(!active)return;setUpdateChannel(s.channel);setAutoUpdate(s.autoCheck);setUpdateSupported(s.supported);setApplicationVersion(s.version)}).catch(error=>{if(active)setUpdateStatus({state:'error',message:String(error)})});const unsubscribe=api.onStatus(setUpdateStatus);return()=>{active=false;unsubscribe()}},[]);
-useEffect(() => {
- const database = window.hyperfamilyDatabase;
- if (!database) return;
- let active = true;
- let legacyBranches: BranchRecord[] | null = null;
- try {
-  const saved = localStorage.getItem('hf-demo-branches');
-  if (saved !== null) {
-   const parsed: unknown = JSON.parse(saved);
-   if (Array.isArray(parsed) && parsed.every(isBranchRecord)) legacyBranches = parsed;
-  }
- } catch { legacyBranches = null; }
- database.importLegacyBranches(legacyBranches)
-  .then(() => database.listBranches())
-  .then(async records => {
-   if (!active) return;
-   setBranches(records);
-   let legacyDevices: Device[] = seed;
-   try {
-    const savedDevices = localStorage.getItem('hf-demo-devices');
-    if (savedDevices !== null) { const parsed: unknown = JSON.parse(savedDevices); if (Array.isArray(parsed) && parsed.every(isDeviceRecord)) legacyDevices = parsed; }
-   } catch { legacyDevices = seed; }
-   await database.importLegacyDevices(legacyDevices);
-   const persistedDevices = await database.listDevices();
-   if (active) setDevices(persistedDevices);
+useEffect(()=>{
+ let active=true;
+ Promise.all([api.branches.list(),api.devices.list()])
+  .then(([branchRows,deviceRows])=>{
+   if(!active)return;
+   const mappedBranches=(branchRows as ApiRow[]).map(apiBranch);
+   setBranches(mappedBranches);
+   setDevices((deviceRows as ApiRow[]).map(row=>apiDevice(row,mappedBranches)));
+   if(mappedBranches.length)setBranch(current=>mappedBranches.some(item=>item.name===current)?current:mappedBranches[0].name);
   })
-  .catch(error => { if (active) console.error('SQLite inventory initialization failed:', error); });
- return () => { active = false; };
-}, []);
+  .catch(error=>{if(active)notify('Could not load inventory from the local API: '+String(error));});
+ return()=>{active=false;};
+},[]);
 
 useEffect(()=>{const onKeyDown=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setCommandQuery('');setCommandOpen(value=>!value)}};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown)},[]);
 const commandItems=menu.filter(([label])=>label.toLowerCase().includes(commandQuery.trim().toLowerCase()));
@@ -130,7 +120,7 @@ useEffect(()=>{if(commandIndex>=commandItems.length)setCommandIndex(Math.max(0,c
 const openCommandItem=(index:number)=>{const item=commandItems[index];if(!item)return;setPage(item[0]);setCommandOpen(false);setCommandQuery('');setCommandIndex(0)};
 
 const [switchPorts,setSwitchPorts]=useState<SwitchPort[]>([]),[portDraft,setPortDraft]=useState({portNumber:'',name:'',status:'Unknown' as SwitchPort['status'],vlanId:'',ipAddress:'',details:''});
-const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>(loadDemoDevices),[branches,setBranches]=useState<BranchRecord[]>(loadDemoBranches),[branchModal,setBranchModal]=useState(false),[editingBranch,setEditingBranch]=useState<BranchRecord|null>(null),[branchDraft,setBranchDraft]=useState<BranchRecord>({id:'',name:'',warehouseId:'',manager:'',managerPhone:'',deputy:'',deputyPhone:'',links:['','','']}),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[deviceType,setDeviceType]=useState('Client'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
+const [page,setPage]=useState('Dashboard'),[devices,setDevices]=useState<Device[]>([]),[branches,setBranches]=useState<BranchRecord[]>([]),[branchModal,setBranchModal]=useState(false),[editingBranch,setEditingBranch]=useState<BranchRecord|null>(null),[branchDraft,setBranchDraft]=useState<BranchRecord>({id:'',name:'',warehouseId:'',manager:'',managerPhone:'',deputy:'',deputyPhone:'',links:['','','']}),[query,setQuery]=useState(''),[filter,setFilter]=useState('All'),[filterBranch,setFilterBranch]=useState('All branches'),[filterType,setFilterType]=useState('All types'),[modal,setModal]=useState(false),[editDevice,setEditDevice]=useState<Device|null>(null),[name,setName]=useState(''),[ip,setIp]=useState(''),[branch,setBranch]=useState('Tehran Central'),[deviceType,setDeviceType]=useState('Client'),[toast,setToast]=useState(''),[jobs,setJobs]=useState<DemoJob[]>([{id:'JOB-1042',name:'SNMP inventory refresh',target:'All network devices',status:'Completed',created:'09:42'},{id:'JOB-1041',name:'Endpoint heartbeat check',target:'Checkout devices',status:'Running',created:'09:38'},{id:'JOB-1040',name:'Configuration backup',target:'Core switches',status:'Queued',created:'09:30'}]);
 const editDialogOpen=Boolean(editDevice);
 useEffect(()=>{
  const dialog=document.querySelector<HTMLElement>('.command-palette, .branch-modal, .modal[role="dialog"]');
@@ -157,9 +147,9 @@ useEffect(()=>{
  document.addEventListener('keydown',onDialogKeyDown);
  return()=>{document.removeEventListener('keydown',onDialogKeyDown);document.body.style.overflow=previousOverflow;if(previousFocus?.isConnected)previousFocus.focus();};
 },[commandOpen,branchModal,editDialogOpen,modal]);
-useEffect(()=>{try{localStorage.setItem('hf-demo-devices',JSON.stringify(devices))}catch{}},[devices]);
+// Browser inventory is persisted only through the authenticated API.
 useEffect(()=>{let active=true;if(editDevice?.type==='Switch'&&window.hyperfamilyDatabase){window.hyperfamilyDatabase.listSwitchPorts(editDevice.id).then(rows=>{if(active)setSwitchPorts(rows)}).catch(error=>{if(active)notify('Could not load switch ports: '+String(error))})}else setSwitchPorts([]);return()=>{active=false}},[editDevice?.id,editDevice?.type]);
-useEffect(()=>{try{localStorage.setItem('hf-demo-branches',JSON.stringify(branches))}catch{}},[branches]);
+// Branch records are persisted only through the authenticated API.
 const toastTimer=useRef<number|undefined>(undefined);
 useEffect(()=>()=>{if(toastTimer.current!==undefined)window.clearTimeout(toastTimer.current)},[]);
 const notify=(s:string)=>{setToast(s);if(toastTimer.current!==undefined)window.clearTimeout(toastTimer.current);toastTimer.current=window.setTimeout(()=>setToast(''),2800)};
@@ -168,9 +158,9 @@ const checkForUpdates=async()=>{try{await window.hyperfamilyUpdates?.check()}cat
 const downloadUpdate=async()=>{try{const started=await window.hyperfamilyUpdates?.download();if(started===false)setUpdateStatus({state:'error',message:'The update download could not be started. Check for updates and try again.'})}catch(error){setUpdateStatus({state:'error',message:String(error)})}};
 const installUpdate=async()=>{try{await window.hyperfamilyUpdates?.install()}catch(error){setUpdateStatus({state:'error',message:String(error)})}};
 const filtered=useMemo(()=>devices.filter(d=>(filter==='All'||d.status===filter)&&(filterBranch==='All branches'||d.branch===filterBranch)&&(filterType==='All types'||d.type===filterType)&&[d.name,d.id,d.type,d.branch,d.ip].join(' ').toLowerCase().includes(query.trim().toLowerCase())),[devices,filter,filterBranch,filterType,query]);
-const saveEdit=async()=>{if(!editDevice)return;const validation=validateDeviceInput(editDevice.name,editDevice.ip,editDevice.branch,devices,branches,editDevice.id);if(validation){notify(validation);return}const normalized={...editDevice,name:editDevice.name.trim(),ip:editDevice.ip.trim(),branch:editDevice.branch.trim(),updated:'Just now'};try{if(window.hyperfamilyDatabase){await window.hyperfamilyDatabase.saveDevice(normalized);setDevices(await window.hyperfamilyDatabase.listDevices())}else setDevices(current=>current.map(d=>d.id===normalized.id?normalized:d));setEditDevice(null);notify(window.hyperfamilyDatabase?'Device saved to the local SQLite database.':'Demo device updated.')}catch(error){notify('Device could not be saved: '+String(error))}};
-const deleteEdit=async()=>{if(!editDevice)return;if(confirm('Delete this device from the local inventory?')){try{if(window.hyperfamilyDatabase){const result=await window.hyperfamilyDatabase.deleteDevice(editDevice.id);if(!result.deleted){notify('Device was not found.');return}setDevices(await window.hyperfamilyDatabase.listDevices())}else setDevices(current=>current.filter(d=>d.id!==editDevice.id));setEditDevice(null);notify('Device deleted from the local inventory.')}catch(error){notify('Device could not be deleted: '+String(error))}}};
-const add=async()=>{const validation=validateDeviceInput(name,ip,branch,devices,branches);if(validation){notify(validation);return}const draft:Device={id:'',name:name.trim(),type:deviceType,branch:branch.trim(),ip:ip.trim(),status:'Online',updated:'Just now'};try{if(window.hyperfamilyDatabase){await window.hyperfamilyDatabase.saveDevice(draft);setDevices(await window.hyperfamilyDatabase.listDevices())}else setDevices(current=>[{...draft,id:nextDemoDeviceId(current)},...current]);setName('');setIp('');setDeviceType('Client');setModal(false);notify(window.hyperfamilyDatabase?'Device added to the local SQLite database.':'Demo device added.')}catch(error){notify('Device could not be added: '+String(error))}};
+const saveEdit=async()=>{if(!editDevice)return;const validation=validateDeviceInput(editDevice.name,editDevice.ip,editDevice.branch,devices,branches,editDevice.id);if(validation){notify(validation);return}const selectedBranch=branches.find(item=>item.name===editDevice.branch);if(!selectedBranch){notify('Select a registered branch.');return}try{const updated=await api.devices.update(editDevice.id,{name:editDevice.name.trim(),deviceType:apiDeviceType(editDevice.type),branchId:selectedBranch.id,managementIp:editDevice.ip.trim(),status:editDevice.status.toLowerCase()});const mapped=apiDevice(updated as ApiRow,branches);setDevices(current=>current.map(item=>item.id===mapped.id?mapped:item));setEditDevice(null);notify('Device updated in the central inventory.')}catch(error){notify('Device could not be saved: '+String(error))}};
+const deleteEdit=async()=>{if(!editDevice)return;if(confirm('Delete this device from the central inventory?')){try{await api.devices.remove(editDevice.id);setDevices(current=>current.filter(item=>item.id!==editDevice.id));setEditDevice(null);notify('Device deleted from the central inventory.')}catch(error){notify('Device could not be deleted: '+String(error))}}};
+const add=async()=>{const validation=validateDeviceInput(name,ip,branch,devices,branches);if(validation){notify(validation);return}const selectedBranch=branches.find(item=>item.name===branch);if(!selectedBranch){notify('Select a registered branch.');return}try{const created=await api.devices.create({branchId:selectedBranch.id,name:name.trim(),deviceType:apiDeviceType(deviceType),managementIp:ip.trim(),status:'unknown'});setDevices(current=>[apiDevice(created as ApiRow,branches),...current]);setName('');setIp('');setDeviceType('Client');setModal(false);notify('Device added to the central inventory.')}catch(error){notify('Device could not be added: '+String(error))}};
 const reset=async()=>{
  if(!confirm('Reset local demo data to the original sample dataset?'))return;
  if(window.hyperfamilyDatabase){
@@ -187,30 +177,20 @@ const openBranchEditor=(record?:BranchRecord)=>{setEditingBranch(record||null);s
 const saveBranch=async()=>{
  const validation=validateBranchInput(branchDraft,branches,editingBranch?.id);
  if(validation){notify(validation);return}
- const saved={...branchDraft,id:editingBranch?.id||nextDemoBranchId(branches),name:branchDraft.name.trim(),warehouseId:branchDraft.warehouseId.trim(),manager:branchDraft.manager.trim(),managerPhone:branchDraft.managerPhone.trim(),deputy:branchDraft.deputy.trim(),deputyPhone:branchDraft.deputyPhone.trim(),links:branchDraft.links.map(v=>v.trim()) as [string,string,string]};
+ const payload={name:branchDraft.name.trim(),warehouseId:branchDraft.warehouseId.trim(),managerName:branchDraft.manager.trim(),managerPhone:branchDraft.managerPhone.trim(),deputyName:branchDraft.deputy.trim(),deputyPhone:branchDraft.deputyPhone.trim(),link1:branchDraft.links[0].trim(),link2:branchDraft.links[1].trim(),link3:branchDraft.links[2].trim()};
  try{
-  if(window.hyperfamilyDatabase){
-   await window.hyperfamilyDatabase.saveBranch(saved);
-   setBranches(await window.hyperfamilyDatabase.listBranches());
-  }else if(editingBranch){setBranches(current=>current.map(b=>b.id===editingBranch.id?saved:b))}
-  else{setBranches(current=>[...current,saved])}
-  if(editingBranch&&editingBranch.name!==saved.name)setDevices(current=>current.map(d=>d.branch===editingBranch.name?{...d,branch:saved.name}:d));
-  notify(window.hyperfamilyDatabase?'Branch saved to the local SQLite database.':editingBranch?'Branch details updated in local demo storage.':'Branch added to local demo storage.');
+  const result=editingBranch?await api.branches.update(editingBranch.id,payload):await api.branches.create(payload);
+  const mapped=apiBranch(result as ApiRow);
+  setBranches(current=>editingBranch?current.map(item=>item.id===mapped.id?mapped:item):[...current,mapped]);
+  notify(editingBranch?'Branch updated in the central inventory.':'Branch added to the central inventory.');
   setBranchModal(false);setEditingBranch(null);
  }catch(error){notify('Branch could not be saved: '+String(error))}
 };
 const deleteBranch=async(record:BranchRecord)=>{
- if(branches.length<=1){notify('At least one branch must remain in the registry.');return}
- if(devices.some(d=>d.branch===record.name)){notify('Move or remove this branch’s devices before deleting it.');return}
- if(!confirm('Delete '+record.name+' from the local branch registry?'))return;
- try{
-  if(window.hyperfamilyDatabase){
-   const result=await window.hyperfamilyDatabase.deleteBranch(record.id);
-   if(!result.deleted){notify(result.reason==='branch_has_devices'?'This branch is referenced by database devices and cannot be deleted.':'Branch was not found.');return}
-   setBranches(await window.hyperfamilyDatabase.listBranches());
-  }else{setBranches(current=>current.filter(b=>b.id!==record.id))}
-  notify('Branch deleted from the local registry.');
- }catch(error){notify('Branch could not be deleted: '+String(error))}
+ if(devices.some(device=>device.branch===record.name)){notify('Move or remove this branch’s devices before deleting it.');return}
+ if(!confirm('Delete '+record.name+' from the central branch registry?'))return;
+ try{await api.branches.remove(record.id);setBranches(current=>current.filter(item=>item.id!==record.id));notify('Branch deleted from the central inventory.')}
+ catch(error){notify('Branch could not be deleted: '+String(error))}
 };
 const runDemoJob=()=>{const id='JOB-'+(1043+jobs.length-3);setJobs([{id,name:'Connectivity verification',target:'Selected demo devices',status:'Queued',created:new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})},...jobs]);notify('Demo job queued. No network operation was executed.');};
 const online=devices.filter(d=>d.status==='Online').length,attention=devices.filter(d=>d.status==='Warning'||d.status==='Offline').length;
