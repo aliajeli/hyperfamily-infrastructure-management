@@ -95,6 +95,9 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   })).status, 409);
   assert.equal((await call('/api/v1/auth/bootstrap', {
     method: 'POST', body: { username: 'third-admin', password: 'correct-horse-battery-42' },
+  })).status, 409);
+  assert.equal((await call('/api/v1/auth/bootstrap', {
+    method: 'POST', body: { username: 'fourth-admin', password: 'correct-horse-battery-42' },
   })).status, 429);
   assert.equal((await call('/api/v1/auth/me')).status, 401);
   assert.equal((await call('/api/v1/branches')).status, 401);
