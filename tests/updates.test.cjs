@@ -129,16 +129,17 @@ test('runs the updater as a SYSTEM scheduled task that survives its Node parent 
   ].join('; ');
   const encodedCommand = Buffer.from(command, 'utf16le').toString('base64');
   const modulePath = require.resolve('../backend-dist/updates/windows-update-task');
-  const launcher = \`
-    const { launchWindowsScheduledTask } = require(\${JSON.stringify(modulePath)});
-    launchWindowsScheduledTask({
-      taskName: \${JSON.stringify(taskName)},
-      executable: \${JSON.stringify(powershell)},
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', \${JSON.stringify(encodedCommand)}],
-      workingDirectory: \${JSON.stringify(directory)},
-      temporaryDirectory: \${JSON.stringify(directory)}
-    });
-  \`;
+  const helperArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand];
+  const launcher = [
+    'const { launchWindowsScheduledTask } = require(' + JSON.stringify(modulePath) + ');',
+    'launchWindowsScheduledTask({',
+    '  taskName: ' + JSON.stringify(taskName) + ',',
+    '  executable: ' + JSON.stringify(powershell) + ',',
+    '  args: ' + JSON.stringify(helperArgs) + ',',
+    '  workingDirectory: ' + JSON.stringify(directory) + ',',
+    '  temporaryDirectory: ' + JSON.stringify(directory),
+    '});'
+  ].join('\\n');
 
   const launch = spawnSync(process.execPath, ['-e', launcher], {
     encoding: 'utf8',
