@@ -53,12 +53,26 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
     const raw = await response.text();
     let body;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
-    return { status: response.status, body, setCookie: response.headers.get('set-cookie') || '' };
+    return {
+      status: response.status,
+      body,
+      setCookie: response.headers.get('set-cookie') || '',
+      securityHeaders: {
+        contentSecurityPolicy: response.headers.get('content-security-policy'),
+        frameOptions: response.headers.get('x-frame-options'),
+        contentTypeOptions: response.headers.get('x-content-type-options'),
+        referrerPolicy: response.headers.get('referrer-policy'),
+      },
+    };
   }
 
   const status = await call('/api/v1/auth/bootstrap-status');
   assert.equal(status.status, 200);
   assert.deepEqual(status.body, { initialized: false });
+  assert.match(status.securityHeaders.contentSecurityPolicy, /default-src 'self'/);
+  assert.equal(status.securityHeaders.frameOptions, 'DENY');
+  assert.equal(status.securityHeaders.contentTypeOptions, 'nosniff');
+  assert.equal(status.securityHeaders.referrerPolicy, 'no-referrer');
 
   assert.equal((await call('/api/v1/auth/bootstrap', {
     method: 'POST', origin: false, body: { username: 'admin', password: 'correct-horse-battery-42' },
@@ -79,6 +93,9 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   assert.equal((await call('/api/v1/auth/bootstrap', {
     method: 'POST', body: { username: 'second-admin', password: 'correct-horse-battery-42' },
   })).status, 409);
+  assert.equal((await call('/api/v1/auth/bootstrap', {
+    method: 'POST', body: { username: 'third-admin', password: 'correct-horse-battery-42' },
+  })).status, 429);
   assert.equal((await call('/api/v1/auth/me')).status, 401);
   assert.equal((await call('/api/v1/branches')).status, 401);
   assert.equal((await call('/api/v1/auth/login', {
@@ -159,4 +176,16 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
     method: 'POST', cookie, body: {},
   })).status, 201);
   assert.equal((await call('/api/v1/auth/me', { cookie })).status, 401);
+
+  // Login has a dedicated per-IP limit (5 attempts per 15 minutes),
+  // independent of the global API throttle.
+  assert.equal((await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'admin', password: 'wrong-password-1' },
+  })).status, 401);
+  assert.equal((await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'admin', password: 'wrong-password-2' },
+  })).status, 401);
+  assert.equal((await call('/api/v1/auth/login', {
+    method: 'POST', body: { username: 'admin', password: 'wrong-password-3' },
+  })).status, 429);
 });

@@ -1,4 +1,5 @@
 import { Body, Controller, ForbiddenException, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
@@ -14,6 +15,7 @@ export class AuthController {
   status() { return this.auth.bootstrapStatus(); }
 
   @Post('bootstrap')
+  @Throttle({ default: { limit: 5, ttl: 60 * 60 * 1000 } })
   async bootstrap(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
     const user = await this.auth.bootstrap(body.username ?? '', body.password ?? '');
@@ -23,6 +25,7 @@ export class AuthController {
   }
 
   @Post('login')
+  @Throttle({ default: { limit: 5, ttl: 15 * 60 * 1000 } })
   async login(@Req() request: Request, @Body() body: { username?: string; password?: string }, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
     const session = await this.auth.login(body.username ?? '', body.password ?? '');
