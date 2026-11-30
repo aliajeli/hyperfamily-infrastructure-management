@@ -1,33 +1,46 @@
-# Roadmap
+# Roadmap — Browser Web Product
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Electron UI prototype and demo workflows | LEGACY — retained for migration reference |
+| 0 | Legacy Electron UI prototype | RETIRED — reference/data migration only; no builds or releases |
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
-| 1B | NestJS API, authentication and service-owned SQLite | API FOUNDATION IMPLEMENTED; HTTP integration/security tests added |
-| 1C | Browser frontend adapters and Electron bridge retirement | IN PROGRESS — browser authentication, branch/device CRUD and manual switch-port API cutover implemented |
-| 1D | Windows Service host, web installer and LAN HTTPS | TODO |
-| 2 | Monitoring engine and device integrations | TODO |
+| 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
+| 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
+| 1D | Same-origin static hosting and Windows Service lifecycle | TODO |
+| 1E | Legacy database backup/import/reconciliation | TODO |
+| 1F | Host-local web installer and acceptance | TODO |
+| 1G | HTTPS, LAN access and security acceptance | TODO |
+| 2 | Monitoring engine and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 | 4 | Remote management and terminal | TODO |
 | 5 | Checkout operations, jobs and maintenance | TODO |
 | 6 | Hardening, release channels and operations | TODO |
 
-## Current reality
+## Verified baseline
 
-The API applies dedicated per-IP limits to administrator bootstrap (5 attempts/hour) and login (5 attempts/15 minutes), in addition to the global 60-requests-per-minute throttle. A Nest middleware sets a restrictive same-origin Content-Security-Policy and baseline browser security headers. These throttler counters are process-local and reset on service restart; persistent abuse tracking is still required before LAN exposure. The React/Vite interface now has a browser authentication gate backed by the NestJS administrator bootstrap, login, current-session and logout endpoints. A typed same-origin HTTP client exposes the authenticated branch, device and manual-port API operations. Vite proxies `/api` and `/health` to the loopback-only NestJS listener for local browser development. Credentials and session tokens are not stored in localStorage; the server issues an HttpOnly session cookie. A global OriginGuard now rejects missing, malformed and cross-origin Origin headers for all POST, PUT, PATCH and DELETE requests, including inventory mutations.
+The backend includes NestJS, service-owned SQLite, WAL/foreign-key setup, migrations, health endpoint, one-time administrator bootstrap, login/logout, revocable sessions, Argon2id hashes, HttpOnly cookies, same-origin Origin validation for mutations, baseline CSP/security headers, global throttling and per-IP bootstrap/login throttles. Throttling is process-local and resets on restart; durable controls remain a pre-LAN requirement.
 
-The branch and device inventory pages now read and mutate records through the authenticated API. Initial inventory loading and retry share one guarded loader; branch renames update device branch labels and active filters, and branch/device mutations prevent duplicate submissions while preserving API error feedback. All branch, device and manual switch-port create/update/delete mutations commit their data change and audit event in one SQLite transaction, with rollback regression tests for audit-write failures. Manual port endpoints also enforce switch-only ownership. Manual switch-port listing and CRUD use the API. The switch-port editor now has a responsive structured form, bounded table scrolling, loading/empty states and save-state feedback. Branch/device bootstrap now exposes a dedicated loading state and a retryable API error state without presenting failed requests as an empty inventory. Monitoring, jobs, topology and other operational pages remain demonstrative; the legacy Electron update bridge and unrelated settings paths remain pending retirement. The Electron main-process SQLite implementation remains in the repository as migration reference and must not be treated as the target runtime. Windows Service hosting, production same-origin static hosting, legacy database import/reconciliation, LAN HTTPS and browser inventory acceptance remain incomplete.
+React/Vite has an authentication gate and typed same-origin HTTP client. Branch, device and manual switch-port workflows use authenticated API endpoints. Mutations write audit records transactionally. Unit/service and HTTP integration tests cover core auth, origin checks, inventory CRUD and rollback. Frontend type-check and production build pass in CI.
 
-## Web migration delivery sequence
+Backend currently binds to loopback. There is no production Windows Service host, production static hosting, web installer or LAN HTTPS endpoint. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
-1. **Architecture and release guardrails:** make the web target authoritative, stop automatic Electron installer publishing, preserve the current three-branch/one-PR workflow.
-2. **Backend runtime:** NestJS modular monolith, validated configuration, service-owned SQLite connection, health endpoint and versioned migrations. Initially bind to loopback only.
-3. **Authentication and API hardening:** one-time admin bootstrap, Argon2id, opaque revocable sessions, HttpOnly cookies, global same-origin Origin validation for mutating methods, DTO validation and rate limiting.
-4. **Inventory API:** authenticated branch/device/manual-port CRUD with server-side validation, audit events and automated HTTP/service tests. Core service CRUD and HTTP-level auth/origin/inventory coverage are implemented.
-5. **Frontend cutover:** typed HTTP adapter, login/bootstrap screens and migration of all persistent UI workflows away from Electron preload and browser localStorage. Typed adapter and authentication gate are implemented; branch/device/manual-port inventory cutover is implemented, while remaining operational pages and updater settings still need migration.
-6. **Data migration:** tested one-time import from the existing Electron SQLite database with backup, idempotency and reconciliation; never delete the source database automatically.
-7. **Windows hosting and installer:** Windows Service lifecycle, static web hosting, HTTPS certificate setup, firewall controls, upgrade/rollback and data-preserving uninstall.
-8. **Acceptance:** test host browser and a second LAN browser, service restart, Windows reboot, concurrent clients, database backup/restore and upgrades.
+## Browser-only delivery sequence
 
-A phase is DONE only after implementation, automated tests, documentation and Windows acceptance criteria pass. Do not mark the product as a web application until steps 2–8 are implemented and verified.
+1. Web-only guardrails: this roadmap and IMPLEMENTATION_PROMPT.md are authoritative. Retire Electron installer workflows; no CI workflow may build Electron installers.
+2. Backend hardening: durable abuse controls, DTO validation, authorization and expanded security tests.
+3. Single-origin web host: serve Vite production assets and versioned API from one NestJS host; define SPA fallback, cache policy and health/readiness endpoints.
+4. Windows Service: implement wrapper, automatic startup, stop/shutdown, crash recovery, service identity/ACLs, structured logs and health monitoring.
+5. Legacy data migration: backup source SQLite, implement idempotent import, produce reconciliation report and verify counts/conflicts. Never remove source automatically.
+6. Host-local web package: install service and static assets; browser opens local URL; no Electron and no LAN binding.
+7. LAN security gate: TLS certificate provisioning/renewal, secure cookies, durable rate limits, origin/CSRF validation and restrictive Firewall rules; test from a second LAN client.
+8. Operational UI completion: replace mock pages with service-backed functionality or keep clearly labelled as demo/unavailable.
+9. Windows web installer: clean install, service recovery, upgrade, rollback, backup/restore and uninstall-preservation tests.
+10. Beta release: publish browser-only installer and release notes only after host-local acceptance; enable LAN beta only after security acceptance.
+
+## Release gates
+
+A phase is DONE only after implementation, automated tests, documentation and relevant Windows acceptance evidence pass. A successful compile alone is not release acceptance. Do not label production-ready until service lifecycle, static hosting, data migration, installer and security gates pass.
+
+## Next active milestone
+
+Implement Windows Service host and production same-origin static hosting while keeping listener loopback-only. Add Windows CI that installs service, starts it, verifies health and browser assets, restarts it and confirms clean shutdown. Do not spend further effort on Electron packaging.

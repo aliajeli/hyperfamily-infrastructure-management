@@ -1,35 +1,61 @@
 # HyperFamily Infrastructure Management — Master Specification
 
 ## Product objective
-A LAN-only, browser-based infrastructure management platform for 100–500 devices across Hyper Family branches. The application is installed and hosted on the operator's Windows x64 workstation; the operator and authorized LAN clients access it through a web browser using the workstation's LAN hostname/IP. It is not an Electron desktop application.
 
-## Confirmed product constraints
-- LAN-first; no cloud dependency, port forwarding or routine Internet requirement.
-- Browser-based UI; no Electron runtime in the production application.
-- Windows x64 installer deploys and manages a local Windows Service that serves the web UI and API.
-- No Docker or separately administered database/server service.
-- SQLite on local disk; preserve user data across upgrades and uninstall by default.
-- One administrator for the initial product; keep the data model extensible for future RBAC.
-- Manual branch and device registration; discovery is not part of the current scope.
+Deliver a LAN-first infrastructure management **web application** for approximately 100–500 devices across Hyper Family branches. It is installed on one Windows x64 workstation. Backend services run in the background; users access the application exclusively through a standard web browser.
+
+**Electron is not part of the target product.** No Electron window, desktop shell, tray process, embedded browser or Electron installer may be required or launched.
+
+## Confirmed constraints
+
+- Browser-only UI: React + TypeScript + Vite, served as static assets by the local web host.
+- Backend: NestJS modular monolith hosted as a Windows Service.
+- Database: service-owned SQLite on local disk; WAL, foreign keys and versioned migrations.
+- API: same-origin authenticated REST under /api/v1.
+- Host access first; authorized LAN browser access only after HTTPS/security acceptance.
+- No Docker, cloud dependency, port forwarding or separate database server.
+- One initial administrator; schema remains extensible for future RBAC.
+- Manual branch/device registration; discovery is out of scope.
+- Manual switch-port inventory.
+- Preserve application data across upgrades/uninstall.
+- Legacy Electron database must be backed up and imported through tested idempotent reconciliation; never delete/overwrite automatically.
 - English-only UI.
-- Only three long-lived branches: main, beta and develop. Active development occurs on develop.
-- At most one open pull request at any time.
+- Exactly three long-lived branches: main, beta, develop. Develop is active.
+- At most one open PR; preserve PR #1.
 
-## Legacy Phase 0 boundary
-The existing Electron package is a legacy UI/prototype delivery. It is not the target production application. Its SQLite database and user records must be preserved and migrated safely. Do not publish new Electron packages as production web releases.
+## Runtime behavior
+
+- Windows Service starts automatically with Windows and runs without an interactive desktop session.
+- Service hosts API and built frontend from one same-origin origin.
+- Host browser uses documented loopback URL during local-only operation.
+- LAN clients use workstation hostname over HTTPS only after security acceptance.
+- Service owns database, migrations, monitoring and scheduled jobs. Browser tabs do not execute privileged network operations.
+- Installer configures service/runtime/assets, logs, backups, upgrades and safe uninstall. It does not launch a browser or Electron.
 
 ## Device families
+
 Branches, routers, switches, access points, NVRs, cameras, checkouts, clients, POS, scales, servers/VMs, PDAs and printers.
 
-## Production web application acceptance
-- The UI opens in a standard browser on the host workstation and other authorized LAN systems.
-- The frontend is served by the Windows Service and communicates with a versioned authenticated REST API.
-- Branch, device and manual switch-port CRUD persists in service-owned SQLite.
-- First-run administrator bootstrap, login, logout, session revocation and secure cookies work.
-- No production management data is stored in browser localStorage.
-- Installer supports install, upgrade, service recovery and uninstall without deleting application data by default.
-- LAN access is enabled only after HTTPS, authentication, origin/CSRF controls, rate limiting and Windows Firewall behavior are tested.
-- CI validates frontend build, backend build, database tests, API/auth integration tests and Windows packaging.
+## Current implementation baseline
+
+Implemented: NestJS runtime, SQLite schema/provider and migration bootstrap, health endpoint, initial admin bootstrap/login/logout/session API, baseline origin/security headers and throttling, authenticated branch/device/manual-port CRUD with audit events, typed browser API client and authentication gate, browser inventory integration, backend tests and frontend production build.
+
+Not complete: Windows Service host/lifecycle recovery, production static hosting, durable abuse controls, legacy DB import/reconciliation, HTTPS/LAN/firewall acceptance, remaining demonstrative pages, Windows web installer, upgrade/rollback and Windows acceptance.
+
+## Production acceptance
+
+- Installer deploys a Windows Service and web assets without Electron.
+- Service runs unattended, auto-starts, recovers after failure and exposes health/log information.
+- UI opens in standard browser on host and authorized LAN clients.
+- Persistent workflows use authenticated REST APIs and service-owned SQLite, not Electron preload or browser localStorage.
+- Branch, device and manual switch-port CRUD persists and writes audit events.
+- Admin bootstrap, login, logout, session revocation and secure cookies work.
+- No secrets/session tokens in browser localStorage.
+- Existing SQLite records import without loss, duplication or destructive reset.
+- LAN stays disabled until HTTPS, authentication, origin/CSRF, durable rate limiting and Firewall behavior are tested.
+- Upgrade, rollback, backup/restore, reboot/recovery and uninstall preserve data.
+- CI validates backend, frontend, security/integration tests and Windows service installer behavior.
 
 ## Operational safety boundary
-No real ICMP/Ping, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, endpoint Agent deployment, discovery or remote commands are enabled until their dedicated implementation, authorization model and integration tests are accepted.
+
+No real discovery, ICMP, SNMP, SSH/Telnet, RDP, Winbox, MikroTik API, Hikvision ISAPI, endpoint Agent deployment or remote commands until a dedicated implementation, authorization model and integration tests are accepted.

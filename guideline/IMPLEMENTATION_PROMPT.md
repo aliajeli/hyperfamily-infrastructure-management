@@ -1,0 +1,90 @@
+# Authoritative Implementation Prompt — Browser Web Product
+
+This is the current authoritative brief for every developer and coding agent. It supersedes any earlier prompt that proposes Electron as the product, installer, test delivery or runtime. If another document conflicts, follow this brief and update the conflicting document.
+
+## Mission
+
+Build a reliable LAN-first infrastructure management web application for Hyper Family. Install it on one Windows x64 workstation. Backend services run unattended in the background. The user opens the application by entering a URL in Chrome, Edge or another supported browser. Authorized LAN clients may use the same URL after the LAN security gate passes.
+
+**The application must never launch Electron or display an Electron window.** Do not create, repair, package, publish or test an Electron installer as a product deliverable. No desktop shell, embedded browser, tray process or interactive desktop UI.
+
+## Required architecture
+
+1. Frontend: React + TypeScript + Vite, built to static assets and served by the local web host.
+2. Backend: NestJS modular monolith hosted as a Windows Service.
+3. API: authenticated, versioned REST under /api/v1; same-origin browser requests.
+4. Database: service-owned SQLite on local disk, WAL, foreign keys on every connection and versioned transactional migrations.
+5. Host access: loopback for development and initial preview. LAN binding stays disabled until all security gates pass.
+6. Browser: the only user interface. Monitoring, jobs and device operations execute centrally in the service, not in browser tabs.
+7. Installer: Windows x64 installer installs/configures the service, web assets, runtime files, database/migrations, logs, backups and safe upgrade/uninstall behavior. It must not install or launch Electron.
+8. No Docker, cloud-hosted runtime or separately administered database server.
+
+## Scope and constraints
+
+- Initial scale: 100–500 devices across branches.
+- Initial user model: one administrator; keep schema extensible for future RBAC.
+- Manual branch/device registration. Discovery is out of scope until a separately approved phase.
+- Device families include branches, routers, switches, access points, NVRs, cameras, checkout/POS, clients, servers/VMs, scales, PDAs and printers.
+- Switch-port inventory is manually entered in this phase.
+- Do not activate SNMP, ICMP, SSH/Telnet, RDP, Winbox, MikroTik API, Hikvision ISAPI, endpoint agents, discovery or remote commands without a dedicated implementation, authorization design and integration tests.
+- Preserve all application data. Never delete or overwrite the legacy Electron SQLite database automatically.
+
+## Security requirements
+
+- Argon2id password hashes; opaque random server-side sessions; store only token hashes.
+- HttpOnly, SameSite Strict cookies; Secure in production HTTPS.
+- No passwords, credentials or session tokens in localStorage, source control, logs or URLs.
+- Validate origin/CSRF behavior, DTOs, authorization and rate limits.
+- Replace process-local abuse counters with durable controls before LAN exposure.
+- Provide TLS certificate provisioning/renewal and restrictive Windows Firewall rules.
+- Keep service loopback-only until the full LAN security acceptance checklist passes.
+- Future device credentials belong in a Windows DPAPI-backed secret store, separate from ordinary inventory records.
+
+## Verified implementation baseline
+
+Implemented: NestJS and SQLite foundation; health endpoint; administrator bootstrap/login/logout/session API; origin validation and baseline security headers; global and per-IP throttling (currently process-local); authenticated branch/device/manual-port CRUD with audit events; typed browser API client and auth gate; browser inventory integration; backend unit/service and real HTTP integration tests; frontend type-check and production build.
+
+Incomplete: Windows Service host and recovery; production static hosting/entry point; durable abuse controls; complete DTO/security hardening; legacy database import/reconciliation; HTTPS/LAN/Firewall acceptance; remaining operational UI pages; production installer and upgrade/rollback tests.
+
+Never describe the product as production-ready until these gaps are closed and verified on Windows.
+
+## Required delivery order
+
+1. Retire Electron installer workflows and Electron packaging as delivery paths.
+2. Complete backend configuration, durable abuse controls, validation and security tests.
+3. Serve built frontend and API from one same-origin local web host.
+4. Implement Windows Service installation, automatic startup, stop/shutdown, crash recovery, structured logs and health checks.
+5. Implement backup, idempotent legacy SQLite import and reconciliation. Preserve the source database.
+6. Complete HTTPS certificate handling, LAN binding controls, origin/CSRF validation, firewall rules and security tests.
+7. Convert remaining UI pages from mock/demo behavior to tested backend workflows; label anything still simulated.
+8. Build the Windows x64 web installer. It installs services and web assets only, without Electron.
+9. Test clean install, upgrade, rollback, reboot/recovery, backup/restore and uninstall preservation on Windows.
+10. Publish a browser-only beta after host-local acceptance; enable LAN beta only after the security gate.
+
+## Mandatory release acceptance
+
+- Clean install on supported Windows x64.
+- Backend service starts automatically and runs without an interactive user session or open console.
+- Host browser opens the app at the documented URL.
+- No Electron process/window is launched or required.
+- Authentication and inventory CRUD work through browser and persist in SQLite.
+- Service restart and Windows reboot preserve data and restore availability.
+- Service logs and health checks make failures diagnosable.
+- Legacy data is backed up and import reconciliation verified before cutover.
+- Upgrade/rollback does not corrupt or delete application data.
+- LAN access remains disabled until HTTPS, origin/CSRF, rate-limit and firewall checks pass; then verify a second LAN browser.
+- CI tests backend, frontend, packaging and Windows service lifecycle; installer artifact is verified.
+- README, roadmap, architecture and release notes accurately distinguish implemented, tested and accepted behavior.
+
+## Repository workflow
+
+- Work only on develop; promote through the existing develop-to-beta PR and agreed stable flow.
+- Exactly three long-lived branches: main, beta, develop.
+- At most one open PR. Keep PR #1 open; do not create a replacement.
+- Never force-push. Read current branch SHA and use compare-and-swap expected SHA.
+- Group related changes into coherent commits.
+- Update README and relevant guidelines with behavior/architecture changes.
+- A successful compile alone does not make a phase complete.
+- Never claim an installer, release, service, LAN endpoint or feature exists until its runtime behavior is verified.
+
+Proceed autonomously on routine reversible engineering decisions. Ask only for materially ambiguous, high-risk or irreversible decisions. Report exact commit, branch, CI and artifact status.

@@ -1,33 +1,27 @@
-# Phase 0 — UI Demo
+# Phase 0 — Legacy UI Demo (Retired)
 
-## Delivery goal
-A Windows x64 installable desktop demo that allows the operator to navigate a coherent infrastructure management UI and exercise safe local sample-data interactions.
+## Historical purpose
 
-## Included now
-- Electron desktop shell and Vite + React + TypeScript frontend.
-- Brand-aligned dashboard, branch overview, device inventory, monitoring and local demo job center.
-- Logical topology preview grouped by branch, with device selection and branch filtering.
-- Local notification inbox generated from simulated device status and demo job records, with persistent read/unread state in the local application profile, unread filtering and mark-as-read controls.
-- Inventory diagnostics for local IP syntax, duplicate identifiers/addresses and required fields.
-- Device inventory CSV report export and status summary.
-- Settings, add/edit/delete device dialogs, compound inventory filters, local demo-data reset and explicit Demo mode disclosure.
-- Motion system respecting prefers-reduced-motion and visible keyboard focus.
-- Windows x64 NSIS installer with selectable Main, Beta and Develop update channels; every channel release includes updater metadata and blockmap assets.
-- Automatic update checks at startup and every 60 minutes when enabled; downloads require operator action and installation requires an explicit restart. Update checks fail safely when offline.
+Phase 0 was an Electron-hosted Windows desktop prototype used to explore the infrastructure-management UI and local demo workflows. It is retired and retained only as historical reference while the product is migrated to a browser-only web architecture.
 
-## Not included in this demo
-No real ping/ICMP, SNMP, SSH/Telnet, RDP, Winbox, TeamViewer automation, Hikvision ISAPI, Agent installation, credential storage, remote execution, production backend, SQLite database, service lifecycle, network discovery or external notification delivery.
+## Product status
 
-## Build
-Run npm install, npm run build, then npm run dist on Windows. CI builds on a Windows runner and publishes branch-specific GitHub Releases with installer, metadata and blockmap assets; it also retains a workflow artifact.
+**This is not the product architecture and must not be delivered, rebuilt, published or used for acceptance testing.**
 
-## Acceptance checklist
-- [ ] Clean dependency install succeeds.
-- [ ] TypeScript and Vite production build succeed.
-- [ ] Electron launches the built UI.
-- [ ] Installer installs and launches on Windows 10/11 x64.
-- [ ] Topology branch filtering/device selection and notification read-state work.
-- [ ] Inventory diagnostics detect malformed and duplicate local records without network probes.
-- [ ] Device inventory CSV export contains the current demo records.
-- [ ] All simulated actions are clearly disclosed.
-- [ ] No real network operation or external notification is invoked.
+- Do not launch an Electron window.
+- Do not build or publish Electron installers or updater packages.
+- Do not add Electron features, IPC bridges or desktop-shell behavior.
+- Do not treat demo/localStorage records as production data.
+- Do not delete the legacy SQLite database; preserve it for a future verified backup/import/reconciliation process.
+
+## Replacement product
+
+The supported target is a React/Vite browser frontend served by a NestJS backend running as a Windows Service. Users access it through a browser URL on the host workstation and, after security acceptance, from authorized LAN clients over HTTPS. See IMPLEMENTATION_PROMPT.md, MASTER_SPECIFICATION.md and ARCHITECTURE.md.
+
+## Data preservation
+
+Any migration must create and verify a backup before reading/importing, import idempotently into service-owned SQLite, produce a reconciliation report, surface conflicts and leave the source database untouched. No source deletion is allowed without separate explicit owner approval.
+
+## Historical implementation
+
+The former prototype included a React/Vite UI, Electron shell, demo inventory, simulated monitoring/jobs, topology preview, local notifications and an NSIS installer. These are historical facts, not current product capabilities or release commitments.

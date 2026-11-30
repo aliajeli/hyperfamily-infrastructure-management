@@ -1,50 +1,59 @@
 # HyperFamily Infrastructure Management
 
-A LAN-first, browser-based infrastructure management platform for Hyper Family branches.
+LAN-first infrastructure management for Hyper Family branches, delivered as a browser-only web application.
 
-## Product direction
+## Product direction — web only
 
-The production application is a web app hosted on the operator's Windows x64 workstation. The workstation runs a Windows Service that serves the React UI and authenticated API. The operator and authorized LAN clients use a standard browser and the workstation's LAN hostname/IP. The target does not use Electron, Docker or a separately administered database server.
+The production product is opened exclusively in a standard browser. The operator's Windows x64 workstation runs the backend and web host as background Windows Services. The service serves the React frontend and authenticated API from one origin. Users open the local URL on the host and, after security acceptance, the workstation hostname over HTTPS from authorized LAN clients.
 
-## Current implementation status — migration in progress
+- Frontend: React + TypeScript + Vite static assets.
+- Backend: NestJS modular monolith as a Windows Service.
+- API: authenticated REST under /api/v1.
+- Database: service-owned SQLite on local disk; no separate database server.
+- Installer: installs/configures services, web assets, database/migrations, logs and backup paths. It must not launch Electron.
+- No Docker or cloud runtime dependency.
 
-The repository retains a legacy Electron-hosted React/Vite prototype and its main-process SQLite persistence for migration reference. The browser authentication gate and branch/device/manual-switch-port inventory workflows are now connected to the NestJS API. The production web cutover is not complete: several operational pages remain demonstrative, the backend is loopback-only, and the Windows Service host, LAN HTTPS endpoint and web installer are not implemented.
+**Electron is retired legacy code.** Do not build, package, launch, test or publish Electron as a product or test deliverable. Preserve its existing SQLite database until a verified backup/import/reconciliation process is implemented.
 
-The web backend now includes a NestJS runtime, service-owned SQLite schema/migrations, health endpoint, initial administrator bootstrap/login/session API, and authenticated branch/device/manual-port inventory endpoints. These endpoints are an API foundation; they do not imply that the browser UI or LAN deployment is ready.
+## Current implementation status
 
-The existing Electron package is retained only as a migration reference. Its SQLite data must be preserved and imported safely. It is not the production web application. New Electron installer releases are disabled while the web migration is underway.
+Migration is in progress; this is not yet a production-ready web deployment.
 
-## Run the current UI prototype
+Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
+
+Not implemented: Windows Service host and recovery behavior; production same-origin static hosting; durable abuse controls; legacy database import/reconciliation; HTTPS and LAN/Firewall acceptance; production web installer and upgrade/rollback tests. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
+
+The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
+
+## Development preview
 
 Requirements: Node.js 22 and npm.
 
-```bash
+~~~bash
 npm install
+npm run backend:build
+npm run backend:start
+~~~
+
+In another terminal:
+
+~~~bash
 npm run dev
-```
+~~~
 
-The Vite browser preview uses the authenticated API for branch, device and manual switch-port inventory. Monitoring, jobs, topology, notifications and several settings remain demonstrative; the preview is not a production LAN deployment. Run the backend build and automated tests with:
+Open the URL printed by Vite. Its proxy forwards API/health requests to the loopback backend. This is a developer preview, not the Windows Service package. Run checks with npm test and npm run build.
 
-```bash
-npm test
-```
+## Documentation
 
-## Web migration
-
-See:
-- `guideline/MASTER_SPECIFICATION.md` — product requirements and acceptance criteria.
-- `guideline/ARCHITECTURE.md` — current state, target topology and security boundaries.
-- `guideline/ROADMAP.md` — migration sequence and phase status.
-- `guideline/PHASE_1_CORE_BACKEND.md` — API, authentication and data migration contract.
+- guideline/IMPLEMENTATION_PROMPT.md — authoritative implementation brief and delivery rules.
+- guideline/MASTER_SPECIFICATION.md — scope and acceptance criteria.
+- guideline/ARCHITECTURE.md — runtime topology, security and migration.
+- guideline/ROADMAP.md — status and delivery sequence.
+- guideline/PHASE_1_CORE_BACKEND.md — backend/API contract.
+- guideline/PHASE_0_UI_DEMO.md — retired historical prototype.
 
 ## Branch policy
 
-- `main`: stable baseline
-- `beta`: beta validation
-- `develop`: active development
+Only main, beta and develop are long-lived branches. Develop is the active development branch. Keep at most one open PR; preserve PR #1 (develop to beta).
 
-Only these three long-lived branches are permitted. Keep at most one open pull request at any time.
-
-## License
-
-All rights reserved unless a license is added by the repository owner.
+All rights reserved unless a license is added.

@@ -1,45 +1,64 @@
-# Architecture — Web application target
+# Architecture — Browser-only Web Application
 
 ## Product direction
-The production product is a browser-based LAN web application. Electron is a Phase 0 prototype/legacy delivery only; it is not the production runtime and must not be extended as the target architecture.
+
+The production product is a **browser-only LAN web application**. The operator workstation runs backend services in the background; users open the UI in a standard browser. Electron is legacy-only and must not be built, packaged, launched, extended or published as a product or test deliverable.
 
 ## Current implementation reality
-- React + TypeScript + Vite renders the frontend.
-- The current packaged prototype still hosts that frontend in Electron.
-- SQLite CRUD currently runs in the Electron main process through a narrow preload bridge.
-- The repository contains a loopback-only NestJS runtime, service-owned SQLite connection and migration bootstrap, authenticated browser bootstrap/login/session endpoints, and authenticated branch/device/manual-switch-port REST CRUD. The React browser authentication gate and persistent inventory screens use this API. The Windows Service host, production static hosting, LAN HTTPS endpoint and web deployment installer are not implemented.
-- The browser preview is not equivalent to the production web application; some persistence still uses demo/local browser storage.
+
+- React + TypeScript + Vite builds the browser frontend.
+- NestJS runs as a standalone Node process today and is loopback-only.
+- SQLite provider, WAL/foreign-key setup and versioned schema migration are present.
+- Auth bootstrap/login/logout/session endpoints and authenticated branch/device/manual-port REST CRUD are implemented.
+- Browser authentication gate and branch/device/manual-port screens use the API.
+- Backend unit/service tests, HTTP integration tests and frontend build/type checks pass in the current CI baseline.
+- Windows Service hosting, production static hosting, LAN HTTPS, legacy data import and web installer are not implemented.
+- Monitoring, jobs, topology, notifications and some settings remain demonstrative.
+- Electron sources/database remain only as a legacy compatibility source; they are not an execution path for the web product.
 
 ## Target production topology
-- Frontend: React + TypeScript + Vite, served as static assets by the local web host and accessed through a browser.
-- Backend: NestJS modular monolith running as a Windows Service on the operator's Windows workstation.
-- API: versioned REST endpoints under `/api/v1`; WebSocket events may be added after the authenticated REST slice is stable.
-- Persistence: SQLite on local disk, WAL mode, foreign keys enabled on every connection, Drizzle ORM and versioned transactional migrations.
-- Authentication: one initial administrator, Argon2id password hashes, opaque revocable server-side sessions and HttpOnly cookies. The current API enforces same-origin Origin validation for all mutating HTTP methods, a global 60-requests-per-minute throttle, dedicated per-IP bootstrap/login throttles and baseline security response headers. Throttler state is currently in-memory and resets when the process restarts; durable abuse controls, TLS and LAN-specific validation remain outstanding.
-- LAN access: browser clients connect to the workstation's LAN hostname/IP over HTTPS. The service must not bind to LAN interfaces until authentication, origin/CSRF controls, rate limiting, TLS certificate provisioning and Windows Firewall behavior are implemented and tested.
-- Deployment: a Windows x64 installer installs and manages the web-host Windows Service, static frontend assets, database/migration assets and an uninstall-safe data directory. It does not launch an Electron window.
-- Operations: monitoring and job engines execute centrally in the service; the browser is never the execution host.
-- Future components: a Desktop Helper may run in the interactive user session and a separate .NET Windows Agent may run on managed Checkout/Client endpoints. Neither is required for the initial browser-based inventory release.
 
-## Migration and compatibility rules
-- Preserve the existing SQLite database and user data. Never overwrite or delete the Electron app's per-user database during migration or uninstall.
-- Implement a tested, idempotent one-time migration/import path from the existing Electron SQLite database to the service-owned database before retiring the legacy runtime.
-- Keep the existing React UI and manual inventory workflows; replace Electron-only preload calls with typed HTTP service adapters incrementally.
-- Keep the browser demo adapter isolated and visibly labelled; do not silently treat localStorage demo data as production data.
-- Do not publish a new Electron installer as a production release. Any legacy recovery build must be explicitly labelled legacy.
+- Frontend: React + TypeScript + Vite, compiled to static assets and served by backend host.
+- Backend: NestJS modular monolith, installed and managed as a Windows Service on operator workstation.
+- API: versioned REST under /api/v1; same-origin browser requests.
+- Persistence: SQLite on local disk, WAL, foreign keys on every connection, versioned transactional migrations.
+- Authentication: one initial administrator, Argon2id hashes, opaque revocable server-side sessions and HttpOnly cookies. SameSite Strict; Secure in HTTPS production.
+- Service lifecycle: automatic startup, controlled stop, crash recovery, health checks, structured logs and safe shutdown.
+- Web hosting: service serves compiled frontend and API from one origin; no Electron preload or IPC bridge.
+- Deployment: Windows x64 installer installs service/runtime, static frontend, migrations, data/log/backup directories and upgrade/uninstall support. It does not launch browser or Electron.
+- LAN access: loopback-only until TLS provisioning, origin/CSRF controls, durable rate limiting, authentication and Firewall behavior are fully tested. Then authorized clients use HTTPS via workstation hostname.
+- Operations: monitoring and job engines execute centrally in service; browser is a presentation/control client.
+- Future .NET Agent or Desktop Helper may be considered separately; neither is needed for initial web inventory release.
 
-## Security boundaries
-- Never store credentials or session tokens in browser local storage, source control, logs or URLs.
-- Passwords are Argon2id hashes; raw session tokens are never persisted.
-- Device credentials must use the Windows DPAPI-backed secret store, separate from ordinary application records.
-- Bind LAN services only after authentication, origin validation, rate limiting, TLS and firewall behavior are implemented and tested.
-- Agents expose allowlisted operations, not a general shell.
-- No live ICMP, SNMP, SSH, RDP, Winbox, Hikvision API, endpoint-agent deployment or discovery is enabled until its dedicated implementation and tests are accepted.
+## Security state and required work
+
+Current API includes Argon2id, hashed opaque session tokens, HttpOnly cookie sessions, same-origin Origin validation for mutations, baseline CSP/security headers, global throttling and per-IP bootstrap/login throttles. Throttle counters are process-local and reset on restart.
+
+Before LAN exposure:
+- Replace process-local throttling with durable abuse controls.
+- Complete DTO validation, authorization and CSRF/origin tests.
+- Configure production TLS and Secure cookies.
+- Configure restrictive Windows Firewall rules and explicit bind-address policy.
+- Validate service identity, filesystem ACLs, secret protection, log redaction and backup permissions.
+- Test from a separate LAN client and verify unauthorized interfaces are not exposed.
+
+## Data migration and compatibility
+
+- Preserve the existing Electron SQLite database and user data. Never overwrite, truncate or remove it automatically.
+- Implement backup-before-import, idempotent import and reconciliation report for branches, devices, ports and audit events.
+- Surface conflicts; do not silently merge conflicting IDs or names.
+- Keep any legacy database reader isolated from production runtime.
+- Do not switch production users to the new database until migrated records are reconciled and verified.
+- Do not add Electron as a fallback runtime. If migration fails, preserve the source and stop safely.
 
 ## Architecture acceptance gates
-1. Browser opens the app by workstation LAN URL; no Electron runtime is required.
-2. All persistent branch/device/port operations use authenticated REST APIs, not preload or localStorage.
-3. Initial admin bootstrap and session security tests pass.
-4. Existing SQLite records are imported without loss, duplication or destructive reset.
-5. Windows Service install/start/stop/recovery and clean upgrade are tested on Windows.
-6. LAN HTTPS, origin/CSRF controls, rate limiting and firewall rules are verified before remote browser access is enabled.
+
+1. Browser opens app through documented local URL without Electron.
+2. Built frontend and API are served from one same-origin host.
+3. Windows Service installs, auto-starts, stops and recovers without an interactive user session.
+4. Persistent inventory operations use authenticated REST and service-owned SQLite.
+5. Admin bootstrap/session security tests pass; secrets are not in browser localStorage.
+6. Legacy records are backed up, imported idempotently and reconciled without loss.
+7. Host-local deployment passes clean install, reboot, backup/restore and upgrade tests.
+8. LAN is enabled only after HTTPS, origin/CSRF, durable rate limiting and Firewall tests.
+9. Windows installer contains no Electron runtime and does not launch a GUI process.
