@@ -53,8 +53,6 @@ export function createScheduledTaskXml(request: Pick<ScheduledTaskRequest, 'exec
     '  <Triggers />',
     '  <Principals>',
     '    <Principal id="Author">',
-    '      <UserId>S-1-5-18</UserId>',
-    '      <LogonType>ServiceAccount</LogonType>',
     '      <RunLevel>HighestAvailable</RunLevel>',
     '    </Principal>',
     '  </Principals>',
@@ -125,7 +123,7 @@ export function launchWindowsScheduledTask(request: ScheduledTaskRequest): { tas
 
   try {
     writeFileSync(xmlPath, Buffer.from('\uFEFF' + xml, 'utf16le'));
-    runSchtasks(['/Create', '/TN', request.taskName, '/XML', xmlPath, '/F'], 'registration');
+    runSchtasks(['/Create', '/TN', request.taskName, '/XML', xmlPath, '/RU', 'SYSTEM', '/F'], 'registration');
     runSchtasks(['/Run', '/TN', request.taskName], 'start');
     return { taskName: request.taskName };
   } catch (error) {

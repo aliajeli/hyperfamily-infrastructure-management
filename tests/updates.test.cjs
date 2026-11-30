@@ -101,8 +101,8 @@ test('escapes Task Scheduler XML and Windows command-line arguments safely', () 
     args: ['-File', 'C:\\Program Files\\HyperFamily\\apply update.ps1', '-Value', 'quote " and & angle <'],
     workingDirectory: 'C:\\Program Files\\HyperFamily'
   });
-  assert.match(xml, /<UserId>S-1-5-18<\/UserId>/);
-  assert.match(xml, /<LogonType>ServiceAccount<\/LogonType>/);
+  assert.match(xml, /<RunLevel>HighestAvailable<\/RunLevel>/);
+  assert.doesNotMatch(xml, /<LogonType>/);
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;/);
   assert.match(xml, /&quot;/);
@@ -125,7 +125,7 @@ test('runs the updater as a SYSTEM scheduled task that survives its Node parent 
   const command = [
     '$ErrorActionPreference = "Stop"',
     'Start-Sleep -Seconds 3',
-    '[IO.File]::WriteAllText(' + markerLiteral + ', "SURVIVED")'
+    '[IO.File]::WriteAllText(' + markerLiteral + ', [Security.Principal.WindowsIdentity]::GetCurrent().Name)'
   ].join('; ');
   const encodedCommand = Buffer.from(command, 'utf16le').toString('base64');
   const modulePath = require.resolve('../backend-dist/updates/windows-update-task');
@@ -155,7 +155,8 @@ test('runs the updater as a SYSTEM scheduled task that survives its Node parent 
   }
   assert.equal(existsSync(marker), true,
     'SYSTEM scheduled task did not survive its Node parent process.');
-  assert.equal(readFileSync(marker, 'utf8'), 'SURVIVED');
+  assert.equal(readFileSync(marker, 'utf8').trim().toLowerCase(), 'nt authority\\system',
+    'The scheduled updater must run under LocalSystem, not the interactive test account.');
 });
 
 test('redacts common credential fields, authorization headers and bearer tokens', () => {
