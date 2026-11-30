@@ -17,6 +17,11 @@ The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a
 See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and remaining release gates.
 
 
+
+## Browser UI design system
+
+The browser workspace uses a persistent, token-based visual system with seven selectable palettes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. Theme selection is stored in browser local storage. The UI is designed for browser viewport sizes, with a fixed-height non-scrolling navigation rail, responsive content layouts, modern scrollbars and reduced-motion support. The original HyperFamily teal and navy palette remains the default brand theme.
+
 ## Windows release distribution
 
 A successful Windows Service Validation run on a push to `develop` builds the x64 Inno Setup installer and publishes a prerelease to GitHub Releases. The release includes `HyperFamily-Infrastructure-Setup-x64.exe` and `SHA256SUMS.txt`. Stable tagged releases (`vX.Y.Z`) use the dedicated Windows Release workflow.
