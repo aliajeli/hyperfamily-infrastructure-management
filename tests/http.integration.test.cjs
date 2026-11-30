@@ -17,21 +17,28 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'http.sqlite');
   process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
-  const app = await NestFactory.create(AppModule, { logger: false });
-  app.use(cookieParser());
-  await app.listen(0, '127.0.0.1');
-  const address = app.getHttpServer().address();
-  const baseUrl = `http://127.0.0.1:${address.port}`;
-  const origin = baseUrl;
-
+  let app;
   t.after(async () => {
-    await app.close();
+    if (app) await app.close();
     fs.rmSync(directory, { recursive: true, force: true });
     if (previousDatabasePath === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
     else process.env.HYPERFAMILY_DATABASE_PATH = previousDatabasePath;
     if (previousMigrationsDir === undefined) delete process.env.HYPERFAMILY_MIGRATIONS_DIR;
     else process.env.HYPERFAMILY_MIGRATIONS_DIR = previousMigrationsDir;
   });
+
+  // Do not let Nest terminate the test worker on bootstrap/DI failures.
+  // With abortOnError=false, NestFactory rejects and node:test prints the
+  // original exception and stack instead of reporting only exitCode: 1.
+  app = await NestFactory.create(AppModule, {
+    logger: ['error', 'warn'],
+    abortOnError: false,
+  });
+  app.use(cookieParser());
+  await app.listen(0, '127.0.0.1');
+  const address = app.getHttpServer().address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const origin = baseUrl;
 
   async function call(route, options = {}) {
     const headers = { ...(options.headers || {}) };

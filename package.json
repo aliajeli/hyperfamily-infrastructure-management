@@ -10,9 +10,11 @@
     "preview": "vite preview",
     "dist": "npm run build && electron-builder --win nsis --publish never",
     "dist:publish": "npm run build && electron-builder --win nsis --publish always",
-    "test": "npm run backend:build && node --test tests/*.test.cjs",
+    "test": "npm run backend:build && npm run test:unit && npm run test:integration",
     "backend:build": "tsc -p tsconfig.backend.json",
-    "backend:start": "node backend-dist/main.js"
+    "backend:start": "node backend-dist/main.js",
+    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs",
+    "test:integration": "node --trace-uncaught --trace-exit --test --test-concurrency=1 tests/http.integration.test.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2",
