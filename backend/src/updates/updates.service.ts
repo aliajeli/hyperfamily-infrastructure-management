@@ -26,10 +26,10 @@ const MAX_HELPER_LOG_BYTES = 5 * 1024 * 1024;
 
 export function redactSensitiveText(value: string): string {
   return value
-    .replace(/((?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;]+)/gi, '$1[REDACTED]')
-    .replace(/(authorization\\s*[:=]\\s*)(?:(?:bearer|basic)\\s+)?(?:"[^"]*"|'[^']*'|[^\\s,;]+)/gi, '$1[REDACTED]')
-    .replace(/\\bBearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/([?&](?:access_token|token|key|password|secret)=)[^&#\\s]*/gi, '$1[REDACTED]');
+    .replace(/((?:password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[REDACTED]')
+    .replace(/(authorization\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:access_token|token|key|password|secret)=)[^&#\s]*/gi, '$1[REDACTED]');
 }
 
 export function appendBoundedLog(filePath: string, content: string, maxBytes = MAX_HELPER_LOG_BYTES): void {
@@ -150,7 +150,7 @@ export class UpdatesService {
     const helperLogPath = join(logDirectory, 'helper-' + this.state.version + '.log');
     const helperStartedAt = new Date().toISOString();
     appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'launch-requested', version: this.state.version,
-      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\\n');
+      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\n');
     this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2,
       message: 'Starting the update installer. The Windows Service will restart during installation.' });
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
@@ -161,14 +161,14 @@ export class UpdatesService {
     const pendingOutput = new Map<string, string>();
     const appendOutput = (stream: string, chunk: Buffer, flush = false) => {
       const combined = (pendingOutput.get(stream) ?? '') + chunk.toString('utf8');
-      const lines = combined.split(/\\r?\\n/);
+      const lines = combined.split(/\r?\n/);
       const remainder = flush ? '' : (lines.pop() ?? '');
       if (flush && lines.length === 0 && combined) lines.push(combined);
       for (const line of lines) {
-        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: line }) + '\\n');
+        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: line }) + '\n');
       }
       if (remainder.length > 16_384) {
-        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: remainder.slice(0, 16_384) + ' [truncated]' }) + '\\n');
+        appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), stream, message: remainder.slice(0, 16_384) + ' [truncated]' }) + '\n');
         pendingOutput.delete(stream);
       } else if (remainder) pendingOutput.set(stream, remainder);
       else pendingOutput.delete(stream);
@@ -178,14 +178,14 @@ export class UpdatesService {
     child.once('spawn', () => {
       const pid = child.pid;
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
-        pid, executable: powershell, startedAt: helperStartedAt }) + '\\n');
+        pid, executable: powershell, startedAt: helperStartedAt }) + '\n');
       if (pid) this.set({ ...this.state, state: 'installing', helperPid: pid, phase: 'starting', percent: 3,
         message: 'Update installer started.' });
     });
     child.once('error', error => {
       for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
-        code: (error as NodeJS.ErrnoException).code, message: redactSensitiveText(error.message) }) + '\\n');
+        code: (error as NodeJS.ErrnoException).code, message: redactSensitiveText(error.message) }) + '\n');
       const persisted = this.readPersisted();
       if (persisted.state === 'installing') this.set({ ...persisted, state: 'error', phase: 'spawn-error',
         helperPid: undefined, message: 'Could not launch the update installer. Check the helper log for a redacted diagnostic.' });
@@ -193,7 +193,7 @@ export class UpdatesService {
     child.once('exit', (code, signal) => {
       for (const stream of pendingOutput.keys()) appendOutput(stream, Buffer.alloc(0), true);
       appendBoundedLog(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
-        pid: child.pid, exitCode: code, signal }) + '\\n');
+        pid: child.pid, exitCode: code, signal }) + '\n');
       const persisted = this.readPersisted();
       if (persisted.state === 'installing') {
         const recovered = resolveHelperExitState(persisted, code);
