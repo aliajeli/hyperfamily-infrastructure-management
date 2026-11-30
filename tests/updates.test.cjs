@@ -93,9 +93,9 @@ test('does not turn a completed helper into a failure when its process exits', (
 
 
 test('redacts common credential fields, authorization headers and bearer tokens', () => {
-  const input = 'password=secret123 Authorization: Bearer abc.def token:xyz api_key="private" https://host/path?access_token=hidden';
+  const input = 'password=secret123 "password":"json-secret" Authorization: Bearer abc.def token:xyz api_key="private" https://host/path?access_token=hidden';
   const safe = redactSensitiveText(input);
-  for (const secret of ['secret123', 'abc.def', 'xyz', 'private', 'hidden']) assert.equal(safe.includes(secret), false);
+  for (const secret of ['secret123', 'json-secret', 'abc.def', 'xyz', 'private', 'hidden']) assert.equal(safe.includes(secret), false);
   assert.match(safe, /\[REDACTED\]/);
 });
 
