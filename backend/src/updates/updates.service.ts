@@ -39,6 +39,14 @@ export function recoverPersistedUpdate(state: State, helperIsRunning: boolean, n
   return state;
 }
 
+export function resolveHelperExitState(state: State, exitCode: number | null): State {
+  if (state.state !== 'installing') return state;
+  const detail = exitCode === null ? 'without an exit code' : 'with exit code ' + exitCode;
+  return { ...state, state: 'error', phase: 'helper-exit',
+    message: 'The update helper exited ' + detail + ' before reporting a completed installation. The previous application version should remain available; inspect the updater helper log before retrying.',
+    updatedAt: new Date().toISOString(), helperPid: undefined };
+}
+
 export function selectUpdatePackage(release: Release, currentVersion: string, deltaInfo?: DeltaInfo): SelectedPackage {
   const full = release.assets.find(asset => asset.name === PAYLOAD);
   if (!full) throw new Error('Selected release has no full update payload.');
@@ -112,15 +120,47 @@ export class UpdatesService {
     const script = join(process.cwd(), 'scripts', 'apply-update.ps1');
     if (!existsSync(script)) throw new ServiceUnavailableException('Update helper is missing.');
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2, message: 'Starting the update installer. The Windows Service will restart during installation.' });
+    const logDirectory = join(this.updateRoot, 'logs');
+    mkdirSync(logDirectory, { recursive: true });
+    const helperLogPath = join(logDirectory, 'helper-' + this.state.version + '.log');
+    const helperStartedAt = new Date().toISOString();
+    writeFileSync(helperLogPath, JSON.stringify({ timestamp: helperStartedAt, event: 'launch-requested', version: this.state.version,
+      packageType: this.state.packageType, executable: powershell, script, pid: process.pid }) + '\\n', { flag: 'a' });
+    this.set({ ...this.state, state: 'installing', phase: 'starting', percent: 2,
+      message: 'Starting the update installer. The Windows Service will restart during installation.' });
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
       '-PayloadZip', this.state.downloadedPath, '-ReleaseVersion', this.state.version,
-      '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? ''];
-    const child = spawn(powershell, args, { detached: true, stdio: 'ignore', windowsHide: true });
+      '-StatusPath', this.statusPath, '-PackageType', this.state.packageType, '-BaseVersion', this.state.baseVersion ?? '',
+      '-LogPath', helperLogPath];
+    const child = spawn(powershell, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const appendOutput = (stream: string, chunk: Buffer) => {
+      writeFileSync(helperLogPath, '[' + new Date().toISOString() + '] ' + stream + ': ' + chunk.toString('utf8'), { flag: 'a' });
+    };
+    child.stdout?.on('data', chunk => appendOutput('stdout', chunk as Buffer));
+    child.stderr?.on('data', chunk => appendOutput('stderr', chunk as Buffer));
     child.once('spawn', () => {
-      if (child.pid) this.set({ ...this.state, state: 'installing', helperPid: child.pid, phase: 'starting', percent: 3, message: 'Update installer started.' });
+      const pid = child.pid;
+      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawned',
+        pid, executable: powershell, startedAt: helperStartedAt }) + '\\n', { flag: 'a' });
+      if (pid) this.set({ ...this.state, state: 'installing', helperPid: pid, phase: 'starting', percent: 3,
+        message: 'Update installer started.' });
     });
-    child.once('error', error => this.set({ ...this.state, state: 'error', phase: 'starting', helperPid: undefined, message: 'Could not launch update installer: ' + error.message }));
+    child.once('error', error => {
+      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'spawn-error',
+        code: (error as NodeJS.ErrnoException).code, message: error.message }) + '\\n', { flag: 'a' });
+      const persisted = this.readPersisted();
+      if (persisted.state === 'installing') this.set({ ...persisted, state: 'error', phase: 'spawn-error',
+        helperPid: undefined, message: 'Could not launch update installer: ' + error.message });
+    });
+    child.once('exit', (code, signal) => {
+      writeFileSync(helperLogPath, JSON.stringify({ timestamp: new Date().toISOString(), event: 'process-exit',
+        pid: child.pid, exitCode: code, signal }) + '\\n', { flag: 'a' });
+      const persisted = this.readPersisted();
+      if (persisted.state === 'installing') {
+        const recovered = resolveHelperExitState(persisted, code);
+        this.set({ ...recovered, helperPid: undefined });
+      }
+    });
     child.unref();
     return this.publicStatus();
   }

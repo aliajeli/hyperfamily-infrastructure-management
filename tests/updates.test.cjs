@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { recoverPersistedUpdate, selectUpdatePackage } = require('../backend-dist/updates/updates.service');
+const { recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage } = require('../backend-dist/updates/updates.service');
 
 const fullName = 'HyperFamily-Infrastructure-Payload-x64.zip';
 const deltaName = 'HyperFamily-Infrastructure-Delta-x64.zip';
@@ -69,4 +69,21 @@ test('recovers a starting installation after the helper startup grace period exp
   const result = recoverPersistedUpdate(starting, false, now);
   assert.equal(result.state, 'error');
   assert.match(result.message, /no longer running/i);
+});
+
+test('records a non-zero helper exit as a retryable failure with the exit code', () => {
+  const result = resolveHelperExitState({ state: 'installing', phase: 'starting', updatedAt: new Date().toISOString() }, 17);
+  assert.equal(result.state, 'error');
+  assert.equal(result.phase, 'helper-exit');
+  assert.match(result.message, /exit code 17/i);
+});
+
+test('does not overwrite a helper-reported terminal failure with a generic exit error', () => {
+  const failed = { state: 'error', phase: 'failed', message: 'Archive validation failed.', updatedAt: new Date().toISOString() };
+  assert.equal(resolveHelperExitState(failed, 1), failed);
+});
+
+test('does not turn a completed helper into a failure when its process exits', () => {
+  const completed = { state: 'completed', phase: 'completed', message: 'Health check passed.', updatedAt: new Date().toISOString() };
+  assert.equal(resolveHelperExitState(completed, 0), completed);
 });

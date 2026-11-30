@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory=$true)][string]$ReleaseVersion,
     [Parameter(Mandatory=$true)][string]$StatusPath,
     [ValidateSet('full','delta')][string]$PackageType = 'full',
-    [string]$BaseVersion = ''
+    [string]$BaseVersion = '',
+    [string]$LogPath = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($ReleaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $ReleaseVersion -match '\.\.') { throw 'Invalid release version.' }
@@ -14,16 +15,33 @@ $dataRoot = Split-Path -Parent $StatusPath
 $workRoot = Join-Path $dataRoot ('updates\stage-' + [Guid]::NewGuid().ToString('N'))
 $expandedRoot = Join-Path $workRoot 'expanded'
 $sourceRoot = $expandedRoot
+if (-not $LogPath) { $LogPath = Join-Path $dataRoot ('updates\\helper-' + $ReleaseVersion + '.log') }
+
+function Write-UpdateLog([string]$Event, [string]$Message, [string]$Detail = '') {
+    try {
+        $directory = Split-Path -Parent $LogPath
+        if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Force -Path $directory | Out-Null }
+        if ((Test-Path -LiteralPath $LogPath -PathType Leaf) -and (Get-Item -LiteralPath $LogPath).Length -gt 5MB) {
+            $rotated = $LogPath + '.1'
+            if (Test-Path -LiteralPath $rotated) { Remove-Item -LiteralPath $rotated -Force }
+            Move-Item -LiteralPath $LogPath -Destination $rotated -Force
+        }
+        $entry = [ordered]@{ timestamp=[DateTime]::UtcNow.ToString('o'); event=$Event; version=$ReleaseVersion;
+            packageType=$PackageType; pid=$PID; executable=(Get-Process -Id $PID).Path; message=$Message; detail=$Detail }
+        [IO.File]::AppendAllText($LogPath, (($entry | ConvertTo-Json -Compress) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+    } catch { }
+}
 
 function Set-UpdateStatus([string]$State, [string]$Phase, [int]$Percent, [string]$Message) {
     $record = [ordered]@{
         state = $State; version = $ReleaseVersion; packageType = $PackageType
         baseVersion = $BaseVersion; phase = $Phase; percent = $Percent
-        helperPid = $PID; message = $Message; updatedAt = [DateTime]::UtcNow.ToString('o')
+        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; message = $Message; updatedAt = [DateTime]::UtcNow.ToString('o')
     }
     $temporary = $StatusPath + '.tmp'
     [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $temporary -Destination $StatusPath -Force
+    Write-UpdateLog -Event 'phase' -Message ($Phase + ': ' + $Message)
 }
 
 function Assert-SafeArchive([string]$ArchivePath, [string]$Destination) {
@@ -43,6 +61,7 @@ function Assert-SafeArchive([string]$ArchivePath, [string]$Destination) {
 function Get-Sha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
 try {
+    Write-UpdateLog -Event 'started' -Message 'Update helper entered the apply script.'
     Set-UpdateStatus 'installing' 'preparing' 5 'Preparing update and validating its archive.'
     New-Item -ItemType Directory -Force -Path $expandedRoot | Out-Null
     Assert-SafeArchive $PayloadZip $expandedRoot
@@ -105,8 +124,11 @@ try {
     Set-UpdateStatus 'completed' 'completed' 100 'The new version is installed and the Windows Service health check passed.'
 } catch {
     $message = $_.Exception.Message
+    $detail = ($_ | Out-String).Trim()
+    Write-UpdateLog -Event 'exception' -Message $message -Detail $detail
     try { Set-UpdateStatus 'error' 'failed' 100 $message } catch { }
     throw
 } finally {
+    Write-UpdateLog -Event 'finished' -Message 'Update helper script is exiting.'
     if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
