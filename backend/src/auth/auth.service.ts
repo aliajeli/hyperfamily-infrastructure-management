@@ -1,5 +1,5 @@
 import { Injectable, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
-import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { DatabaseService } from '../database/database.service';
 
@@ -21,9 +21,16 @@ export class AuthService {
     const passwordHash = await argon2.hash(password, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
     const id = randomUUID();
     try {
-      this.db.connection.prepare(
-        "INSERT INTO app_users (id, username, password_hash, password_algorithm) VALUES (?, ?, ?, 'argon2id')"
-      ).run(id, normalized, passwordHash);
+      // The count check and insert must share one SQLite write transaction.
+      // This prevents two concurrent first-run requests from creating multiple administrators.
+      this.db.connection.transaction(() => {
+        if (this.bootstrapStatus().initialized) {
+          throw new ConflictException('Administrator is already initialized.');
+        }
+        this.db.connection.prepare(
+          "INSERT INTO app_users (id, username, password_hash, password_algorithm) VALUES (?, ?, ?, 'argon2id')"
+        ).run(id, normalized, passwordHash);
+      })();
     } catch (error) {
       if (this.bootstrapStatus().initialized) throw new ConflictException('Administrator is already initialized.');
       throw error;
