@@ -42,7 +42,7 @@ export class InventoryController {
 
   @Get('devices/:id/ports') ports(@Param('id') id: string) { return this.inventory.listPorts(id); }
   @Post('devices/:id/ports') createPort(@Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
-    return this.inventory.createPort(id, parseInputObject(body, PORT_FIELDS, ['portNumber']), this.actor(req));
+    return this.inventory.createPort(id, parseInputObject(body, PORT_FIELDS), this.actor(req));
   }
   @Patch('devices/:id/ports/:portId') updatePort(@Param('id') id: string, @Param('portId') portId: string, @Body() body: unknown, @Req() req: Request) {
     return this.mutations.updatePort(id, portId, parseInputObject(body, PORT_FIELDS), this.actor(req));
