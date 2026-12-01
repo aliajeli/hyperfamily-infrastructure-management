@@ -41,6 +41,9 @@ export const api = {
     schedule: () => request<{enabled:boolean;intervalMinutes:number;nextRunAt:string|null;lastRunAt:string|null;lastError:string;timeZone:string}>('/api/v1/monitoring/schedule'),
     updateSchedule: (enabled:boolean,intervalMinutes:number) => request<{enabled:boolean;intervalMinutes:number;nextRunAt:string|null;lastRunAt:string|null;lastError:string;timeZone:string}>('/api/v1/monitoring/schedule', json('PUT',{enabled,intervalMinutes})),
     latest: () => request<{device_id:string;device_name:string;management_ip:string;branch_name:string;result:'reachable'|'unreachable'|'error';latency_ms:number|null;checked_at:string;detail:string}[]>('/api/v1/monitoring/latest'),
+    routerHistory: (deviceId:string,days:number) => request<{id:number;device_id:string;result:'reachable'|'unreachable'|'error';latency_ms:number|null;checked_at:string;detail:string}[]>('/api/v1/monitoring/routers/'+encodeURIComponent(deviceId)+'/history?days='+days),
+    historyRetention: () => request<{days:number;allowedDays:number[]}>('/api/v1/monitoring/history-retention'),
+    updateHistoryRetention: (days:number) => request<{days:number;allowedDays:number[]}>('/api/v1/monitoring/history-retention',json('PUT',{days})),
     check: (deviceIds?: string[]) => request<{checked:number;message?:string;results:{deviceId:string;deviceName:string;ipAddress:string;result:'reachable'|'unreachable'|'error';latencyMs:number|null;checkedAt:string;detail:string}[]}>('/api/v1/monitoring/check', json('POST', deviceIds ? {deviceIds} : {})),
   },
   updates: {

@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
 import {Activity,AlertTriangle,Bell,Building2,CheckCircle2,ChevronDown,ChevronRight,Download,HardDrive,LayoutDashboard,ListChecks,Monitor,Network,Plus,RefreshCw,Router,Search,Settings,ShieldCheck,Terminal,X,FileBarChart,Camera,Ellipsis,Gauge,HelpCircle,Sparkles,Play,Palette} from 'lucide-react';
 import {TopologyPage,NotificationsPage,DiagnosticsPage,ReportsPage,TerminalPage,RemoteDesktopPage,HelpCenterPage} from './features';
 import {api} from './services/api-client';
@@ -239,107 +240,40 @@ return <div className="shell" data-theme={theme}><aside className="sidebar"><div
 {toast&&<div className="toast" role="status" aria-live="polite" aria-atomic="true"><CheckCircle2 size={16}/>{toast}</div>}</div>}
 
 function DashboardOverview({devices,branches,onNavigate}:{devices:Device[];branches:BranchRecord[];onNavigate:(page:string)=>void}) {
- type Check=Awaited<ReturnType<typeof api.monitoring.latest>>[number];
- type Schedule=Awaited<ReturnType<typeof api.monitoring.schedule>>;
- const [checks,setChecks]=useState<Check[]>([]);
- const [schedule,setSchedule]=useState<Schedule|null>(null);
- const [loading,setLoading]=useState(true);
- const [running,setRunning]=useState(false);
- const [error,setError]=useState('');
- const [scheduleError,setScheduleError]=useState('');
- const [notice,setNotice]=useState('');
- const targets=devices.filter(device=>device.ip.trim().length>0);
- const checkedById=useMemo(()=>new Map(checks.map(check=>[check.device_id,check])),[checks]);
- const reachable=checks.filter(check=>check.result==='reachable').length;
- const noReply=checks.filter(check=>check.result==='unreachable').length;
- const probeErrors=checks.filter(check=>check.result==='error').length;
- const untested=Math.max(0,targets.length-checks.length);
- const latestCheckedAt=checks.reduce((latest,check)=>check.checked_at>latest?check.checked_at:latest,'');
- const load=async()=>{
-  setLoading(true);setError('');setScheduleError('');
-  const [checkResult,scheduleResult]=await Promise.allSettled([api.monitoring.latest(),api.monitoring.schedule()]);
-  if(checkResult.status==='fulfilled')setChecks(checkResult.value);
-  else setError(checkResult.reason instanceof Error?checkResult.reason.message:String(checkResult.reason));
-  if(scheduleResult.status==='fulfilled')setSchedule(scheduleResult.value);
-  else setScheduleError(scheduleResult.reason instanceof Error?scheduleResult.reason.message:String(scheduleResult.reason));
-  setLoading(false);
- };
- useEffect(()=>{void load()},[]);
- const runCheck=async()=>{
-  if(targets.length===0||targets.length>25)return;
-  setRunning(true);setNotice('');setError('');
-  try{
-   const result=await api.monitoring.check();
-   setNotice(result.message||('ICMP check completed for '+result.checked+' device(s).'));
-   const latest=await api.monitoring.latest();setChecks(latest);
-   const currentSchedule=await api.monitoring.schedule().catch(()=>schedule);if(currentSchedule)setSchedule(currentSchedule);
-  }catch(reason){setError(reason instanceof Error?reason.message:String(reason))}
-  finally{setRunning(false)}
- };
- const branchRows=branches.map(branch=>{
-  const branchDevices=devices.filter(device=>device.branch===branch.name);
-  const branchTargets=branchDevices.filter(device=>device.ip.trim());
-  const branchChecks=branchTargets.map(device=>checkedById.get(device.id)).filter((check):check is Check=>Boolean(check));
-  const ok=branchChecks.filter(check=>check.result==='reachable').length;
-  const attention=branchChecks.filter(check=>check.result!=='reachable').length;
-  const state=branchTargets.length===0?'No IP targets':branchChecks.length===0?'Not checked':attention>0?'Needs review':branchChecks.length<branchTargets.length?'Partially checked':'Reachable';
-  return {branch,devices:branchDevices.length,targets:branchTargets.length,checked:branchChecks.length,ok,attention,state};
- });
- const formatDate=(value:string|null|undefined)=>value?new Date(value).toLocaleString():'—';
- const resultLabel=(result:string)=>result==='reachable'?'Reachable':result==='unreachable'?'No reply':'Probe error';
+ type Check=Awaited<ReturnType<typeof api.monitoring.latest>>[number];type History=Awaited<ReturnType<typeof api.monitoring.routerHistory>>;type Schedule=Awaited<ReturnType<typeof api.monitoring.schedule>>;
+ const [checks,setChecks]=useState<Check[]>([]),[schedule,setSchedule]=useState<Schedule|null>(null),[history,setHistory]=useState<History>([]),[retentionDays,setRetentionDays]=useState(30),[selectedBranchId,setSelectedBranchId]=useState('');
+ const [loading,setLoading]=useState(true),[running,setRunning]=useState(false),[historyLoading,setHistoryLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const checkedById=useMemo(()=>new Map(checks.map(c=>[c.device_id,c])),[checks]),targets=devices.filter(d=>d.ip.trim()),reachable=checks.filter(c=>c.result==='reachable').length,noReply=checks.filter(c=>c.result==='unreachable').length,probeErrors=checks.filter(c=>c.result==='error').length,untested=Math.max(0,targets.length-checks.length);
+ const selectedBranch=branches.find(x=>x.id===selectedBranchId)||null,selectedDevices=selectedBranch?devices.filter(d=>d.branch===selectedBranch.name):[],selectedRouter=selectedDevices.find(d=>d.type.toLowerCase()==='router')||null;
+ const fmt=(v:string|null|undefined)=>v?new Date(v).toLocaleString():'—',checkFor=(d:Device)=>checkedById.get(d.id),stateFor=(d:Device)=>{const c=checkFor(d);return !d.ip.trim()?'no-ip':!c?'unchecked':c.result},label=(s:string)=>s==='reachable'?'Reachable':s==='unreachable'?'No reply':s==='error'?'Probe error':s==='no-ip'?'No IP':s==='missing-router'?'Not registered':'Not checked';
+ const load=async()=>{setLoading(true);setError('');try{const [latest,sched,retention]=await Promise.all([api.monitoring.latest(),api.monitoring.schedule(),api.monitoring.historyRetention()]);setChecks(latest);setSchedule(sched);setRetentionDays(retention.days)}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setLoading(false)}};
+ useEffect(()=>{void load()},[]);useEffect(()=>{const t=window.setInterval(()=>{void api.monitoring.latest().then(setChecks).catch(e=>setError(String(e)))},30000);return()=>window.clearInterval(t)},[]);
+ useEffect(()=>{if(!selectedRouter){setHistory([]);return}let active=true;setHistoryLoading(true);api.monitoring.routerHistory(selectedRouter.id,retentionDays).then(v=>{if(active)setHistory(v)}).catch(e=>{if(active)setError(String(e))}).finally(()=>{if(active)setHistoryLoading(false)});return()=>{active=false}},[selectedRouter?.id,retentionDays]);
+ const saveRetention=async(days:number)=>{try{const v=await api.monitoring.updateHistoryRetention(days);setRetentionDays(v.days);if(selectedRouter)setHistory(await api.monitoring.routerHistory(selectedRouter.id,days))}catch(e){setError(String(e))}};
+ const runBranchCheck=async()=>{if(!selectedBranch||running)return;const ids=selectedDevices.filter(d=>d.ip.trim()).map(d=>d.id);if(!ids.length){setNotice('No registered management IP targets in this branch.');return}setRunning(true);setError('');setNotice('');try{let count=0;for(let i=0;i<ids.length;i+=25)count+=(await api.monitoring.check(ids.slice(i,i+25))).checked;setChecks(await api.monitoring.latest());if(selectedRouter)setHistory(await api.monitoring.routerHistory(selectedRouter.id,retentionDays));setNotice('ICMP check completed for '+count+' device(s) in '+selectedBranch.name+'.')}catch(e){setError(String(e))}finally{setRunning(false)}};
+ const rows=branches.map(branch=>{const list=devices.filter(d=>d.branch===branch.name),router=list.find(d=>d.type.toLowerCase()==='router'),tills=list.filter(d=>['checkout','pos'].includes(d.type.toLowerCase()));return{branch,list,router,tills,ok:tills.filter(d=>stateFor(d)==='reachable').length}});
+ const chart=history.map(h=>({label:new Date(h.checked_at).toLocaleString(),availability:h.result==='reachable'?1:0,latency:h.latency_ms,result:h.result})),last=checks.reduce((v,c)=>c.checked_at>v?c.checked_at:v,'');
  return <div className="dashboard-page">
-  <div className="dashboard-toolbar">
-   <div><span className="dashboard-live-dot"/><span>Live inventory snapshot</span><small>{loading?'Refreshing…':latestCheckedAt?'Last ICMP result '+formatDate(latestCheckedAt):'No ICMP result recorded yet'}</small></div>
-   <div><button type="button" className="btn ghost" onClick={()=>void load()} disabled={loading||running}><RefreshCw size={14}/> Refresh dashboard</button><button type="button" className="btn primary" onClick={runCheck} disabled={loading||running||targets.length===0||targets.length>25}><Activity size={14}/>{running?'Checking…':'Run ICMP check'}</button></div>
-  </div>
-  {error&&<div className="dashboard-alert" role="alert"><AlertTriangle size={16}/><span>{error}</span><button className="text-btn" onClick={()=>void load()}>Retry</button></div>}
-  {scheduleError&&<div className="dashboard-alert" role="alert"><AlertTriangle size={16}/><span>Scheduled monitoring status is unavailable: {scheduleError}</span></div>}
-  {notice&&<div className="dashboard-notice" role="status"><CheckCircle2 size={15}/>{notice}</div>}
-  <div className="dashboard-stats">
-   <DashboardStat title="Registered devices" value={devices.length} detail={branches.length+' registered branches'} icon={<HardDrive size={18}/>} tone="teal"/>
-   <DashboardStat title="Monitoring targets" value={targets.length} detail={untested+' not checked yet'} icon={<Activity size={18}/>} tone="blue"/>
-   <DashboardStat title="ICMP reachable" value={reachable} detail="Latest successful replies" icon={<CheckCircle2 size={18}/>} tone="green"/>
-   <DashboardStat title="Needs review" value={noReply+probeErrors} detail={noReply+' no reply · '+probeErrors+' probe errors'} icon={<AlertTriangle size={18}/>} tone="orange"/>
-  </div>
-  <div className="dashboard-main-grid">
-   <section className="panel dashboard-panel">
-    <div className="panel-head"><div><h3>Branch health</h3><p>Calculated from latest ICMP results, not manually assigned device status</p></div><button className="text-btn" onClick={()=>onNavigate('Branches')}>All branches <ChevronRight size={14}/></button></div>
-    <div className="dashboard-branch-list">
-     {branchRows.map(row=><button type="button" className="dashboard-branch-row" key={row.branch.id} onClick={()=>{onNavigate('Devices')}}>
-      <span className="dashboard-branch-icon"><Building2 size={17}/></span><span className="dashboard-branch-name"><b>{row.branch.name}</b><small>{row.devices} devices · {row.targets} IP targets</small></span>
-      <span className={'dashboard-state '+(row.state==='Reachable'?'is-good':row.state==='Needs review'?'is-warning':'is-muted')}><i/>{row.state}</span>
-      <span className="dashboard-branch-count">{row.checked}/{row.targets}</span>
-     </button>)}
-     {branchRows.length===0&&<div className="dashboard-empty"><Building2 size={20}/><b>No branches registered</b><span>Add a branch to start building the inventory.</span><button className="btn primary" onClick={()=>onNavigate('Branches')}>Open branches</button></div>}
-    </div>
-    <div className="dashboard-panel-foot"><span>Reachability is based on the most recent ICMP check.</span><span>{loading?'Loading…':branchRows.length+' branches'}</span></div>
-   </section>
-   <section className="panel dashboard-panel dashboard-monitoring-panel">
-    <div className="panel-head"><div><h3>Monitoring status</h3><p>ICMP schedule and latest execution</p></div><span className={'dashboard-schedule-badge '+(schedule?.enabled?'is-enabled':'is-disabled')}><i/>{schedule?.enabled?'Scheduled':'Disabled'}</span></div>
-    <div className="dashboard-schedule-value"><b>{schedule?.enabled?'Every '+schedule.intervalMinutes+' minutes':'Manual checks only'}</b><small>{schedule?.enabled?'Automatic checks are enabled':'Scheduled checks are currently disabled'}</small></div>
-    <div className="dashboard-schedule-meta"><div><small>Last scheduled run</small><b>{formatDate(schedule?.lastRunAt)}</b></div><div><small>Next scheduled run</small><b>{schedule?.enabled?formatDate(schedule.nextRunAt):'Not scheduled'}</b></div></div>
-    {schedule?.lastError&&<div className="dashboard-schedule-error"><AlertTriangle size={14}/><span>{schedule.lastError}</span></div>}
-    <button className="btn ghost dashboard-wide-button" onClick={()=>onNavigate('Monitoring')}>Open monitoring <ChevronRight size={14}/></button>
-   </section>
-  </div>
-  <section className="panel dashboard-panel dashboard-recent-panel">
-   <div className="panel-head"><div><h3>Latest device checks</h3><p>Most recent saved result for each registered target</p></div><button className="text-btn" onClick={()=>onNavigate('Monitoring')}>View monitoring <ChevronRight size={14}/></button></div>
-   {checks.length>0?<div className="dashboard-check-table-wrap"><table className="dashboard-check-table"><thead><tr><th>DEVICE</th><th>BRANCH</th><th>MANAGEMENT IP</th><th>RESULT</th><th>LATENCY</th><th>CHECKED</th></tr></thead><tbody>{checks.slice(0,8).map(check=><tr key={check.device_id}><td><b>{check.device_name}</b></td><td>{check.branch_name}</td><td><code>{check.management_ip}</code></td><td><span className={'dashboard-result '+(check.result==='reachable'?'is-good':check.result==='unreachable'?'is-warning':'is-error')}><i/>{resultLabel(check.result)}</span></td><td>{check.latency_ms===null?'—':check.latency_ms+' ms'}</td><td>{formatDate(check.checked_at)}</td></tr>)}</tbody></table></div>:<div className="dashboard-empty"><Activity size={21}/><b>No monitoring results yet</b><span>{targets.length?'Run an ICMP check to populate real reachability results.':'Register devices with management IP addresses before running checks.'}</span>{targets.length>0&&targets.length<=25&&<button className="btn primary" onClick={runCheck} disabled={running}>{running?'Checking…':'Run first check'}</button>}</div>}
-   <div className="dashboard-panel-foot"><span>No reply does not necessarily mean offline; ICMP may be filtered.</span><span>{checks.length} saved results</span></div>
+  <div className="dashboard-toolbar"><div><span className="dashboard-live-dot"/><span>Branch connectivity</span><small>{loading?'Refreshing…':last?'Last probe '+fmt(last):'No ICMP result yet'} · UI refresh 30s</small></div><div><button className="btn ghost" onClick={()=>void load()} disabled={loading||running}><RefreshCw size={14}/> Refresh</button>{selectedBranch&&<button className="btn primary" onClick={()=>void runBranchCheck()} disabled={running||loading}><Activity size={14}/>{running?'Checking…':'Check selected branch'}</button>}</div></div>
+  {error&&<div className="dashboard-alert" role="alert"><AlertTriangle size={16}/><span>{error}</span><button className="text-btn" onClick={()=>void load()}>Retry</button></div>}{notice&&<div className="dashboard-notice" role="status"><CheckCircle2 size={15}/>{notice}</div>}
+  <div className="dashboard-stats"><DashboardStat title="Branches" value={branches.length} detail="Registered locations" icon={<Building2 size={18}/>} tone="teal"/><DashboardStat title="Registered devices" value={devices.length} detail={targets.length+' with management IP'} icon={<HardDrive size={18}/>} tone="blue"/><DashboardStat title="ICMP reachable" value={reachable} detail={untested+' not checked yet'} icon={<CheckCircle2 size={18}/>} tone="green"/><DashboardStat title="Needs review" value={noReply+probeErrors} detail={noReply+' no reply · '+probeErrors+' probe errors'} icon={<AlertTriangle size={18}/>} tone="orange"/></div>
+  <section className="panel dashboard-panel dashboard-branches-panel"><div className="panel-head"><div><h3>Branch connectivity overview</h3><p>Router and checkout/POS status from latest ICMP results. Select a branch for details.</p></div><span className="dashboard-refresh-note">{schedule?.enabled?'Scheduled every '+schedule.intervalMinutes+' min':'Scheduled probes disabled'}</span></div>
+   <div className="dashboard-branch-cards">{rows.map(row=>{const rs=row.router?stateFor(row.router):'missing-router';return <button type="button" key={row.branch.id} className={'dashboard-branch-card '+(selectedBranchId===row.branch.id?'is-selected':'')} onClick={()=>setSelectedBranchId(selectedBranchId===row.branch.id?'':row.branch.id)}>
+    <div className="dashboard-branch-card-head"><span className="dashboard-branch-icon"><Building2 size={17}/></span><span className="dashboard-branch-card-title"><b>{row.branch.name}</b><small>{row.list.length} equipment · {row.tills.length} checkout/POS</small></span><ChevronRight size={16}/></div>
+    <div className="dashboard-branch-connection"><span>Branch router</span><span className={'dashboard-result '+(rs==='reachable'?'is-good':rs==='unreachable'?'is-warning':rs==='error'?'is-error':'is-muted')}><i/>{label(rs)}</span></div>
+    <div className="dashboard-branch-connection"><span>Checkout/POS</span><b>{row.tills.length?row.ok+'/'+row.tills.length+' reachable':'No POS registered'}</b></div>
+    {row.tills.length>0&&<div className="dashboard-till-dots">{row.tills.slice(0,10).map(d=><span key={d.id} title={d.name+': '+label(stateFor(d))} className={'dashboard-till-dot state-'+stateFor(d)}/>)}{row.tills.length>10&&<small>+{row.tills.length-10}</small>}</div>}
+    <div className="dashboard-branch-card-foot"><span>{row.router?.ip||'Router IP not configured'}</span><span>{row.router&&checkFor(row.router)?fmt(checkFor(row.router)?.checked_at):'No router check yet'}</span></div>
+   </button>})}{rows.length===0&&<div className="dashboard-empty"><Building2 size={20}/><b>No branches registered</b><span>Add a branch and its router/equipment to start monitoring.</span><button className="btn primary" onClick={()=>onNavigate('Branches')}>Open branches</button></div>}</div>
   </section>
-  <div className="dashboard-bottom-grid">
-   <section className="panel dashboard-panel"><div className="panel-head"><div><h3>Inventory composition</h3><p>Registered equipment by category</p></div><button className="text-btn" onClick={()=>onNavigate('Devices')}>Inventory <ChevronRight size={14}/></button></div>
-    <div className="dashboard-type-list">{Array.from(devices.reduce((map,device)=>map.set(device.type,(map.get(device.type)||0)+1),new Map<string,number>()).entries()).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([type,count])=><div key={type}><span>{type}</span><b>{count}</b><i><span style={{width:(devices.length?count/devices.length*100:0)+'%'}}/></i></div>)}
-    {devices.length===0&&<div className="dashboard-compact-empty">No equipment has been registered.</div>}</div>
-   </section>
-   <section className="panel dashboard-panel"><div className="panel-head"><div><h3>Quick actions</h3><p>Navigate to common workflows</p></div></div>
-    <div className="dashboard-actions">
-     <button onClick={()=>onNavigate('Branches')}><Building2 size={17}/><span><b>Manage branches</b><small>Branch records and contacts</small></span><ChevronRight size={15}/></button>
-     <button onClick={()=>onNavigate('Devices')}><HardDrive size={17}/><span><b>Manage devices</b><small>Inventory and management IPs</small></span><ChevronRight size={15}/></button>
-     <button onClick={()=>onNavigate('Reports')}><FileBarChart size={17}/><span><b>Open reports</b><small>Inventory summaries</small></span><ChevronRight size={15}/></button>
-    </div>
-   </section>
-  </div>
+  {selectedBranch&&<section className="panel dashboard-panel dashboard-branch-detail"><div className="panel-head"><div><span className="dashboard-detail-eyebrow">BRANCH DETAILS</span><h3>{selectedBranch.name}</h3><p>Router connection history and latest status of all branch equipment</p></div><button className="btn ghost" onClick={()=>setSelectedBranchId('')}><X size={14}/> Close</button></div>
+   <div className="dashboard-router-summary"><div><span className="dashboard-branch-icon"><Router size={18}/></span><div><b>{selectedRouter?.name||'Router not registered'}</b><small>{selectedRouter?.ip||'Set router management IP in Devices'}</small></div></div><span className={'dashboard-result '+(selectedRouter?(stateFor(selectedRouter)==='reachable'?'is-good':stateFor(selectedRouter)==='unreachable'?'is-warning':stateFor(selectedRouter)==='error'?'is-error':'is-muted'):'is-muted')}><i/>{selectedRouter?label(stateFor(selectedRouter)):'Missing router'}</span></div>
+   <div className="dashboard-history-toolbar"><div><b>Router connection history</b><small>{history.length+' measurements · retention '+retentionDays+' days'}</small></div><label>History range<select value={retentionDays} onChange={e=>void saveRetention(Number(e.target.value))}><option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={180}>180 days</option><option value={365}>365 days</option></select></label></div>
+   {historyLoading?<div className="dashboard-chart-empty">Loading router history…</div>:chart.length?<div className="dashboard-router-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={chart} margin={{top:12,right:18,left:0,bottom:4}}><CartesianGrid strokeDasharray="3 3" stroke="var(--line)"/><XAxis dataKey="label" minTickGap={45} tick={{fontSize:10,fill:'var(--muted)'}}/><YAxis domain={[0,1]} ticks={[0,1]} tickFormatter={v=>v===1?'Up':'No reply'} tick={{fontSize:10,fill:'var(--muted)'}} width={62}/><Tooltip content={({active,payload})=>active&&payload?.length?<div className="dashboard-chart-tooltip"><b>{payload[0].payload.label}</b><span>{payload[0].payload.result==='reachable'?'Reachable':'No reply'}</span><small>{payload[0].payload.latency===null?'Latency unavailable':payload[0].payload.latency+' ms'}</small></div>:null}/><Line type="stepAfter" dataKey="availability" name="Connectivity" stroke="var(--teal)" strokeWidth={2.5} dot={{r:2}} activeDot={{r:5}} isAnimationActive={false}/></LineChart></ResponsiveContainer></div>:<div className="dashboard-chart-empty"><Activity size={22}/><b>No router history yet</b><span>Run a branch check or enable scheduled ICMP monitoring to start recording samples.</span></div>}
+   <div className="dashboard-equipment-head"><div><h4>Branch equipment status</h4><small>Latest check only; no chart or history for non-router equipment</small></div><span>{selectedDevices.length} devices</span></div>
+   <div className="dashboard-equipment-list">{selectedDevices.map(d=>{const c=checkFor(d),s=stateFor(d);return <div className="dashboard-equipment-row" key={d.id}><span className="dashboard-equipment-type">{d.type}</span><div className="dashboard-equipment-name"><b>{d.name}</b><small>{d.ip||'No management IP configured'}</small></div><span className={'dashboard-result '+(s==='reachable'?'is-good':s==='unreachable'?'is-warning':s==='error'?'is-error':'is-muted')}><i/>{label(s)}</span><small className="dashboard-equipment-time">{c?fmt(c.checked_at):'Not checked'}</small></div>})}{!selectedDevices.length&&<div className="dashboard-chart-empty">No equipment is assigned to this branch.</div>}</div>
+  </section>}
+  <div className="dashboard-bottom-grid"><section className="panel dashboard-panel"><div className="panel-head"><div><h3>Monitoring policy</h3><p>Probe schedule and router history retention</p></div><button className="text-btn" onClick={()=>onNavigate('Monitoring')}>Monitoring settings <ChevronRight size={14}/></button></div><div className="dashboard-policy-grid"><div><small>Scheduled probes</small><b>{schedule?.enabled?'Every '+schedule.intervalMinutes+' minutes':'Disabled'}</b></div><div><small>Router history retention</small><b>{retentionDays} days</b></div><div><small>Last scheduled run</small><b>{fmt(schedule?.lastRunAt)}</b></div></div></section><section className="panel dashboard-panel"><div className="panel-head"><div><h3>Quick actions</h3><p>Inventory and monitoring workflows</p></div></div><div className="dashboard-actions"><button onClick={()=>onNavigate('Branches')}><Building2 size={17}/><span><b>Manage branches</b><small>Branch records and contacts</small></span><ChevronRight size={15}/></button><button onClick={()=>onNavigate('Devices')}><HardDrive size={17}/><span><b>Manage devices</b><small>Routers, tills and equipment</small></span><ChevronRight size={15}/></button><button onClick={()=>onNavigate('Monitoring')}><Activity size={17}/><span><b>Monitoring settings</b><small>Probe interval and results</small></span><ChevronRight size={15}/></button></div></section></div>
  </div>;
 }
 function DashboardStat({title,value,detail,icon,tone}:{title:string;value:number;detail:string;icon:ReactNode;tone:string}) {

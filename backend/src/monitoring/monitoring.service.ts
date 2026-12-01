@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
-type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
+type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };\ntype HistoryRetentionRow = { days: number };\nconst allowedHistoryDays = [7, 30, 90, 180, 365];
 const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
 @Injectable()
 export class MonitoringService implements OnModuleInit, OnModuleDestroy {
@@ -60,16 +60,19 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       this.logger.error('Scheduled ICMP monitoring run failed: '+message);
     } finally { this.scheduledRunInProgress=false; }
   }
+  getHistoryRetention() { const row=this.db.connection.prepare('SELECT days FROM monitoring_settings WHERE id=1').get() as HistoryRetentionRow; return {days:row.days,allowedDays:allowedHistoryDays}; }
+  updateHistoryRetention(days:unknown,actorId:string) { if(!Number.isInteger(days)||!allowedHistoryDays.includes(Number(days)))throw new BadRequestException('days must be one of 7, 30, 90, 180 or 365.');this.db.connection.prepare('UPDATE monitoring_settings SET days=?,updated_at=? WHERE id=1').run(Number(days),new Date().toISOString());const cutoff=new Date(Date.now()-Number(days)*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.history_retention_updated','monitoring_settings','1',JSON.stringify({days:Number(days)}));return this.getHistoryRetention(); }
+  listRouterHistory(deviceId:string,daysValue:unknown) { const days=daysValue===undefined?this.getHistoryRetention().days:Number(daysValue);if(!Number.isInteger(days)||days<1||days>365)throw new BadRequestException('days must be an integer between 1 and 365.');if(!this.db.connection.prepare("SELECT id FROM devices WHERE id=? AND device_type='router'").get(deviceId))throw new NotFoundException('Registered router was not found.');const cutoff=new Date(Date.now()-days*86_400_000).toISOString();return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff); }
   listLatest() {
     return this.db.connection.prepare('SELECT m.device_id,d.name AS device_name,d.management_ip,b.name AS branch_name,m.result,m.latency_ms,m.checked_at,m.detail FROM monitoring_checks m JOIN devices d ON d.id=m.device_id JOIN branches b ON b.id=d.branch_id ORDER BY m.checked_at DESC,b.name,d.name').all();
   }
   async checkRegisteredDevices(deviceIds: unknown, actorId: string | null) {
-    let rows: {id:string;name:string;management_ip:string}[];
-    if(deviceIds===undefined) rows=this.db.connection.prepare("SELECT id,name,management_ip FROM devices WHERE management_ip<>'' ORDER BY name").all() as typeof rows;
+    let rows: {id:string;name:string;management_ip:string;device_type:string}[]
+    if(deviceIds===undefined) rows=this.db.connection.prepare("SELECT id,name,management_ip,device_type FROM devices WHERE management_ip<>'' ORDER BY name").all() as typeof rows;
     else {
       if(!Array.isArray(deviceIds)||deviceIds.length<1||deviceIds.length>25||deviceIds.some(id=>typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))) throw new BadRequestException('deviceIds must contain between 1 and 25 valid device IDs.');
       const ids=[...new Set(deviceIds as string[])], marks=ids.map(()=>'?').join(',');
-      rows=this.db.connection.prepare('SELECT id,name,management_ip FROM devices WHERE id IN ('+marks+') ORDER BY name').all(...ids) as typeof rows;
+      rows=this.db.connection.prepare('SELECT id,name,management_ip,device_type FROM devices WHERE id IN ('+marks+') ORDER BY name').all(...ids) as typeof rows;
       if(rows.length!==ids.length) throw new NotFoundException('One or more selected devices were not found.');
     }
     if(!rows.length)return {checked:0,results:[],message:'No registered devices have a management IP address.'};
@@ -84,6 +87,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
         const checkedAt=new Date().toISOString();
         this.db.connection.transaction(()=>{
           this.db.connection.prepare("INSERT INTO monitoring_checks(device_id,result,latency_ms,checked_at,detail) VALUES(?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET result=excluded.result,latency_ms=excluded.latency_ms,checked_at=excluded.checked_at,detail=excluded.detail").run(row.id,probe.result,probe.latencyMs,checkedAt,probe.detail);
+          if(row.device_type==='router'){this.db.connection.prepare('INSERT INTO monitoring_router_history(device_id,result,latency_ms,checked_at,detail) VALUES(?,?,?,?,?)').run(row.id,probe.result,probe.latencyMs,checkedAt,probe.detail);const cutoff=new Date(Date.now()-this.getHistoryRetention().days*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);}
           this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,actorId?'monitoring.icmp_checked':'monitoring.icmp_scheduled','device',row.id,JSON.stringify({result:probe.result,latencyMs:probe.latencyMs}));
         })();
         results.push({deviceId:row.id,deviceName:row.name,ipAddress:row.management_ip,result:probe.result,latencyMs:probe.latencyMs,checkedAt,detail:probe.detail});
