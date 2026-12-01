@@ -43,7 +43,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     if(typeof enabled!=='boolean') throw new BadRequestException('enabled must be a boolean.');
     if(!Number.isInteger(intervalSeconds)||Number(intervalSeconds)<30||Number(intervalSeconds)>3600) throw new BadRequestException('intervalSeconds must be an integer between 30 and 3600.');
     const nextRun=enabled?new Date(Date.now()+Number(intervalSeconds)*1000).toISOString():null;
-    this.db.connection.prepare('UPDATE monitoring_router_schedule SET enabled=?,interval_seconds=?,next_run_at=?,last_error='',updated_at=? WHERE id=1').run(enabled?1:0,Number(intervalSeconds),nextRun,new Date().toISOString());
+    this.db.connection.prepare("UPDATE monitoring_router_schedule SET enabled=?,interval_seconds=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalSeconds),nextRun,new Date().toISOString());
     this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.router_schedule_updated','monitoring_router_schedule','1',JSON.stringify({enabled,intervalSeconds:Number(intervalSeconds)}));
     return this.getRouterSchedule();
   }
