@@ -13,8 +13,8 @@ export class MonitoringController {
   @Put('history-retention') updateHistoryRetention(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['days'],['days']);return this.monitoring.updateHistoryRetention(input.days,this.actor(req));}
   @Get('routers/:deviceId/history') routerHistory(@Param('deviceId') deviceId:string,@Query('days') days?:string){return this.monitoring.listRouterHistory(deviceId,days);}
   @Get('router-schedule') routerSchedule(){return this.monitoring.getRouterSchedule();}
-  @Put('router-schedule') updateRouterSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds'],['enabled']);return this.monitoring.updateRouterSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
+  @Put('router-schedule') updateRouterSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds']);return this.monitoring.updateRouterSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
   @Get('schedule') schedule(){return this.monitoring.getSchedule();}
-  @Put('schedule') updateSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds'],['enabled']);return this.monitoring.updateSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
+  @Put('schedule') updateSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds']);return this.monitoring.updateSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
   @Post('check') check(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['deviceIds']);return this.monitoring.checkRegisteredDevices(input.deviceIds,this.actor(req));}
 }
