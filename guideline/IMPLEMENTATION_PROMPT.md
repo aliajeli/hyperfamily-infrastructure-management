@@ -102,3 +102,8 @@ Proceed autonomously on routine reversible engineering decisions. Ask only for m
 - Use modern thin scrollbars for scrollable content regions, prevent horizontal overflow at supported widths, and preserve clear focus-visible states for keyboard users.
 - Every page/theme combination must be visually checked at desktop, compact-height laptop, tablet and narrow browser sizes. Automated build success is not a substitute for visual acceptance.
 - Do not add a large UI framework or replace the current React/Vite architecture solely for visual styling. Prefer the existing design tokens and small accessible primitives; introduce dependencies only when they materially reduce complexity.
+
+
+## Mandatory continuation handoff
+
+Before starting or handing off work, read [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md). It contains the current verified commit/release baseline, implementation history, outstanding roadmap, dashboard ThrottlerException diagnosis and detailed next-release execution checklist. Continue directly on the existing `develop` branch only; never create another branch.

@@ -128,3 +128,8 @@ The next scheduled execution is now calculated from the completion time of the c
 - Existing opt-in all-device scheduled ICMP checks remain a separate feature. Listener remains loopback-only.
 
 Status: IMPLEMENTED IN SOURCE; automated CI and Windows workstation acceptance required before treating the increment as validated.
+
+
+## Current handoff and dashboard throttling investigation (2026-12-01)
+
+See [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) for the full initial brief references, verified commits/release, current implementation inventory, remaining work and next-agent prompt. The dashboard's current 1-second polling loop issues one `latest` request plus one history request per registered router on each cycle, in addition to initial/full-history effects. With the global NestJS throttle configured to 60 requests per 60 seconds, this is a strong code-supported explanation for the reported `ThrottlerException: Too Many Requests`. The dashboard GET polling does not itself execute ICMP probes; scheduled/manual backend paths execute probes separately. Consolidate dashboard reads, deduplicate refreshes, use incremental/batched history and implement 429 backoff without disabling global throttling. Review shared probe concurrency across manual and scheduled runs before claiming low-load behavior.

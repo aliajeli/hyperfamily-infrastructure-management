@@ -14,6 +14,10 @@ This is not a production-ready web deployment. Durable abuse controls, real-work
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
+## Project handoff and agent continuation
+
+The complete project history snapshot, original brief references, verified implementation baseline, outstanding work, current dashboard throttling diagnosis and next-agent execution prompt are maintained in [guideline/PROJECT_HANDOFF.md](guideline/PROJECT_HANDOFF.md). Read it before continuing development.
+
 ## ICMP monitoring
 
 The Monitoring workspace supports authenticated manual ICMP checks and two independent persistent schedules: routers and non-router devices can each be configured from 1 to 60 seconds in Settings. Continuous router monitoring runs in the Windows Service, independent of browser sessions; the non-router schedule is opt-in. Router reachability history is persisted in SQLite with a configurable 1–30 day retention. The router scheduler selects only registered devices whose type is router and whose management IPv4 address is valid, processes targets in groups of at most 25 and probes no more than five concurrently. It is independent of browser sessions and does not overlap its own runs. Router reachability history is persisted in SQLite and feeds the small trend chart on collapsed branch cards and the expanded branch timeline. Switches, clients, POS and other non-router devices are never included in the continuous router scheduler and retain latest-result status only. The non-router schedule remains opt-in and configurable from 1 to 60 seconds. ICMP checks are read-only: they do not discover devices, scan ports, poll SNMP, invoke remote management protocols or change device configuration. A missing echo reply is reported as "No reply", not proof that a device is offline.
