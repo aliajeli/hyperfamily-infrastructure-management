@@ -10,9 +10,13 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented. SNMP, Hikvision NVR integration, Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
+
+## ICMP monitoring
+
+The Monitoring workspace supports authenticated manual ICMP checks for registered device management IPv4 addresses and an opt-in persistent schedule. Scheduled checks are disabled by default and can be configured from 5 minutes to 24 hours. The service processes all registered targets in groups of at most 25 devices, with no more than five concurrent probes. Results, latency, timestamps, schedule state and last execution errors are stored in SQLite; operator schedule changes and individual probes are audited. ICMP checks are read-only: they do not discover devices, scan ports, poll SNMP, invoke remote management protocols or change device configuration. A missing echo reply is reported as "No reply", not proof that a device is offline.
 
 See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and remaining release gates.
 
