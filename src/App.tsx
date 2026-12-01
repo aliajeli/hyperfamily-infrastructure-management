@@ -252,9 +252,14 @@ return <div className="shell" data-theme={theme}><aside className="sidebar"><div
 function MonitoringPage({devices}:{devices:Device[]}) {
  const [checks,setChecks]=useState<Awaited<ReturnType<typeof api.monitoring.latest>>>([]);
  const [loading,setLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [schedule,setSchedule]=useState<{enabled:boolean;intervalMinutes:number;nextRunAt:string|null;lastRunAt:string|null;lastError:string;timeZone:string}|null>(null);
+ const [scheduleBusy,setScheduleBusy]=useState(false);
  const eligible=devices.filter(device=>device.ip.trim()!=='');
  const refresh=async()=>{try{setChecks(await api.monitoring.latest())}catch(e){setError(e instanceof Error?e.message:String(e))}};
- useEffect(()=>{void refresh()},[]);
+ const refreshSchedule=async()=>{try{setSchedule(await api.monitoring.schedule())}catch(e){setError(e instanceof Error?e.message:String(e))}};
+ useEffect(()=>{void refresh();void refreshSchedule()},[]);
+ const saveSchedule=async(enabled:boolean)=>{if(!schedule)return;setScheduleBusy(true);setError('');try{setSchedule(await api.monitoring.updateSchedule(enabled,schedule.intervalMinutes));setNotice(enabled?'Scheduled ICMP monitoring enabled.':'Scheduled ICMP monitoring disabled.')}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setScheduleBusy(false)}};
+ const saveInterval=async(value:number)=>{if(!schedule)return;setScheduleBusy(true);setError('');try{setSchedule(await api.monitoring.updateSchedule(schedule.enabled,value));setNotice('Monitoring interval saved.')}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setScheduleBusy(false)}};
  const run=async()=>{
   setLoading(true);setError('');setNotice('');
   try{
