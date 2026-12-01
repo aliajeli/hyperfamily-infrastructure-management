@@ -154,7 +154,8 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   });
   assert.equal(backupDownload.status, 200);
   const backupBytes = Buffer.from(await backupDownload.arrayBuffer());
-  assert.equal(backupBytes.subarray(0, 16).toString('ascii'), 'SQLite format 3\\0');
+  assert.equal(backupBytes.subarray(0, 15).toString('ascii'), 'SQLite format 3');
+  assert.equal(backupBytes[15], 0);
 
   assert.equal((await call('/api/v1/branches', {
     method: 'POST', origin: false, cookie, body: { name: 'Originless Branch' },
