@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.14 — Independent 1–60 second monitoring schedules and 1–30 day retention
+
+### Changed
+- Configure router and non-router ICMP schedules independently from 1 to 60 seconds; apply changes at runtime without restarting the Windows Service.
+- Exclude routers from the non-router scheduler to prevent duplicate ICMP probes.
+- Configure router-history retention from 1 to 30 days and enforce the same limits in the API, database constraints and dashboard controls.
+- Preserve schedule state and history during migration; normalize legacy intervals outside the new range safely.
+- Retain bounded batches, five concurrent probes and per-scheduler overlap protection; use a 250 ms scheduler tick so a one-second interval is schedulable.
+
+### Validation
+- Add boundary, independent-scope, migration and retention regression coverage. Windows timing and real-network acceptance remain required.
+
+
 ## 0.6.13 — Continuous router monitoring and branch trend cards
 
 ### Added

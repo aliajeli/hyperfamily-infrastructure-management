@@ -3,10 +3,10 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
-type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
+type ScheduleRow = { enabled: number; interval_seconds: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
 type HistoryRetentionRow = { days: number };
 type RouterScheduleRow = { enabled:number; interval_seconds:number; next_run_at:string|null; last_run_at:string|null; last_error:string };
-const allowedHistoryDays = [7, 30, 90, 180, 365];
+const allowedHistoryDays = Array.from({ length: 30 }, (_, index) => index + 1);
 const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
 @Injectable()
 export class MonitoringService implements OnModuleInit, OnModuleDestroy {
@@ -16,7 +16,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
   private routerScheduledRunInProgress = false;
   constructor(private readonly db: DatabaseService) {}
   onModuleInit(): void {
-    this.scheduler = setInterval(() => { void this.runScheduledCheck().catch(error => this.logger.error('Scheduled ICMP monitoring failed.', error instanceof Error ? error.stack : undefined)); void this.runScheduledRouterCheck().catch(error => this.logger.error('Scheduled router monitoring failed.', error instanceof Error ? error.stack : undefined)); }, 5_000);
+    this.scheduler = setInterval(() => { void this.runScheduledCheck().catch(error => this.logger.error('Scheduled ICMP monitoring failed.', error instanceof Error ? error.stack : undefined)); void this.runScheduledRouterCheck().catch(error => this.logger.error('Scheduled router monitoring failed.', error instanceof Error ? error.stack : undefined)); }, 250);
     this.scheduler.unref?.();
   }
   onModuleDestroy(): void { if (this.scheduler) clearInterval(this.scheduler); this.scheduler = undefined; }
@@ -32,8 +32,8 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     });
   }
   getSchedule() {
-    const row=this.db.connection.prepare('SELECT enabled,interval_minutes,next_run_at,last_run_at,last_error FROM monitoring_schedule WHERE id=1').get() as ScheduleRow;
-    return {enabled:row.enabled===1,intervalMinutes:row.interval_minutes,nextRunAt:row.next_run_at,lastRunAt:row.last_run_at,lastError:row.last_error,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'local'};
+    const row=this.db.connection.prepare('SELECT enabled,interval_seconds,next_run_at,last_run_at,last_error FROM monitoring_schedule WHERE id=1').get() as ScheduleRow;
+    return {enabled:row.enabled===1,intervalSeconds:row.interval_seconds,nextRunAt:row.next_run_at,lastRunAt:row.last_run_at,lastError:row.last_error,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'local'};
   }
   getRouterSchedule() {
     const row=this.db.connection.prepare('SELECT enabled,interval_seconds,next_run_at,last_run_at,last_error FROM monitoring_router_schedule WHERE id=1').get() as RouterScheduleRow;
@@ -41,18 +41,18 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
   }
   updateRouterSchedule(enabled: unknown, intervalSeconds: unknown, actorId: string) {
     if(typeof enabled!=='boolean') throw new BadRequestException('enabled must be a boolean.');
-    if(!Number.isInteger(intervalSeconds)||Number(intervalSeconds)<30||Number(intervalSeconds)>3600) throw new BadRequestException('intervalSeconds must be an integer between 30 and 3600.');
+    if(!Number.isInteger(intervalSeconds)||Number(intervalSeconds)<1||Number(intervalSeconds)>60) throw new BadRequestException('intervalSeconds must be an integer between 1 and 60.');
     const nextRun=enabled?new Date(Date.now()+Number(intervalSeconds)*1000).toISOString():null;
     this.db.connection.prepare("UPDATE monitoring_router_schedule SET enabled=?,interval_seconds=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalSeconds),nextRun,new Date().toISOString());
     this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.router_schedule_updated','monitoring_router_schedule','1',JSON.stringify({enabled,intervalSeconds:Number(intervalSeconds)}));
     return this.getRouterSchedule();
   }
-  updateSchedule(enabled: unknown, intervalMinutes: unknown, actorId: string) {
+  updateSchedule(enabled: unknown, intervalSeconds: unknown, actorId: string) {
     if(typeof enabled!=='boolean') throw new BadRequestException('enabled must be a boolean.');
-    if(!Number.isInteger(intervalMinutes)||Number(intervalMinutes)<5||Number(intervalMinutes)>1440) throw new BadRequestException('intervalMinutes must be an integer between 5 and 1440.');
-    const nextRun=enabled?new Date(Date.now()+Number(intervalMinutes)*60_000).toISOString():null;
-    this.db.connection.prepare("UPDATE monitoring_schedule SET enabled=?,interval_minutes=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalMinutes),nextRun,new Date().toISOString());
-    this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.schedule_updated','monitoring_schedule','1',JSON.stringify({enabled,intervalMinutes:Number(intervalMinutes)}));
+    if(!Number.isInteger(intervalSeconds)||Number(intervalSeconds)<1||Number(intervalSeconds)>60) throw new BadRequestException('intervalSeconds must be an integer between 1 and 60.');
+    const nextRun=enabled?new Date(Date.now()+Number(intervalSeconds)*1000).toISOString():null;
+    this.db.connection.prepare("UPDATE monitoring_schedule SET enabled=?,interval_seconds=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalSeconds),nextRun,new Date().toISOString());
+    this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.schedule_updated','monitoring_schedule','1',JSON.stringify({enabled,intervalSeconds:Number(intervalSeconds)}));
     return this.getSchedule();
   }
   private async runScheduledCheck(): Promise<void> {
@@ -61,17 +61,17 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     if(!schedule.enabled||!schedule.nextRunAt||Date.parse(schedule.nextRunAt)>Date.now()) return;
     this.scheduledRunInProgress=true;
     try {
-      const rows=this.db.connection.prepare("SELECT id FROM devices WHERE management_ip<>'' ORDER BY name,id").all() as {id:string}[];
+      const rows=this.db.connection.prepare("SELECT id FROM devices WHERE device_type<>'router' AND management_ip<>'' ORDER BY name,id").all() as {id:string}[];
       for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalMinutes*60_000).toISOString():null;
+      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
       this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',next_run_at=?,updated_at=? WHERE id=1").run(completedAt,nextRun,completedAt);
     } catch(error) {
       const message=error instanceof Error?error.message:'Unknown scheduled monitoring error.';
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalMinutes*60_000).toISOString():null;
+      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
       this.db.connection.prepare('UPDATE monitoring_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled ICMP monitoring run failed: '+message);
     } finally { this.scheduledRunInProgress=false; }
@@ -101,8 +101,8 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     } finally { this.routerScheduledRunInProgress=false; }
   }
   getHistoryRetention() { const row=this.db.connection.prepare('SELECT days FROM monitoring_settings WHERE id=1').get() as HistoryRetentionRow; return {days:row.days,allowedDays:allowedHistoryDays}; }
-  updateHistoryRetention(days:unknown,actorId:string) { if(!Number.isInteger(days)||!allowedHistoryDays.includes(Number(days)))throw new BadRequestException('days must be one of 7, 30, 90, 180 or 365.');this.db.connection.prepare('UPDATE monitoring_settings SET days=?,updated_at=? WHERE id=1').run(Number(days),new Date().toISOString());const cutoff=new Date(Date.now()-Number(days)*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.history_retention_updated','monitoring_settings','1',JSON.stringify({days:Number(days)}));return this.getHistoryRetention(); }
-  listRouterHistory(deviceId:string,daysValue:unknown) { const days=daysValue===undefined?this.getHistoryRetention().days:Number(daysValue);if(!Number.isInteger(days)||days<1||days>365)throw new BadRequestException('days must be an integer between 1 and 365.');if(!this.db.connection.prepare("SELECT id FROM devices WHERE id=? AND device_type='router'").get(deviceId))throw new NotFoundException('Registered router was not found.');const cutoff=new Date(Date.now()-days*86_400_000).toISOString();return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff); }
+  updateHistoryRetention(days:unknown,actorId:string) { if(!Number.isInteger(days)||Number(days)<1||Number(days)>30)throw new BadRequestException('days must be an integer between 1 and 30.');this.db.connection.prepare('UPDATE monitoring_settings SET days=?,updated_at=? WHERE id=1').run(Number(days),new Date().toISOString());const cutoff=new Date(Date.now()-Number(days)*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.history_retention_updated','monitoring_settings','1',JSON.stringify({days:Number(days)}));return this.getHistoryRetention(); }
+  listRouterHistory(deviceId:string,daysValue:unknown) { const days=daysValue===undefined?this.getHistoryRetention().days:Number(daysValue);if(!Number.isInteger(days)||days<1||days>30)throw new BadRequestException('days must be an integer between 1 and 30.');if(!this.db.connection.prepare("SELECT id FROM devices WHERE id=? AND device_type='router'").get(deviceId))throw new NotFoundException('Registered router was not found.');const cutoff=new Date(Date.now()-days*86_400_000).toISOString();return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff); }
   listLatest() {
     return this.db.connection.prepare('SELECT m.device_id,d.name AS device_name,d.management_ip,b.name AS branch_name,m.result,m.latency_ms,m.checked_at,m.detail FROM monitoring_checks m JOIN devices d ON d.id=m.device_id JOIN branches b ON b.id=d.branch_id ORDER BY m.checked_at DESC,b.name,d.name').all();
   }

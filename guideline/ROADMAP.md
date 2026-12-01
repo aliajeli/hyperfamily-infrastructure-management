@@ -11,7 +11,7 @@
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
 | 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
-| 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, configurable interval and durable history added; visual and Windows acceptance pending |
+| 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, independent 1–60 second router/non-router schedules and 1–30 day history retention added; visual and Windows acceptance pending |
 | 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 

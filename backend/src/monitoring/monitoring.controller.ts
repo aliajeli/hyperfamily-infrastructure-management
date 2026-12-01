@@ -15,6 +15,6 @@ export class MonitoringController {
   @Get('router-schedule') routerSchedule(){return this.monitoring.getRouterSchedule();}
   @Put('router-schedule') updateRouterSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds'],['enabled']);return this.monitoring.updateRouterSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
   @Get('schedule') schedule(){return this.monitoring.getSchedule();}
-  @Put('schedule') updateSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalMinutes'],['enabled']);return this.monitoring.updateSchedule(input.enabled,input.intervalMinutes,this.actor(req));}
+  @Put('schedule') updateSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds'],['enabled']);return this.monitoring.updateSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
   @Post('check') check(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['deviceIds']);return this.monitoring.checkRegisteredDevices(input.deviceIds,this.actor(req));}
 }
