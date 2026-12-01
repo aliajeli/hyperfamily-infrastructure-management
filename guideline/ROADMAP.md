@@ -9,7 +9,8 @@
 | 1E | Legacy database backup/import/reconciliation | IMPLEMENTED FOUNDATION; automated migration tests pass; workstation reconciliation acceptance pending |
 | 1F | Version-managed host-local web installer and operational data protection | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; daily/manual verified backup added; restore acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
-| 2 | Monitoring engine and approved device integrations | TODO |
+| 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
+| 2B | Scheduled monitoring, SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
 ## Browser UI and interaction design

@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS monitoring_checks (device_id TEXT PRIMARY KEY REFERENCES devices(id) ON UPDATE CASCADE ON DELETE CASCADE,result TEXT NOT NULL CHECK (result IN ('reachable','unreachable','error')),latency_ms INTEGER,checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_monitoring_checks_checked_at ON monitoring_checks(checked_at DESC);

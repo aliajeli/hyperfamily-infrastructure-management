@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.8 — Manual ICMP monitoring foundation
+
+### Added
+- Add authenticated, on-demand ICMP reachability checks for registered device management IPv4 addresses only.
+- Limit each run to 25 registered targets and execute bounded batches without shell invocation.
+- Persist the latest result, timestamp, latency and diagnostic detail per device; record each check in the audit ledger.
+- Replace the Monitoring page's simulated ICMP card with real results and explicit warnings about ICMP filtering.
+
+### Safety
+- No network discovery, port scanning, SNMP, SSH, Telnet, MikroTik API, NVR API or remote configuration is enabled.
+- A missing ICMP reply is reported as no reply, not definitive device-offline status.
+- The backend listener remains loopback-only; LAN access is still gated on security acceptance.
+
+
+
 ## 0.6.7 — Offline backup recovery rehearsal
 
 ### Added

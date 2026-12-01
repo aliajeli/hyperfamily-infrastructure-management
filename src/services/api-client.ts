@@ -37,6 +37,10 @@ export const api = {
     update: (id: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(id), json('PATCH', input)),
     remove: (id: string) => request<{ success: boolean }>('/api/v1/devices/' + encodeURIComponent(id), json('DELETE')),
   },
+  monitoring: {
+    latest: () => request<{device_id:string;device_name:string;management_ip:string;branch_name:string;result:'reachable'|'unreachable'|'error';latency_ms:number|null;checked_at:string;detail:string}[]>('/api/v1/monitoring/latest'),
+    check: (deviceIds?: string[]) => request<{checked:number;message?:string;results:{deviceId:string;deviceName:string;ipAddress:string;result:'reachable'|'unreachable'|'error';latencyMs:number|null;checkedAt:string;detail:string}[]}>('/api/v1/monitoring/check', json('POST', deviceIds ? {deviceIds} : {})),
+  },
   updates: {
     check: (channel: string) => request<{state:string;channel:string;currentVersion:string;version:string;message:string;size:number;packageType:'delta'|'full'|null;baseVersion?:string;releaseUrl:string}>('/api/v1/updates/check?channel='+encodeURIComponent(channel)),
     status: () => request<{state:string;channel?:string;version?:string;message?:string;phase?:string;packageType?:'delta'|'full';baseVersion?:string;percent?:number;transferredBytes?:number;totalBytes?:number;bytesPerSecond?:number;releaseUrl?:string}>('/api/v1/updates/status'),

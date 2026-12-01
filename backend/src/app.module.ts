@@ -9,6 +9,7 @@ import { OriginGuard } from './common/origin.guard';
 import { SecurityHeadersMiddleware } from './common/security-headers.middleware';
 import { UpdatesModule } from './updates/updates.module';
 import { BackupsModule } from './backups/backups.module';
+import { MonitoringModule } from './monitoring/monitoring.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { BackupsModule } from './backups/backups.module';
     InventoryModule,
     UpdatesModule,
     BackupsModule,
+    MonitoringModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],

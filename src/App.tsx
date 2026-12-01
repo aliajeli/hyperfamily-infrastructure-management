@@ -250,17 +250,40 @@ return <div className="shell" data-theme={theme}><aside className="sidebar"><div
 {toast&&<div className="toast" role="status" aria-live="polite" aria-atomic="true"><CheckCircle2 size={16}/>{toast}</div>}</div>}
 
 function MonitoringPage({devices}:{devices:Device[]}) {
- const online=devices.filter(d=>d.status==='Online').length;
- const attention=devices.filter(d=>d.status==='Warning'||d.status==='Offline').length;
- const checks=[{name:'ICMP availability',desc:'Simulated reachability status',state:'Healthy',target:'All registered devices'},{name:'SNMP polling',desc:'Simulated interface and system metrics',state:'Healthy',target:'Routers and switches'},{name:'Windows Agent heartbeat',desc:'Simulated endpoint heartbeat',state:'Attention',target:'Checkout and client endpoints'},{name:'NVR connectivity',desc:'Simulated recorder status',state:'Attention',target:'CCTV recorders'}];
- return <><div className="metrics">
- <Metric title="Monitored devices" value={String(devices.length).padStart(2,'0')} detail="Demo inventory" icon={<Activity/>} color="teal" change="DEMO"/>
- <Metric title="Healthy" value={String(online).padStart(2,'0')} detail="Simulated normal state" icon={<CheckCircle2/>} color="green" change="Mock data"/>
- <Metric title="Attention" value={String(attention).padStart(2,'0')} detail="Warning or offline" icon={<AlertTriangle/>} color="orange" change="Demo state"/>
- <Metric title="Polling interval" value="60s" detail="Illustrative setting" icon={<Clock/>} color="blue" change="DEMO"/>
- </div><section className="panel table-panel"><div className="panel-head"><div><h3>Monitoring checks</h3><p>Configured checks and simulated health state <em>DEMO</em></p></div><span className="pill ok">Simulation active</span></div>
- <div className="table-scroll"><table><thead><tr><th>CHECK</th><th>TARGET</th><th>STATUS</th><th>LAST CHECK</th><th>INTERVAL</th></tr></thead><tbody>{checks.map(c=><tr key={c.name}><td><div className="device"><span><Activity/></span><div><b>{c.name}</b><small>{c.desc}</small></div></div></td><td>{c.target}</td><td><label className={'pill '+(c.state==='Healthy'?'online':'warning')}><i/>{c.state}</label></td><td>Just now</td><td>60 seconds</td></tr>)}</tbody></table></div></section>
- <div className="demo"><ShieldCheck size={18}/><div><b>Simulation only</b><small>These checks display sample states. No ICMP, SNMP, Agent, or NVR request is sent.</small></div><span>DEMO</span></div></>;
+ const [checks,setChecks]=useState<Awaited<ReturnType<typeof api.monitoring.latest>>>([]);
+ const [loading,setLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const eligible=devices.filter(device=>device.ip.trim()!=='');
+ const refresh=async()=>{try{setChecks(await api.monitoring.latest())}catch(e){setError(e instanceof Error?e.message:String(e))}};
+ useEffect(()=>{void refresh()},[]);
+ const run=async()=>{
+  setLoading(true);setError('');setNotice('');
+  try{
+   if(eligible.length>25)throw new Error('A single check is limited to 25 devices. Reduce the number of registered devices with management IPs before running the check.');
+   const result=await api.monitoring.check();
+   setNotice(result.message||('ICMP check completed for '+result.checked+' registered device(s).'));
+   await refresh();
+  }catch(e){setError(e instanceof Error?e.message:String(e))}
+  finally{setLoading(false)}
+ };
+ const reachable=checks.filter(c=>c.result==='reachable').length;
+ const unreachable=checks.filter(c=>c.result==='unreachable').length;
+ const errors=checks.filter(c=>c.result==='error').length;
+ const lastRun=checks.length?checks.reduce((latest,item)=>item.checked_at>latest?item.checked_at:latest,''):'';
+ return <>
+  <div className="panel monitoring-toolbar"><div><h3>ICMP reachability</h3><p>Manually test registered management IPs only. No discovery, SNMP polling or configuration changes.</p></div><button className="btn primary" onClick={run} disabled={loading||eligible.length===0||eligible.length>25}><Activity size={15}/>{loading?'Checking…':'Run ICMP check'}</button></div>
+  {error&&<div className="warning-note" role="alert"><AlertTriangle size={15}/>{error}</div>}
+  {notice&&<div className="demo" role="status"><CheckCircle2 size={15}/><div><b>Check completed</b><small>{notice}</small></div></div>}
+  <div className="metrics">
+   <Metric title="Registered targets" value={String(eligible.length)} detail="With management IPv4" icon={<HardDrive/>} color="teal" change="Inventory"/>
+   <Metric title="Reachable" value={String(reachable)} detail="ICMP echo reply received" icon={<CheckCircle2/>} color="green" change="Latest result"/>
+   <Metric title="No reply" value={String(unreachable)} detail="May be filtered by firewall" icon={<AlertTriangle/>} color="orange" change="Latest result"/>
+   <Metric title="Probe errors" value={String(errors)} detail="Local probe execution errors" icon={<ShieldAlert/>} color="blue" change="Latest result"/>
+  </div>
+  <section className="panel table-panel"><div className="panel-head"><div><h3>Latest reachability results</h3><p>{lastRun?'Latest check: '+new Date(lastRun).toLocaleString():'No ICMP checks have been run yet'}</p></div><button className="btn ghost" onClick={refresh} disabled={loading}><RefreshCw size={14}/> Refresh</button></div>
+   <div className="table-scroll"><table><thead><tr><th>DEVICE</th><th>BRANCH</th><th>IP ADDRESS</th><th>RESULT</th><th>LATENCY</th><th>CHECKED AT</th></tr></thead><tbody>{checks.map(item=><tr key={item.device_id}><td><b>{item.device_name}</b></td><td>{item.branch_name}</td><td><code>{item.management_ip}</code></td><td><label className={'pill '+(item.result==='reachable'?'online':item.result==='unreachable'?'warning':'maintenance')}><i/>{item.result==='reachable'?'Reachable':item.result==='unreachable'?'No reply':'Probe error'}</label></td><td>{item.latency_ms===null?'—':item.latency_ms+' ms'}</td><td>{new Date(item.checked_at).toLocaleString()}</td></tr>)}</tbody></table>{checks.length===0&&<div className="empty">No results yet. Run an ICMP check to create the first measurement.</div>}</div>
+  </section>
+  <div className="demo"><ShieldCheck size={18}/><div><b>Read-only network probe</b><small>One ICMP echo request per registered IPv4 target. A missing reply does not prove a device is offline; network policy may block ICMP.</small></div><span>MANUAL</span></div>
+ </>;
 }
 function JobsPage({jobs,onRun}:{jobs:DemoJob[];onRun:()=>void}) {
  return <section className="panel table-panel"><div className="panel-head"><div><h3>Background job center</h3><p>Review queued and completed demo operations <em>DEMO</em></p></div><button className="btn primary" onClick={onRun}><Play size={14}/> Run demo job</button></div>

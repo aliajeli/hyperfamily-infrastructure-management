@@ -101,3 +101,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Backup recovery rehearsal failed; keep the liv
 ~~~
 
 Add --keep-recovered only when you intentionally want to retain the isolated validation copy for further inspection.
+
+
+## Manual ICMP monitoring
+
+The Monitoring workspace can run one ICMP echo request against each registered device management IPv4 address (up to 25 targets per run). Results are persisted per device with timestamp, measured response time when available, and a clear no-reply/error distinction. Each check is audit logged. A no-reply result is not proof that the device is offline because ICMP may be filtered.
+
+This is an on-demand, read-only probe. It does not discover hosts, scan ports, poll SNMP, connect to routers/NVRs, or change device configuration. The backend remains bound to loopback; LAN monitoring is not enabled.
