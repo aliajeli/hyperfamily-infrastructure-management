@@ -16,7 +16,7 @@ The production product is a browser-only LAN web application. The operator insta
 - Windows CI validates clean install, failed upgrade rollback, backend/database health, browser entry point and uninstall data preservation.
 - Windows CI also validates child-process supervision/restart, automatic startup configuration, graceful service stop and a subsequent clean service restart.
 - An explicit legacy SQLite import utility creates and validates a consistent backup, imports inventory and audit history transactionally, checks counts/foreign keys and records an idempotency marker. The source database remains untouched.
-- An operational backup service creates online SQLite snapshots, validates integrity and foreign keys, records SHA-256 manifests, retains the 30 newest snapshots, and exposes authenticated list/create/download endpoints. Downloads are rehashed before being sent.
+- An operational backup service creates online SQLite snapshots, validates integrity and foreign keys, records SHA-256 manifests, retains the 30 newest snapshots, and exposes authenticated list/create/preview/download endpoints. Every preview and download rechecks the SHA-256; previews use a read-only SQLite connection and fixed SELECT queries.
 
 ## Versioned release deployment
 
@@ -54,3 +54,8 @@ The update status file is shared by the API process and the installer helper. Th
 ## Operational backup lifecycle
 
 Backup files are stored under the database's ProgramData directory in a separate `backups` folder, never in an immutable application release. The service creates an initial snapshot when none exists and checks every 15 minutes for a due 02:00 local-time daily snapshot. It uses SQLite's online backup API so normal reads and writes can continue. Before publishing a snapshot manifest, it validates SQLite integrity, foreign keys and inventory row counts, then records the file size and SHA-256 digest. The 30 newest valid snapshots are retained. The authenticated browser API exposes list/create/download only; download rechecks the digest. Restore is intentionally an offline operation and is not exposed as an HTTP endpoint.
+
+
+## Backup snapshot inspection
+
+The Settings page can inspect a verified snapshot without asking Windows to associate the downloaded `.sqlite` file with a desktop application. The authenticated preview endpoint verifies the file hash, SQLite integrity, foreign keys, schema version and inventory row counts, then opens the snapshot read-only and returns only branch, device and manual switch-port inventory. Preview tables are capped at 100 rows per record family and disclose truncation; the downloaded file remains the complete SQLite database. No arbitrary SQL, write path, restore or database replacement endpoint is available.

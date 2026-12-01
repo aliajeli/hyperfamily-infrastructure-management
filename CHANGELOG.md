@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.6 — Read-only backup inspection
+
+### Added
+- Inspect verified SQLite backup snapshots directly in the browser Settings page without installing a separate database viewer.
+- Display saved branches, devices and switch-port records with manifest counts and schema version.
+- Recheck SHA-256, SQLite integrity, foreign keys, schema version and row counts before showing snapshot contents.
+- Limit each preview table to the first 100 rows and explicitly indicate when a section is truncated; the downloaded database remains complete.
+- Add authenticated preview API coverage and regression tests for snapshot content and tamper rejection.
+
+### Safety
+- Preview uses a read-only SQLite connection and fixed SELECT queries only.
+- No backup import, overwrite, restore, SQL console or arbitrary table query is exposed.
+
+
 ## 0.6.5 — Operational SQLite backups
 
 ### Added

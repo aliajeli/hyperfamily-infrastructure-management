@@ -88,3 +88,10 @@ Status: IMPLEMENTED FOUNDATION. The generic API-wide NestJS throttle remains pro
 The service now creates a consistent SQLite online backup automatically when no snapshot exists, then checks every 15 minutes whether the daily 02:00 workstation-local snapshot is due. It stores snapshots outside immutable releases under the ProgramData infrastructure directory and retains the 30 newest valid backups. Every snapshot is opened read-only and checked with SQLite integrity and foreign-key checks before a SHA-256 manifest is committed. The authenticated Settings UI supports manual backup creation, inventory-count visibility, listing and download; the service rechecks file size and SHA-256 before every download. A failed or modified backup is not offered for download.
 
 Status: IMPLEMENTED FOUNDATION. Browser restore is deliberately unavailable. Offline restore, database replacement/recovery, post-restore health and data-count reconciliation must be tested on a disposable Windows workstation before production use.
+
+
+## Read-only backup inspection increment
+
+The Settings workspace now exposes an authenticated preview action for each retained SQLite snapshot. The service revalidates the manifest hash, SQLite integrity and foreign keys, schema version and inventory counts before opening the file read-only. It returns explicit branch, device and switch-port records through fixed queries; each table is capped at 100 rows and reports truncation. No arbitrary SQL, import or restore operation is exposed.
+
+Status: IMPLEMENTED FOUNDATION. Automated unit and HTTP tests cover preview contents, authentication, immutable point-in-time data and tamper rejection. Full offline restore and real Windows workstation recovery acceptance remain open.

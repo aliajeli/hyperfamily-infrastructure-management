@@ -23,6 +23,11 @@ export class BackupsController {
     return { backup };
   }
 
+  @Get(':id/preview')
+  preview(@Param('id') id: string) {
+    return this.backups.getBackupPreview(id);
+  }
+
   @Get(':id/download')
   async download(@Param('id') id: string, @Res() response: Response): Promise<void> {
     const file = await this.backups.getVerifiedBackupFile(id);

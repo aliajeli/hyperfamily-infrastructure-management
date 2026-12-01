@@ -57,6 +57,14 @@ export const api = {
       schemaVersion: string; trigger: 'automatic' | 'manual';
       recordCounts: { branches: number; devices: number; switchPorts: number };
     } }>('/api/v1/backups', json('POST', {})),
+    preview: (id: string) => request<{
+      id: string; createdAt: string; schemaVersion: string; integrity: 'ok';
+      recordCounts: { branches: number; devices: number; switchPorts: number };
+      branches: { id: string; name: string; warehouseId: string; manager: string; managerPhone: string; deputy: string; deputyPhone: string; links: [string, string, string] }[];
+      devices: { id: string; branchName: string; parentDeviceName: string | null; type: string; name: string; hostname: string; vendor: string; model: string; managementIp: string; macAddress: string; managementVlan: number | null; location: string; status: string; notes: string }[];
+      switchPorts: { id: string; deviceName: string; branchName: string; portNumber: number; name: string; status: string; vlanId: number | null; ipAddress: string; details: string; source: string }[];
+      truncated: { branches: boolean; devices: boolean; switchPorts: boolean };
+    }>('/api/v1/backups/' + encodeURIComponent(id) + '/preview'),
     downloadUrl: (id: string) => '/api/v1/backups/' + encodeURIComponent(id) + '/download',
   },
   ports: {

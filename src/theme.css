@@ -604,3 +604,33 @@ footer {color:var(--hf-muted)}
   color: var(--hf-muted);
   font-size: 10px;
 }
+
+
+/* Read-only SQLite backup inspection inside Settings. */
+.backup-row-actions {display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.backup-file-note {display:flex;flex-direction:column;gap:5px;margin:12px 0;padding:12px 14px;border:1px solid var(--hf-border);border-radius:10px;background:var(--hf-surface-soft)}
+.backup-file-note b {color:var(--hf-text);font-size:11px}
+.backup-file-note span {color:var(--hf-muted);font-size:10px;line-height:1.6}
+.backup-preview {margin-top:16px;padding:14px;border:1px solid var(--hf-border);border-radius:12px;background:var(--hf-surface)}
+.backup-preview-header,.backup-preview-controls {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.backup-preview-header h4 {margin:0;color:var(--hf-text);font-size:13px}
+.backup-preview-header p {margin:5px 0 0;color:var(--hf-muted);font-size:9px}
+.backup-preview-controls {justify-content:flex-end}
+.backup-integrity {display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid var(--hf-border);border-radius:20px;color:var(--hf-brand-strong);font-size:9px;font-weight:750}
+.backup-preview-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.backup-preview-stats>div {padding:10px 12px;border:1px solid var(--hf-border);border-radius:9px;background:var(--hf-surface-soft)}
+.backup-preview-stats small,.backup-preview-stats b {display:block}
+.backup-preview-stats small {color:var(--hf-muted);font-size:8px;font-weight:800;letter-spacing:.6px}
+.backup-preview-stats b {margin-top:5px;color:var(--hf-text);font-size:17px;font-variant-numeric:tabular-nums}
+.backup-preview-section {margin-top:16px}
+.backup-preview-section h5 {display:flex;align-items:center;gap:8px;margin:0 0 8px;color:var(--hf-text);font-size:11px}
+.backup-preview-section h5 span {padding:2px 6px;border-radius:20px;background:var(--hf-surface-soft);color:var(--hf-muted);font-size:9px}
+.backup-preview-section .table-scroll {max-height:280px;overflow:auto;border:1px solid var(--hf-border);border-radius:8px}
+.backup-preview-section th {position:sticky;top:0;background:var(--hf-surface-soft)}
+.backup-preview-note {margin:6px 0 0;color:var(--hf-muted);font-size:9px}
+@media(max-width:600px) {
+  .backup-preview {padding:10px}
+  .backup-preview-stats {grid-template-columns:1fr}
+  .backup-preview-header {align-items:flex-start}
+  .backup-row-actions {justify-content:flex-start}
+}

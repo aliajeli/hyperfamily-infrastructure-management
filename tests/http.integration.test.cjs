@@ -142,6 +142,15 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   assert.equal(backupCreated.body.backup.trigger, 'manual');
   assert.equal(backupCreated.body.backup.recordCounts.branches, 0);
   const backupId = backupCreated.body.backup.id;
+  assert.equal((await call('/api/v1/backups/' + encodeURIComponent(backupId) + '/preview')).status, 401);
+
+  const backupPreview = await call('/api/v1/backups/' + encodeURIComponent(backupId) + '/preview', { cookie });
+  assert.equal(backupPreview.status, 200);
+  assert.equal(backupPreview.body.integrity, 'ok');
+  assert.deepEqual(backupPreview.body.recordCounts, { branches: 0, devices: 0, switchPorts: 0 });
+  assert.deepEqual(backupPreview.body.branches, []);
+  assert.deepEqual(backupPreview.body.devices, []);
+  assert.deepEqual(backupPreview.body.switchPorts, []);
 
   const backupList = await call('/api/v1/backups', { cookie });
   assert.equal(backupList.status, 200);

@@ -39,6 +39,28 @@ export interface BackupRecord {
   };
 }
 
+export interface BackupPreview {
+  id: string;
+  createdAt: string;
+  schemaVersion: string;
+  integrity: 'ok';
+  recordCounts: BackupRecord['recordCounts'];
+  branches: Array<{
+    id: string; name: string; warehouseId: string; manager: string; managerPhone: string;
+    deputy: string; deputyPhone: string; links: [string, string, string];
+  }>;
+  devices: Array<{
+    id: string; branchName: string; parentDeviceName: string | null; type: string; name: string;
+    hostname: string; vendor: string; model: string; managementIp: string; macAddress: string;
+    managementVlan: number | null; location: string; status: string; notes: string;
+  }>;
+  switchPorts: Array<{
+    id: string; deviceName: string; branchName: string; portNumber: number; name: string;
+    status: string; vlanId: number | null; ipAddress: string; details: string; source: string;
+  }>;
+  truncated: { branches: boolean; devices: boolean; switchPorts: boolean };
+}
+
 interface BackupManifest extends BackupRecord {
   format: 'sqlite';
   fileName: string;
@@ -241,6 +263,102 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException('Backup SHA-256 verification failed. The file was not downloaded.');
     }
     return { path: filePath, fileName: manifest.fileName };
+  }
+
+  async getBackupPreview(id: string): Promise<BackupPreview> {
+    const file = await this.getVerifiedBackupFile(id);
+    const manifest = this.readManifest(join(this.backupDirectory, `${id}.json`));
+    if (!manifest || manifest.id !== id) throw new NotFoundException('Backup was not found.');
+
+    const previewLimit = 100;
+    let snapshot: Database.Database | undefined;
+    try {
+      snapshot = new Database(file.path, { readonly: true, fileMustExist: true });
+      snapshot.pragma('query_only = ON');
+
+      const integrity = snapshot.pragma('integrity_check', { simple: true }) as string;
+      const foreignKeyViolations = snapshot.pragma('foreign_key_check') as unknown[];
+      if (integrity !== 'ok' || foreignKeyViolations.length > 0) {
+        throw new ServiceUnavailableException('The selected backup failed SQLite integrity validation.');
+      }
+
+      const migration = snapshot.prepare(
+        'SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1',
+      ).get() as { version: string } | undefined;
+      if (!migration || migration.version !== manifest.schemaVersion) {
+        throw new ServiceUnavailableException('The backup schema does not match its verified manifest.');
+      }
+
+      const recordCounts = {
+        branches: (snapshot.prepare('SELECT COUNT(*) AS count FROM branches').get() as { count: number }).count,
+        devices: (snapshot.prepare('SELECT COUNT(*) AS count FROM devices').get() as { count: number }).count,
+        switchPorts: (snapshot.prepare('SELECT COUNT(*) AS count FROM device_ports').get() as { count: number }).count,
+      };
+      if (
+        recordCounts.branches !== manifest.recordCounts.branches ||
+        recordCounts.devices !== manifest.recordCounts.devices ||
+        recordCounts.switchPorts !== manifest.recordCounts.switchPorts
+      ) {
+        throw new ServiceUnavailableException('The backup inventory counts do not match its verified manifest.');
+      }
+
+      const branchRows = snapshot.prepare(`
+        SELECT id, name, warehouse_id AS warehouseId, manager_name AS manager,
+               manager_phone AS managerPhone, deputy_name AS deputy, deputy_phone AS deputyPhone,
+               link_1 AS link1, link_2 AS link2, link_3 AS link3
+        FROM branches ORDER BY name, id LIMIT ?
+      `).all(previewLimit + 1) as Array<{
+        id: string; name: string; warehouseId: string; manager: string; managerPhone: string;
+        deputy: string; deputyPhone: string; link1: string; link2: string; link3: string;
+      }>;
+
+      const deviceRows = snapshot.prepare(`
+        SELECT d.id, d.device_type AS type, d.name, d.hostname, d.vendor, d.model,
+               d.management_ip AS managementIp, d.mac_address AS macAddress,
+               d.management_vlan AS managementVlan, d.location, d.status, d.notes,
+               b.name AS branchName, parent.name AS parentDeviceName
+        FROM devices d
+        INNER JOIN branches b ON b.id = d.branch_id
+        LEFT JOIN devices parent ON parent.id = d.parent_device_id
+        ORDER BY b.name, d.device_type, d.name, d.id LIMIT ?
+      `).all(previewLimit + 1) as BackupPreview['devices'];
+
+      const portRows = snapshot.prepare(`
+        SELECT p.id, d.name AS deviceName, b.name AS branchName,
+               p.port_number AS portNumber, p.name, p.status, p.vlan_id AS vlanId,
+               p.ip_address AS ipAddress, p.details, p.source
+        FROM device_ports p
+        INNER JOIN devices d ON d.id = p.device_id
+        INNER JOIN branches b ON b.id = d.branch_id
+        ORDER BY b.name, d.name, p.port_number, p.id LIMIT ?
+      `).all(previewLimit + 1) as BackupPreview['switchPorts'];
+
+      return {
+        id: manifest.id,
+        createdAt: manifest.createdAt,
+        schemaVersion: manifest.schemaVersion,
+        integrity: 'ok',
+        recordCounts,
+        branches: branchRows.slice(0, previewLimit).map((row) => ({
+          id: row.id, name: row.name, warehouseId: row.warehouseId, manager: row.manager,
+          managerPhone: row.managerPhone, deputy: row.deputy, deputyPhone: row.deputyPhone,
+          links: [row.link1, row.link2, row.link3],
+        })),
+        devices: deviceRows.slice(0, previewLimit),
+        switchPorts: portRows.slice(0, previewLimit),
+        truncated: {
+          branches: branchRows.length > previewLimit,
+          devices: deviceRows.length > previewLimit,
+          switchPorts: portRows.length > previewLimit,
+        },
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof ServiceUnavailableException) throw error;
+      this.logger.warn(`Could not preview backup ${id}: ${error instanceof Error ? error.message : 'unknown error'}`);
+      throw new ServiceUnavailableException('The selected backup could not be opened safely.');
+    } finally {
+      snapshot?.close();
+    }
   }
 
   private get backupDirectory(): string {

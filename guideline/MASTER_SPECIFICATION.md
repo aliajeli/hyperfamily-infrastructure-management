@@ -60,3 +60,8 @@ Not complete: real-workstation legacy DB import/reconciliation and backup restor
 ## Operational safety boundary
 
 No real discovery, ICMP, SNMP, SSH/Telnet, RDP, Winbox, MikroTik API, Hikvision ISAPI, endpoint Agent deployment or remote commands until a dedicated implementation, authorization model and integration tests are accepted.
+
+
+## Backup inspection behavior
+
+The browser Settings page must allow an authenticated administrator to inspect verified SQLite backup snapshots without installing a desktop database viewer. The preview may expose only the approved inventory tables (branches, devices and manually maintained switch ports), using a read-only connection and fixed queries. Before preview, the service must verify the snapshot SHA-256, SQLite integrity, foreign keys, schema version and inventory counts. Each result family is limited to 100 preview rows with a truncation indicator. The full database remains downloadable for offline recovery. Browser restore, arbitrary SQL and database mutation are explicitly out of scope until separate recovery controls and acceptance tests are approved.
