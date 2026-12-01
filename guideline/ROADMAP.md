@@ -11,7 +11,7 @@
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
 | 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
-| 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; branch/router and checkout status, router-only durable history, selectable retention and branch drill-down added; visual and Windows acceptance pending |
+| 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, configurable interval and durable history added; visual and Windows acceptance pending |
 | 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
@@ -118,3 +118,13 @@ Status: IMPLEMENTED FOUNDATION. Automated tests prove successful isolated recove
 
 The next scheduled execution is now calculated from the completion time of the current run. If an operator changes the interval while a run is in progress, the new interval is used; if the operator disables scheduling, completion does not re-enable it. Failed attempts also receive a completion timestamp, bounded error detail and a retry time based on the current schedule. Automated regression tests cover interval changes and disable-during-run behavior.
 \n\n## Branch connectivity and router history (0.6.12)\n\nThe dashboard presents selectable branch connectivity cards with latest ICMP results for registered routers and checkout/POS devices. Selecting a branch opens a larger router reachability timeline and a current-status list for all equipment. Only routers receive historical samples; other devices retain latest-result status only. Router history retention is configurable to 7, 30, 90, 180 or 365 days and persists in SQLite. Dashboard result data refreshes every 30 seconds; actual probes continue to follow the opt-in scheduled monitoring policy or an explicit branch check. Page refresh does not trigger network probes.\n\nStatus: IMPLEMENTED FOUNDATION. Validate chart and drill-down on a Windows workstation with real router/POS inventory. Keep scheduled monitoring opt-in and the listener loopback-only.\n
+
+## Continuous router monitoring and branch trends (0.6.13)
+
+- A separate persistent router scheduler runs in the Windows Service, enabled by default with a 60-second interval configurable from 30 seconds to one hour in Settings.
+- Only registered router records with valid management IPv4 addresses are probed. Non-router devices are excluded from this continuous scheduler.
+- Runs are overlap-protected, processed in batches of 25 with at most five concurrent probes, and persist last/next-run state, bounded errors and audit events.
+- Collapsed branch cards display a compact sparkline from real router history; selecting a card opens the larger timeline and current equipment status.
+- Existing opt-in all-device scheduled ICMP checks remain a separate feature. Listener remains loopback-only.
+
+Status: IMPLEMENTED IN SOURCE; automated CI and Windows workstation acceptance required before treating the increment as validated.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.13 — Continuous router monitoring and branch trend cards
+
+### Added
+- Add a persistent router-only monitoring schedule, enabled by default at 60 seconds and configurable from 30 seconds to one hour in Settings.
+- Keep the existing opt-in all-device ICMP schedule independent; router polling never probes switches, clients, POS or other device types.
+- Run router checks from the Windows Service with overlap protection, batches of 25, at most five concurrent probes, durable last/next-run status and audit events.
+- Add real-data router sparklines to collapsed branch cards and retain the larger history chart in the expanded branch detail.
+- Keep non-router equipment limited to its latest reachability result and preserve configurable router-history retention.
+
 ## 0.6.12 — Branch connectivity and router history
 
 ### Added
