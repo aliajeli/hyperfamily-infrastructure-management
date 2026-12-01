@@ -66,6 +66,8 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
     };
   }
 
+  assert.equal((await call('/api/v1/backups')).status, 401);
+
   const status = await call('/api/v1/auth/bootstrap-status');
   assert.equal(status.status, 200);
   assert.deepEqual(status.body, { initialized: false });
@@ -132,6 +134,27 @@ test('HTTP authentication, origin enforcement and inventory lifecycle', async t 
   const me = await call('/api/v1/auth/me', { cookie });
   assert.equal(me.status, 200);
   assert.equal(me.body.username, 'admin');
+
+  const backupCreated = await call('/api/v1/backups', {
+    method: 'POST', cookie, body: {},
+  });
+  assert.equal(backupCreated.status, 201);
+  assert.equal(backupCreated.body.backup.trigger, 'manual');
+  assert.equal(backupCreated.body.backup.recordCounts.branches, 0);
+  const backupId = backupCreated.body.backup.id;
+
+  const backupList = await call('/api/v1/backups', { cookie });
+  assert.equal(backupList.status, 200);
+  assert.equal(backupList.body.items.some(item => item.id === backupId), true);
+  assert.equal(backupList.body.schedule.localTime, '02:00');
+
+  const backupDownload = await fetch(baseUrl + '/api/v1/backups/' + encodeURIComponent(backupId) + '/download', {
+    headers: { cookie },
+    cache: 'no-store',
+  });
+  assert.equal(backupDownload.status, 200);
+  const backupBytes = Buffer.from(await backupDownload.arrayBuffer());
+  assert.equal(backupBytes.subarray(0, 16).toString('ascii'), 'SQLite format 3\\0');
 
   assert.equal((await call('/api/v1/branches', {
     method: 'POST', origin: false, cookie, body: { name: 'Originless Branch' },

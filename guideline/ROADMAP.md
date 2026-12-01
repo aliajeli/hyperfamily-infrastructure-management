@@ -7,7 +7,7 @@
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
 | 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; CI verifies install, rollback, child-process recovery, graceful stop and restart |
 | 1E | Legacy database backup/import/reconciliation | IMPLEMENTED FOUNDATION; automated migration tests pass; workstation reconciliation acceptance pending |
-| 1F | Version-managed host-local web installer | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; operational acceptance remains |
+| 1F | Version-managed host-local web installer and operational data protection | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; daily/manual verified backup added; restore acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2 | Monitoring engine and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
@@ -26,7 +26,7 @@ The .NET 8 Windows Service supervises the Node backend, serves the staged browse
 
 The versioned installer copies a payload to a unique staging directory, validates required files, promotes it by same-volume rename to releases/<version>, and invokes the service installer. Existing version directories are never overwritten. SCM's service executable path is the source of truth; active-release.json is informational and updated atomically after health acceptance. Failed candidate directories are retained for diagnosis. Automatic release pruning is not enabled.
 
-This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable API-wide rate limiting (the generic global throttle remains process-local), real-workstation legacy data reconciliation, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
+This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable API-wide rate limiting (the generic global throttle remains process-local), real-workstation legacy data reconciliation, offline backup restore acceptance, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
 ## Browser-only delivery sequence
 
@@ -81,3 +81,10 @@ The Windows Service now redacts common credential patterns from captured helper 
 The bootstrap and login endpoints now enforce separate SQLite-backed fixed-window limits per socket source address: five login attempts per 15 minutes and five bootstrap attempts per hour. The persisted bucket identifier is a SHA-256 digest of the route scope and normalized socket address; raw addresses are not written to the database, and forwarded headers are not trusted. Expired buckets are pruned during authentication attempts. The new additive migration is applied to existing databases without rebuilding inventory tables. Tests verify upgrade from the 0001 schema, existing-record preservation, restart persistence, endpoint/source isolation and window expiry.
 
 Status: IMPLEMENTED FOUNDATION. The generic API-wide NestJS throttle remains process-local. Do not enable LAN binding until the broader abuse-control design, HTTPS, Origin/CSRF, Firewall and second-client acceptance gates have passed.
+
+
+## Operational database backup increment
+
+The service now creates a consistent SQLite online backup automatically when no snapshot exists, then checks every 15 minutes whether the daily 02:00 workstation-local snapshot is due. It stores snapshots outside immutable releases under the ProgramData infrastructure directory and retains the 30 newest valid backups. Every snapshot is opened read-only and checked with SQLite integrity and foreign-key checks before a SHA-256 manifest is committed. The authenticated Settings UI supports manual backup creation, inventory-count visibility, listing and download; the service rechecks file size and SHA-256 before every download. A failed or modified backup is not offered for download.
+
+Status: IMPLEMENTED FOUNDATION. Browser restore is deliberately unavailable. Offline restore, database replacement/recovery, post-restore health and data-count reconciliation must be tested on a disposable Windows workstation before production use.

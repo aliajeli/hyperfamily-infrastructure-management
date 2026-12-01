@@ -584,3 +584,23 @@ footer {color:var(--hf-muted)}
 @media (prefers-reduced-motion: reduce) {
   :root {scroll-behavior:auto}
 }
+
+
+.backup-success {
+  margin: 12px 0;
+  color: var(--hf-brand-strong);
+  font-size: 12px;
+  font-weight: 650;
+}
+.backup-settings .settings-info-grid {
+  margin: 16px 0;
+}
+.backup-settings .table-scroll {
+  margin-top: 12px;
+}
+.backup-settings td small {
+  display: block;
+  margin-top: 4px;
+  color: var(--hf-muted);
+  font-size: 10px;
+}

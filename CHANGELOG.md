@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.5 — Operational SQLite backups
+
+### Added
+- Create consistent SQLite online snapshots without stopping the application.
+- Generate an initial backup when no snapshot exists and automatically check for a daily 02:00 workstation-local backup.
+- Validate each snapshot with SQLite integrity and foreign-key checks before publishing its manifest.
+- Record SHA-256, file size, schema version, inventory counts and backup trigger in a manifest.
+- Retain the 30 newest valid snapshots outside immutable application release folders.
+- Add authenticated API endpoints and a Settings workflow to list, create and download backups.
+- Recheck file size and SHA-256 before every download.
+- Add unit and HTTP integration tests for snapshot contents, validation, authorization and download.
+
+### Safety
+- Browser-based restore is not exposed. Restore remains an offline operation requiring the Windows Service to be stopped and the current database to be preserved separately.
+- The Settings header now distinguishes the active local inventory service from the still-preview monitoring and operational modules.
+
+
 ## 0.6.4 — Persistent authentication throttling
 
 ### Security

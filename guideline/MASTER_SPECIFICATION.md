@@ -38,9 +38,9 @@ Branches, routers, switches, access points, NVRs, cameras, checkouts, clients, P
 
 ## Current implementation baseline
 
-Implemented: NestJS runtime, SQLite schema/provider and migration bootstrap, health endpoint, initial admin bootstrap/login/logout/session API, baseline origin/security headers and throttling, authenticated branch/device/manual-port CRUD with audit events, typed browser API client and authentication gate, browser inventory integration, backend tests and frontend production build.
+Implemented: NestJS runtime, SQLite schema/provider and migration bootstrap, health endpoint, initial admin bootstrap/login/logout/session API, baseline origin/security headers and throttling, authenticated branch/device/manual-port CRUD with audit events, typed browser API client and authentication gate, browser inventory integration, authenticated daily/manual SQLite backup creation and checksum-verified download, backend tests and frontend production build.
 
-Not complete: Windows Service host/lifecycle recovery, production static hosting, durable abuse controls, legacy DB import/reconciliation, HTTPS/LAN/firewall acceptance, remaining demonstrative pages, Windows web installer, upgrade/rollback and Windows acceptance.
+Not complete: real-workstation legacy DB import/reconciliation and backup restore acceptance, durable API-wide abuse controls, HTTPS/LAN/firewall acceptance, remaining demonstrative pages, service identity/ACL and reboot acceptance.
 
 ## Production acceptance
 
@@ -53,7 +53,8 @@ Not complete: Windows Service host/lifecycle recovery, production static hosting
 - No secrets/session tokens in browser localStorage.
 - Existing SQLite records import without loss, duplication or destructive reset.
 - LAN stays disabled until HTTPS, authentication, origin/CSRF, durable rate limiting and Firewall behavior are tested.
-- Upgrade, rollback, backup/restore, reboot/recovery and uninstall preserve data.
+- Upgrade, rollback, daily/manual backup, offline restore, reboot/recovery and uninstall preserve data.
+- Backup snapshots pass SQLite integrity/foreign-key validation and SHA-256 is checked again before download.
 - CI validates backend, frontend, security/integration tests and Windows service installer behavior.
 
 ## Operational safety boundary

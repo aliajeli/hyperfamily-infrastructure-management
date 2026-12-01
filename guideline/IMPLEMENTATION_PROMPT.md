@@ -28,6 +28,7 @@ Build a reliable LAN-first infrastructure management web application for Hyper F
 - Switch-port inventory is manually entered in this phase.
 - Do not activate SNMP, ICMP, SSH/Telnet, RDP, Winbox, MikroTik API, Hikvision ISAPI, endpoint agents, discovery or remote commands without a dedicated implementation, authorization design and integration tests.
 - Preserve all application data. Never delete or overwrite the legacy Electron SQLite database automatically.
+- Create consistent online SQLite backups outside immutable release folders; verify integrity, foreign keys and SHA-256; retain a bounded set of recent snapshots. Restore must be an offline, service-stopped operation until fully tested.
 
 ## Security requirements
 

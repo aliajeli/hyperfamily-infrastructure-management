@@ -7,10 +7,16 @@ import { dirname, join, resolve } from 'node:path';
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private database?: Database.Database;
+  private databaseFilePath?: string;
 
   get connection(): Database.Database {
     if (!this.database) throw new Error('Database has not been initialized.');
     return this.database;
+  }
+
+  get filePath(): string {
+    if (!this.databaseFilePath) throw new Error('Database has not been initialized.');
+    return this.databaseFilePath;
   }
 
   onModuleInit(): void {
@@ -65,6 +71,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         throw new Error('SQLite foreign-key enforcement could not be enabled.');
       }
       this.database = db;
+      this.databaseFilePath = databasePath;
     } catch (error) {
       db.close();
       throw error;
@@ -74,5 +81,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy(): void {
     this.database?.close();
     this.database = undefined;
+    this.databaseFilePath = undefined;
   }
 }

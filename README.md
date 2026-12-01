@@ -10,7 +10,7 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and backup/restore acceptance remain incomplete. Monitoring, jobs, topology, notifications and some settings remain demonstrative.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
@@ -25,6 +25,14 @@ The browser workspace uses a persistent, token-based visual system with seven se
 ## Authentication abuse controls
 
 Administrator bootstrap and login attempts use SQLite-backed per-source-address limits: five bootstrap attempts per hour and five login attempts per 15 minutes. The limiter stores only a SHA-256 bucket key derived from the endpoint scope and the socket remote address, never the raw IP address. Counters survive Windows Service restarts, and expired buckets are pruned. The generic API-wide request throttle remains process-local, so this is not by itself LAN-security acceptance; the backend remains loopback-only until the full HTTPS, Origin, Firewall and abuse-control gates pass.
+
+## Operational SQLite backups
+
+The Windows Service creates a consistent SQLite snapshot automatically when no prior backup exists, then checks once every 15 minutes whether the daily 02:00 workstation-local backup is due. Backups are stored outside immutable release folders at `%ProgramData%\\HyperFamily\\Infrastructure\\backups`. The service retains the 30 newest valid snapshots.
+
+Each snapshot uses SQLite's online backup API while the application remains available. Before it is recorded, the service opens the copy read-only and runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check`. A JSON manifest records the snapshot timestamp, schema version, inventory counts, size and SHA-256 digest. The Settings page can create a manual snapshot, list recent snapshots and download them. Every download rechecks both size and SHA-256; a mismatch is rejected.
+
+Backup listing, creation and download require an authenticated administrator session. The browser does not expose a restore action. Restoring a snapshot is an offline recovery operation and must be performed with the Windows Service stopped, after making a separate copy of the current database. Real workstation restore and reboot acceptance remain mandatory before production use.
 
 ## Windows release distribution
 

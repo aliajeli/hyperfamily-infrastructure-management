@@ -43,6 +43,22 @@ export const api = {
     download: (channel: string) => request<Record<string,unknown>>('/api/v1/updates/download?channel='+encodeURIComponent(channel), json('POST')),
     install: () => request<Record<string,unknown>>('/api/v1/updates/install', json('POST')),
   },
+  backups: {
+    list: () => request<{
+      items: {
+        id: string; createdAt: string; sizeBytes: number; sha256: string;
+        schemaVersion: string; trigger: 'automatic' | 'manual';
+        recordCounts: { branches: number; devices: number; switchPorts: number };
+      }[];
+      schedule: { enabled: boolean; frequency: string; localTime: string; retentionCount: number; timeZone: string };
+    }>('/api/v1/backups'),
+    create: () => request<{ backup: {
+      id: string; createdAt: string; sizeBytes: number; sha256: string;
+      schemaVersion: string; trigger: 'automatic' | 'manual';
+      recordCounts: { branches: number; devices: number; switchPorts: number };
+    } }>('/api/v1/backups', json('POST', {})),
+    downloadUrl: (id: string) => '/api/v1/backups/' + encodeURIComponent(id) + '/download',
+  },
   ports: {
     list: (deviceId: string) => request<Record<string, unknown>[]>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports'),
     create: (deviceId: string, input: Record<string, unknown>) => request<Record<string, unknown>>('/api/v1/devices/' + encodeURIComponent(deviceId) + '/ports', json('POST', input)),
