@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.3 — Updater end-to-end validation release
+
+### Validation scope
+- Publish a new Develop release after the LocalSystem Task Scheduler updater fix.
+- Exercise the real incremental-update selection, SHA-256 verification, Task Scheduler handoff, Windows Service stop/start, and post-update health check from an installed 0.6.2 Develop build.
+- Retain the previous immutable release so rollback remains available if the update fails.
+
+### Notes
+- This is a validation release. It does not introduce a new user-facing inventory or monitoring feature.
+- The release payload carries the new 0.6.3 build identity so the installed 0.6.2 client can discover and apply it through Settings.
+- The Windows Release and update channels remain separate; this is a Develop prerelease.
+
 ## 0.6.3 — Persistent manual switch-port inventory
 
 ### Added
