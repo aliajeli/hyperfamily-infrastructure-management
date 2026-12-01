@@ -2,7 +2,7 @@
 
 > **Purpose:** This is the durable handoff document for the next coding agent. Read it together with [the master specification](MASTER_SPECIFICATION.md), [the authoritative implementation prompt](IMPLEMENTATION_PROMPT.md), [architecture](ARCHITECTURE.md), [engineering rules](RULES.md), and [roadmap](ROADMAP.md). Update this file whenever implementation status, release state, decisions, or blockers change.
 >
-> **Status snapshot:** 2026-12-01. Active branch: `develop`. Last verified HEAD when this document was prepared: `e230a72ac8bfea047c72eb54ce4055fe410ad59d`. Current published develop release: `0.6.14-develop.46637750576`.
+> **Status snapshot:** 2026-12-01. Active branch: `develop`. The 0.6.15 dashboard/probe-queue fix landed in commit `a02cb4ea64420ccc3d414b159f5c49037e33573e` and was published and verified as release `0.6.15-develop.46648976100` (tag resolves to that exact commit). This handoff itself is committed on top of that SHA; re-check GitHub for the newest develop release before quoting a version.
 
 ## 1. Original product brief and initial prompt
 
@@ -111,25 +111,28 @@ The following are represented in the current repository and/or documented CI wor
   - If an interval changes while a run is active, schedule the next run using the new interval from completion time.
   - Preserve the existing cadence when the interval has not changed.
 
-### CI evidence recorded for the current code baseline
+### CI evidence recorded for the 0.6.15 baseline
 
-Four CI runs were reported successful for commit `e230a72ac8bfea047c72eb54ce4055fe410ad59d`:
-- `46637755232`
-- `46637755022`
-- `46637750576`
-- `46637750509`
+Commit `a02cb4ea64420ccc3d414b159f5c49037e33573e` — four workflows, all successful:
+- Web Application Validation, push: `46648976145`
+- Web Application Validation, pull request: `46648982827`
+- Windows Service Validation, push: `46648976100`
+- Windows Service Validation, pull request: `46648983026`
 
-These included Web Application Validation and Windows Service Validation on pull-request and push events. Re-check the latest workflow state before the next release.
+The Linux job ran backend build, 84 unit tests, 2 HTTP integration tests and the frontend type-check/production build. The Windows job ran the same unit tests, published the .NET service and browser payload, installed an immutable release, rejected a broken upgrade, verified rollback, compiled the Inno Setup installer, validated delta-package generation, created the incremental package and published the prerelease.
+
+Earlier baseline for reference: commit `e230a72ac8bfea047c72eb54ce4055fe410ad59d` with runs `46637755232`, `46637755022`, `46637750576`, `46637750509`.
 
 ### Current Develop release
 
-- Version/tag: `0.6.14-develop.46637750576`
-- Release: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/tag/0.6.14-develop.46637750576
-- Installer: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/download/0.6.14-develop.46637750576/HyperFamily-Infrastructure-Setup-x64.exe
-- Installer asset was listed as uploaded; size 54,322,181 bytes.
-- The release points to commit `e230a72ac8bfea047c72eb54ce4055fe410ad59d`.
-- PR #1 was verified open, not merged, base `beta`, head `develop`, at the time this document was prepared.
-- Before using any of these values as current, verify GitHub again. The release is the previous baseline; the requested next release must have a new successful build and uploaded installer.
+- Version/tag: `0.6.15-develop.46648976100`
+- Release: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/tag/0.6.15-develop.46648976100
+- Installer: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/download/0.6.15-develop.46648976100/HyperFamily-Infrastructure-Setup-x64.exe
+- Verified assets: `HyperFamily-Infrastructure-Setup-x64.exe` (54,330,773 bytes), `HyperFamily-Infrastructure-Payload-x64.zip` (87,732,920 bytes), `HyperFamily-Infrastructure-Delta-x64.zip` (313,429 bytes), `DELTA-INFO.json` (286 bytes), `SHA256SUMS.txt` (409 bytes) — all `uploaded`.
+- The tag object resolves to commit `a02cb4ea64420ccc3d414b159f5c49037e33573e`, which was `develop` HEAD at publish time. Not a draft; marked pre-release.
+- Because this handoff update is a later `develop` commit, the newest develop release will carry a higher `<run_id>`; verify with `gh release list` before quoting.
+- PR #1 remains open, not merged, base `beta`, head `develop`.
+- Before using any of these values as current, verify GitHub again with `gh release list` and `git ls-remote origin refs/heads/develop`.
 
 ## 6. Resolved issue: dashboard showed `ThrottlerException: Too Many Requests`
 
