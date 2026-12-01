@@ -2,6 +2,9 @@
 
 ## 0.6.10 — Scheduled monitoring reliability
 
+### Tests
+- Strengthen scheduler concurrency regressions with a registered inventory target and an assertion that the in-flight device-check operation is actually entered before changing the schedule.
+
 ### Fixed
 - Calculate the next scheduled check from the completion time rather than the start time, preventing immediate catch-up loops after long runs.
 - Apply interval changes made during an active run to the next execution.
