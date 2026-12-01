@@ -176,7 +176,7 @@ const deleteBranch=async(record:BranchRecord)=>{
  catch(error){notify('Branch could not be deleted: '+String(error))}finally{setBranchSaving(false)}
 };
 const runDemoJob=()=>{const id='JOB-'+(1043+jobs.length-3);setJobs([{id,name:'Connectivity verification',target:'Selected demo devices',status:'Queued',created:new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})},...jobs]);notify('Demo job queued. No network operation was executed.');};
-const online=devices.filter(d=>d.status==='Online').length,attention=devices.filter(d=>d.status==='Warning'||d.status==='Offline').length;
+const attention=devices.filter(d=>d.status==='Warning'||d.status==='Offline').length;
 const branchHealth=branches.map(b=>{const items=devices.filter(d=>d.branch===b.name);return {branch:b,items,online:items.filter(d=>d.status==='Online').length,attention:items.filter(d=>d.status==='Warning'||d.status==='Offline').length}});
 const activeJobCount=jobs.filter(job=>job.status==='Queued'||job.status==='Running').length;
 const notificationCount=attention+activeJobCount;
