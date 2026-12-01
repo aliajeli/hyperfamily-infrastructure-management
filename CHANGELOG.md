@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.15 — Dashboard request consolidation, shared probe queue and live diagnostics
+
+### Fixed
+- Remove the dashboard `ThrottlerException: Too Many Requests` failure. The overview previously polled the latest results every second and re-fetched full router history for every registered router, reaching roughly five requests per second against a global limit of 60 requests per minute.
+- Replace that polling with a single batched `GET /api/v1/monitoring/dashboard` request per refresh cycle (8 seconds), so request volume no longer grows with the number of routers. Display refresh never launches ICMP probes.
+- Keep the global NestJS throttler at 60 requests per 60 seconds; abuse protection is unchanged and a regression test asserts that a request flood is still rejected with `429` plus `Retry-After`.
+- Show a friendly rate-limited/stale status instead of a raw API error, with automatic retry and no lost last-known data.
+
+### Added
+- Batched dashboard payload with latest results, both schedules, retention, bounded per-router history and probe metrics in one authenticated response.
+- Incremental router-history refresh using an `after` cursor, client-side de-duplication by sample id and a bounded in-memory window (2,000 samples per router).
+- Exponential backoff with jitter for `429` responses, honoring the server `Retry-After` hint, capped at 60 seconds.
+- Shared backend probe queue for manual and both scheduled runs: at most five concurrent wins, a bounded 250-entry wait list, per-device in-flight de-duplication, exponential error backoff (5–60 seconds) for repeated probe failures, and guaranteed slot release with process cleanup on module destroy.
+- Probe metrics endpoint and dashboard "Probe engine" card exposing active/queued probes, concurrency, totals, skipped overlap/backoff/queue-full counts, errors and last probe duration.
+- Authenticated `GET /api/v1/system/status` operational status: service uptime, runtime, memory, SQLite integrity (`quick_check`), foreign keys, journal mode, query latency, page usage, applied migrations, record counts and latest verified backup.
+- Diagnostics page now runs 4 inventory checks plus 5 live service/database checks every 30 seconds instead of a demo checklist; demo labels removed from that page.
+- Tests: 7 dashboard data unit tests, 6 monitoring queue/dashboard unit tests and a dedicated HTTP integration test covering the batched endpoint, input validation, request volume, service status and preserved throttling.
+
+### Changed
+- Health/update status polling interval remains independent from probe scheduling; both remain bounded well inside the API throttle budget.
+
+### Validation
+- `npm test`: 84 unit tests (83 pass, 1 skipped by design) and 2 HTTP integration tests pass.
+- `npm run build` type-checks and builds the browser bundle.
+- Real Windows workstation acceptance for installer, upgrade, rollback, service restart and 100–500 device probe load remains required.
+
 ## 0.6.14 — Independent 1–60 second monitoring schedules and 1–30 day retention
 
 ### Changed

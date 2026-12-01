@@ -131,85 +131,62 @@ These included Web Application Validation and Windows Service Validation on pull
 - PR #1 was verified open, not merged, base `beta`, head `develop`, at the time this document was prepared.
 - Before using any of these values as current, verify GitHub again. The release is the previous baseline; the requested next release must have a new successful build and uploaded installer.
 
-## 6. Current reported issue: dashboard shows ThrottlerException
+## 6. Resolved issue: dashboard showed `ThrottlerException: Too Many Requests`
 
-### User-visible symptom
+### Symptom (reported 2026-12-01)
 
-The user reports that the dashboard home page displays this error near the top:
+The dashboard home page displayed `ApiError: ThrottlerException: Too Many Requests` near the top.
 
-`ApiError: ThrottlerException: Too Many Requests`
+### Confirmed root cause
 
-The user suspects it is related to connectivity checks/Ping. This is plausible, but the code evidence points first to excessive **dashboard API polling**, not necessarily excessive ICMP subprocesses.
+The code evidence pointed at excessive **dashboard API polling**, not at excessive ICMP subprocesses:
 
-### Evidence in current source
+- `src/App.tsx` `DashboardOverview` ran an initial load of `latest`, `schedule`, `routerSchedule`, `historyRetention` and full router history per router, plus a second effect that re-fetched full history on device/retention change and a selected-router effect that fetched full history again.
+- A polling effect ran every **1,000 ms**, issuing one `latest` request plus one `routerHistory` request per registered router in parallel.
+- With four routers that is roughly five requests per second (~300/minute) from one dashboard tab.
+- `backend/src/app.module.ts` configured `ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }])` with a global `ThrottlerGuard`, so the ceiling is 60 requests per 60 seconds.
+- `@nestjs/throttler` sets a `Retry-After` header and throws `ThrottlerException` with the message `ThrottlerException: Too Many Requests`, matching the reported text.
+- Backend ICMP execution was already batched at 25 targets and five concurrent probes; the browser polling loop never invoked the check endpoint. The 429 was a request-volume problem, not a Ping storm.
 
-In `src/App.tsx`, the dashboard's monitoring component currently:
-- Runs an initial `load()` that calls `latest()`, `schedule()`, `routerSchedule()`, `historyRetention()`, then loads full router history for every registered router.
-- Has a separate effect that can also load full history for every router when device IDs or retention change.
-- Starts a polling effect every **1,000 ms**.
-- Each poll calls `api.monitoring.latest()` and then makes one `api.monitoring.routerHistory()` request per registered router, in parallel via `Promise.all`, using the `after` timestamp for incremental history.
-- A separate selected-router effect also fetches the selected router's full history when selection/retention changes.
-- The polling effect depends on selected router, retention and device list, so it is recreated when these dependencies change.
-- An `inFlight` flag prevents overlapping calls within that one polling effect, but it does not deduplicate calls made by the initial load, the history-loading effects, manual refresh, or other dashboard components.
+### Implemented remediation (0.6.15)
 
-In `backend/src/app.module.ts`, NestJS global throttling is configured as:
-- `ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }])`
-- A global `ThrottlerGuard` is registered using `APP_GUARD`.
+Security was not relaxed: the global throttle remains at 60 requests/60 seconds.
 
-Thus the global ceiling is 60 API requests per 60 seconds per throttler identity/key (verify the installed NestJS Throttler behavior and tracker implementation before changing it). The polling strategy can exceed this rapidly: approximately one `latest` request plus one history request per router each second, before initial loads, settings, other tabs/components or user actions. For example, with four routers this is roughly five API calls per second (about 300/minute) from one active dashboard poller alone. This makes the visible 429/ThrottlerException highly consistent with the dashboard polling design.
+1. **Single batched read.** `GET /api/v1/monitoring/dashboard` (`MonitoringService.getDashboard`) returns `serverTime`, `latest`, both schedules, `retentionDays`, per-router `routerHistory` (bounded to 2,000 samples per router) and `probeMetrics` in one authenticated response. Request count per cycle is constant, independent of router count.
+2. **One refresh at a time.** `DashboardOverview` uses a single self-scheduling timer with an `inFlightRef` guard, so initial load, periodic refresh and the manual Refresh button can never overlap. The refresh interval is 8 seconds and is independent of the 1–60 second ICMP schedules.
+3. **Incremental history.** `src/services/dashboard-data.ts` provides `computeDashboardAfter` (earliest last-sample across routers, `undefined` for a full fetch), `mergeRouterHistory`/`mergeDashboardHistories` (de-duplication by sample id, chronological ordering, 2,000-sample cap). Full history is fetched only on first load or retention change.
+4. **No probes from the UI.** Refresh is read-only; probes remain the Windows Service schedulers and explicit operator checks. A regression test asserts `getDashboard()` never calls `probe()`.
+5. **429 handling.** `ApiError` carries `status` and `retryAfterMs`. The dashboard applies `nextBackoffMs` (exponential, ±20% jitter, `Retry-After` honoured, floor 2 s, cap 60 s), keeps the last known results and shows "Monitoring data is temporarily rate-limited…" with a toolbar rate-limited state instead of a raw error.
+6. **Shared probe queue.** `MonitoringService` now owns one bounded queue used by manual and both scheduled runs: `MAX_CONCURRENT_PROBES = 5`, `MAX_PROBE_QUEUE = 250`, per-device `inFlightDevices` de-duplication (claimed while queued too, so overlapping runs skip instead of double-probing), exponential error backoff `PROBE_ERROR_BACKOFF_BASE_MS = 5000` → `PROBE_ERROR_BACKOFF_MAX_MS = 60000` applied to scheduled runs only, guaranteed `releaseProbeSlot` on success/failure, child-process cleanup in `onModuleDestroy`, and metrics (`getProbeMetrics`) exposed via `GET /api/v1/monitoring/probe-metrics` and the dashboard "Probe engine" card.
+7. **Preserved settings.** Router interval 1–60 s, non-router interval 1–60 s, router history retention 1–30 days, completion-based next-run calculation (no catch-up bursts), per-scheduler overlap flags.
+8. **Live diagnostics.** `GET /api/v1/system/status` (session-guarded) returns measured uptime, runtime, memory, SQLite `quick_check` integrity, foreign-key state, journal mode, query latency, page usage, applied migrations, record counts and latest verified backup metadata — no filesystem paths. The Diagnostics page now runs four inventory checks plus five live service checks every 30 seconds instead of a demo checklist.
 
-Backend ICMP execution is separately bounded:
-- `checkRegisteredDevices()` rejects a manual batch over 25 devices.
-- It runs probe subprocesses in batches of five using `Promise.all` within each batch.
-- Scheduled runs have per-scheduler overlap flags and process inventory in batches of 25.
-- Each probe currently has a 2.5-second outer timeout.
-- The browser polling loop reads stored latest/history data; it does **not** itself invoke the ICMP check endpoint. Actual probes are triggered by the Windows Service scheduler or explicit manual check actions.
+### Evidence
 
-Therefore do not assume the API 429 means the Ping process is spawning too many probes. The immediate likely cause is excessive GET requests from the dashboard. Verify using browser DevTools Network and server logs.
+- `tests/dashboard-data.test.cjs` — 7 tests: refresh cadence vs. budget, cursor semantics, de-duplication, bounded window, router removal, backoff/`Retry-After`/jitter.
+- `tests/monitoring.test.cjs` — 6 new tests: same-device de-duplication across overlapping runs, bounded concurrency, scheduled error backoff vs. manual availability, batched dashboard payload with router-only history, incremental `after` cursor, read-only dashboard.
+- `tests/dashboard-http.integration.test.cjs` — HTTP coverage of the authenticated batched endpoint, `days`/`after` validation, 20 refresh cycles without throttling, live system status, and proof that a request flood is still rejected with `429` + `Retry-After`.
+- `npm test`: 84 unit tests (83 pass, 1 skipped by design) and 2 HTTP integration tests pass. `npm run build` type-checks and builds.
 
-### Required corrective design
+### Still required
 
-Do not simply remove or globally raise the rate limit. Keep abuse protection effective and make the dashboard efficient.
-
-1. Replace per-router, per-second HTTP polling with a single bounded dashboard data endpoint, or an equivalent batched API response containing latest results, schedule state and router-history deltas for all relevant routers.
-2. Keep the client refresh interval configurable or conservatively defaulted (suggested initial 5–10 seconds for display refresh); this is separate from the actual router probe interval configured from 1–60 seconds. Do not silently change the user-configured ICMP interval.
-3. Ensure only one dashboard refresh operation exists at a time across initial load, periodic poll, manual refresh and branch selection. Use cancellation/cleanup and request de-duplication where appropriate.
-4. Do not fetch full history repeatedly. Fetch full history only on first load, retention change or explicit branch detail open; use incremental `after` queries for subsequent updates, ideally batched.
-5. When the dashboard is not visible/active, pause or slow display polling. When a branch card is collapsed, do not fetch a separate full history solely for that collapsed card if the dashboard endpoint can return a bounded sparkline/history summary.
-6. Implement bounded concurrency and a small inter-request pacing policy for any remaining per-device calls. Do not create a request storm by parallelizing all routers.
-7. Handle HTTP 429 gracefully: respect `Retry-After` if present; otherwise use exponential backoff with jitter and a cap; avoid showing a raw stack/API error at the top of the dashboard. Show a concise stale-data/temporarily-throttled status and retry later.
-8. Keep global throttling. Review the API throttle design and consider route-specific budgets only after request volume is corrected and tests demonstrate a legitimate need. Do not disable throttling.
-9. Add tests for multi-router request volume, overlapping refresh suppression, initial-load/poll deduplication, 429 backoff, visibility behavior, history delta correctness and dashboard operation under the default throttle.
-10. Measure request count per minute and CPU/process count on a representative dataset of 100–500 devices. Ensure display polling never launches Ping subprocesses.
-
-### Ping load optimization requirements
-
-Keep actual ICMP checks separate from UI refresh. Review whether the two independent schedulers can run concurrently against the same targets, and ensure a device cannot be probed by two runs at once (including manual and scheduled checks). Prefer a shared bounded probe queue with:
-- configurable global maximum concurrent probes (start conservatively, e.g. 3–5);
-- per-device in-flight de-duplication;
-- a minimum start spacing/rate limit for probe launches;
-- batches/queues that do not start all targets simultaneously;
-- no catch-up burst when a run takes longer than its interval;
-- adaptive backoff for repeated timeouts/errors and no-reply results, while preserving the operator's configured base interval;
-- bounded child-process lifetime, guaranteed cleanup and no orphan ping.exe processes;
-- no unnecessary persistence/audit writes when the result has not materially changed, if audit semantics permit it;
-- metrics for active probes, queued probes, duration, skipped overlap and errors.
-
-Do not adopt a one-second ping timeout or arbitrary 200 ms launch interval without measuring Windows behavior and network latency. Treat such values as tuning candidates, not fixed requirements. A configured 1-second schedule is a target cadence, not a promise that an entire fleet of 500 devices can complete one probe cycle every second. Expose actual last/next execution and skipped/overrun status clearly.
+- Real Windows workstation acceptance: multi-branch dashboard under a 4-branch/16-till baseline, 100–500 device probe load, CPU/process-count measurement, and confirmation that no orphan `ping.exe` processes remain.
+- Durable API-wide rate limiting: the global throttle is still process-local, so LAN exposure remains blocked.
 
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
 
-### P0 — Fix dashboard API throttling and monitoring load
-- Implement the dashboard request consolidation/deduplication/backoff design above.
-- Review scheduler/manual probe overlap across router and non-router schedules.
-- Keep the 1–60 second independent schedule settings and 1–30 day history retention.
-- Add request-volume and probe-concurrency tests.
-- Validate on 4 branches/16 tills baseline and scale tests/simulations for 100–500 devices.
-- Do not let a dashboard refresh trigger ICMP.
+### P0 — Fix dashboard API throttling and monitoring load — DONE IN SOURCE, AUTOMATED-TESTED
+- [x] Batched single dashboard endpoint, one refresh at a time, incremental history, friendly 429 backoff with jitter.
+- [x] Shared bounded probe queue with per-device de-duplication across manual and both scheduled runs; error backoff; cleanup; metrics.
+- [x] Preserved 1–60 second independent schedules and 1–30 day retention.
+- [x] Request-volume, overlap, concurrency, backoff and dashboard regression tests added and passing.
+- [ ] Real Windows validation on a 4-branch/16-till baseline and 100–500 device load, including orphan-process checks. (Requires the user's workstation.)
+- [x] Dashboard refresh never triggers ICMP (asserted by test).
 
 ### P1 — Complete functional pages and integrations
+- Diagnostics page converted from demo checklist to live service/database health (done in 0.6.15). Remaining demo/preview pages below still carry explicit DEMO/PREVIEW/SAFE badges and must not be described as complete.
 - Audit every navigation destination and identify demo/mock-only workflows.
 - Convert high-value pages to persisted API workflows where feasible; label remaining demonstrative capabilities accurately.
 - Complete monitoring UX, branch status freshness, empty/error states and history performance.

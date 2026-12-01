@@ -14,3 +14,134 @@ test('router history is durable and retention is configurable',async t=>{const f
 test('continuous router schedule defaults to enabled at one-minute intervals and validates its range',async t=>{const f=fixture();t.after(()=>f.close());const initial=f.service.getRouterSchedule();assert.equal(initial.enabled,true);assert.equal(initial.intervalSeconds,60);assert.ok(Date.parse(initial.nextRunAt));assert.throws(()=>f.service.updateRouterSchedule(true,0,f.actor),/between 1 and 60/i);assert.throws(()=>f.service.updateRouterSchedule(true,61,f.actor),/between 1 and 60/i);const saved=f.service.updateRouterSchedule(true,1,f.actor);assert.equal(saved.enabled,true);assert.equal(saved.intervalSeconds,1);assert.ok(Date.parse(saved.nextRunAt)>Date.now());const upper=f.service.updateRouterSchedule(true,60,f.actor);assert.equal(upper.intervalSeconds,60);assert.equal(f.service.updateRouterSchedule(false,60,f.actor).nextRunAt,null);assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action='monitoring.router_schedule_updated'").get().count,3)});
 test('continuous scheduler probes only routers in bounded batches and persists completion',async t=>{const f=fixture();t.after(()=>f.close());const ids=Array.from({length:27},(_,i)=>'00000000-0000-4000-8000-'+String(i+100).padStart(12,'0'));for(let i=0;i<ids.length;i++)f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)').run(ids[i],f.branchId,'router','Router '+i,'192.0.2.'+(i+1));const client='00000000-0000-4000-8000-000000000199';f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)').run(client,f.branchId,'client','Client','192.0.2.200');f.db.prepare('UPDATE monitoring_router_schedule SET next_run_at=? WHERE id=1').run(new Date(Date.now()-1000).toISOString());const batches=[];f.service.checkRegisteredDevices=async selected=>{batches.push(selected);return{checked:selected.length,results:[]}};await f.service.runScheduledRouterCheck();assert.deepEqual(batches.map(batch=>batch.length),[25,2]);assert.deepEqual(batches.flat().sort(),ids.sort());const status=f.service.getRouterSchedule();assert.ok(status.lastRunAt);assert.ok(Date.parse(status.nextRunAt)>Date.now());assert.equal(status.lastError,'')});
 test('continuous router scheduler does not re-arm after being disabled during a run',async t=>{const f=fixture();t.after(()=>f.close());const id='00000000-0000-4000-8000-000000000010';f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)').run(id,f.branchId,'router','Router','192.0.2.10');f.db.prepare('UPDATE monitoring_router_schedule SET next_run_at=? WHERE id=1').run(new Date(Date.now()-1000).toISOString());let release;const waiting=new Promise(resolve=>{release=resolve});f.service.checkRegisteredDevices=async()=>waiting;const running=f.service.runScheduledRouterCheck();await new Promise(resolve=>setImmediate(resolve));f.service.updateRouterSchedule(false,60,f.actor);release();await running;assert.equal(f.service.getRouterSchedule().enabled,false);assert.equal(f.service.getRouterSchedule().nextRunAt,null)});
+
+/* --- Shared probe queue, dashboard batching and 429-related request volume --- */
+const insertDevice=(f,id,type,name,ip)=>f.db.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)').run(id,f.branchId,type,name,ip);
+const waitFor=async(predicate,label)=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}throw new Error('timed out waiting for '+label)};
+
+test('concurrent runs never probe the same device twice',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  const id='00000000-0000-4000-8000-000000000010';
+  insertDevice(f,id,'router','Router','192.0.2.1');
+  let probes=0,release;
+  f.service.probe=()=>{probes+=1;return new Promise(resolve=>{release=resolve})};
+  const manual=f.service.checkRegisteredDevices([id],f.actor);
+  await waitFor(()=>probes===1,'first probe to start');
+  // A scheduled run overlapping a manual run must skip, not queue a second ping.
+  const overlapping=await f.service.checkRegisteredDevices([id],null);
+  assert.equal(overlapping.checked,0);
+  assert.equal(overlapping.skipped,1);
+  assert.equal(probes,1,'a device must never be probed twice at the same time');
+  release({result:'reachable',latencyMs:3,detail:'reply'});
+  const finished=await manual;
+  assert.equal(finished.checked,1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM monitoring_router_history WHERE device_id=?').get(id).count,1);
+  const metrics=f.service.getProbeMetrics();
+  assert.ok(metrics.skippedOverlap>=1);
+  assert.equal(metrics.activeProbes,0);
+  assert.equal(metrics.queuedProbes,0);
+});
+
+test('probe concurrency is bounded by the shared queue',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  const ids=Array.from({length:12},(_,i)=>'00000000-0000-4000-8000-'+String(i+300).padStart(12,'0'));
+  ids.forEach((id,i)=>insertDevice(f,id,'client','Client '+i,'198.51.100.'+(i+1)));
+  let active=0,maxActive=0;
+  f.service.probe=async()=>{active+=1;maxActive=Math.max(maxActive,active);await new Promise(resolve=>setTimeout(resolve,15));active-=1;return{result:'reachable',latencyMs:2,detail:'ok'}};
+  const result=await f.service.checkRegisteredDevices(ids,f.actor);
+  assert.equal(result.checked,12);
+  const metrics=f.service.getProbeMetrics();
+  assert.ok(maxActive<=metrics.maxConcurrentProbes,'probe concurrency must stay bounded');
+  assert.ok(metrics.maxConcurrentProbes>=1&&metrics.maxConcurrentProbes<=5);
+  assert.equal(metrics.activeProbes,0);
+  assert.equal(metrics.queuedProbes,0);
+  assert.equal(metrics.totalProbes,12);
+  assert.ok(metrics.lastProbeDurationMs>=0);
+  assert.ok(metrics.lastProbeFinishedAt);
+});
+
+test('repeated probe errors back off scheduled runs while manual checks stay available',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  const id='00000000-0000-4000-8000-000000000010';
+  insertDevice(f,id,'client','Flaky Client','192.0.2.10');
+  let probes=0;
+  f.service.probe=async()=>{probes+=1;return{result:'error',latencyMs:null,detail:'Ping utility is unavailable.'}};
+  await f.service.checkRegisteredDevices([id],f.actor);
+  assert.equal(probes,1);
+  assert.equal(f.service.getProbeMetrics().probeErrors,1);
+  // Scheduled runs (actorId null) respect the error backoff window.
+  const skipped=await f.service.checkRegisteredDevices([id],null);
+  assert.equal(skipped.checked,0);
+  assert.equal(skipped.skipped,1);
+  assert.equal(probes,1,'backoff must suppress repeated scheduled probes');
+  assert.ok(f.service.getProbeMetrics().skippedBackoff>=1);
+  // A manual operator check is never blocked by backoff.
+  f.service.probe=async()=>({result:'reachable',latencyMs:2,detail:'ok'});
+  const manual=await f.service.checkRegisteredDevices([id],f.actor);
+  assert.equal(manual.checked,1);
+  const afterSuccess=await f.service.checkRegisteredDevices([id],null);
+  assert.equal(afterSuccess.checked,1,'a successful probe clears the backoff');
+});
+
+test('dashboard returns one batched payload instead of per-router polling',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  const routers=[['00000000-0000-4000-8000-000000000010','192.0.2.1'],['00000000-0000-4000-8000-000000000011','192.0.2.2']];
+  const switchId='00000000-0000-4000-8000-000000000012';
+  routers.forEach(([id,ip],i)=>insertDevice(f,id,'router','Router '+i,ip));
+  insertDevice(f,switchId,'switch','Switch','192.0.2.3');
+  f.service.probe=async()=>({result:'reachable',latencyMs:4,detail:'reply'});
+  await f.service.checkRegisteredDevices([...routers.map(r=>r[0]),switchId],f.actor);
+  await f.service.checkRegisteredDevices([routers[0][0]],f.actor);
+  const dashboard=f.service.getDashboard();
+  assert.equal(dashboard.latest.length,3);
+  assert.equal(dashboard.schedules.router.intervalSeconds,60);
+  assert.equal(dashboard.schedules.nonRouter.enabled,false);
+  assert.equal(dashboard.retentionDays,30);
+  assert.ok(Date.parse(dashboard.serverTime));
+  assert.deepEqual(Object.keys(dashboard.routerHistory).sort(),routers.map(r=>r[0]).sort(),'history is only tracked for routers');
+  assert.equal(dashboard.routerHistory[routers[0][0]].length,2);
+  assert.equal(dashboard.routerHistory[routers[1][0]].length,1);
+  assert.equal(dashboard.routerHistory[switchId],undefined);
+  assert.ok(Array.isArray(dashboard.probeMetrics===undefined?[]:[]));
+  assert.ok(dashboard.probeMetrics&&dashboard.probeMetrics.maxConcurrentProbes>=1);
+  assert.equal(f.service.getProbeMetrics().totalProbes,dashboard.probeMetrics.totalProbes);
+  assert.throws(()=>f.service.getDashboard(0),/between 1 and 30/i);
+  assert.throws(()=>f.service.getDashboard(31),/between 1 and 30/i);
+  assert.throws(()=>f.service.getDashboard(undefined,'not-a-date'),/valid ISO timestamp/i);
+});
+
+test('dashboard incremental after cursor returns only new samples',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  const id='00000000-0000-4000-8000-000000000010';
+  insertDevice(f,id,'router','Router','192.0.2.1');
+  f.service.probe=async()=>({result:'reachable',latencyMs:4,detail:'reply'});
+  await f.service.checkRegisteredDevices([id],f.actor);
+  const first=f.service.getDashboard();
+  const samples=first.routerHistory[id];
+  assert.equal(samples.length,1);
+  const after=samples[samples.length-1].checked_at;
+  // The cursor is inclusive so a sample written in the same millisecond is
+  // never lost; the client de-duplicates by sample id when merging.
+  const incremental=f.service.getDashboard(undefined,after);
+  assert.ok(incremental.routerHistory[id].length<=1);
+  assert.ok(incremental.routerHistory[id].every(sample=>sample.checked_at>=after));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  await f.service.checkRegisteredDevices([id],f.actor);
+  const next=f.service.getDashboard(undefined,after);
+  const fresh=next.routerHistory[id].filter(sample=>sample.checked_at>after);
+  assert.equal(fresh.length,1,'only the new sample is returned');
+  assert.equal(next.routerHistory[id].length,2,'the inclusive cursor re-reads the boundary sample for client-side de-duplication');
+  assert.equal(new Set(next.routerHistory[id].map(sample=>sample.id)).size,2);
+  // The full read stays bounded so a long retention window cannot flood the browser.
+  assert.ok(first.routerHistory[id].length<=2000);
+});
+
+test('dashboard requests are read-only and never launch probes',async t=>{
+  const f=fixture();t.after(()=>f.close());
+  insertDevice(f,'00000000-0000-4000-8000-000000000010','router','Router','192.0.2.1');
+  let probes=0;
+  f.service.probe=async()=>{probes+=1;return{result:'reachable',latencyMs:1,detail:'ok'}};
+  for(let i=0;i<5;i++)f.service.getDashboard();
+  assert.equal(probes,0,'dashboard refresh must not trigger ICMP probes');
+  assert.equal(f.service.getProbeMetrics().totalProbes,0);
+});

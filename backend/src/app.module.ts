@@ -10,6 +10,7 @@ import { SecurityHeadersMiddleware } from './common/security-headers.middleware'
 import { UpdatesModule } from './updates/updates.module';
 import { BackupsModule } from './backups/backups.module';
 import { MonitoringModule } from './monitoring/monitoring.module';
+import { SystemModule } from './system/system.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
     UpdatesModule,
     BackupsModule,
     MonitoringModule,
+    SystemModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],

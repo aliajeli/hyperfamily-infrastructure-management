@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useState} from 'react';
+import {api} from './services/api-client';
 import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,FileText,LifeBuoy,ArrowUpRight,CircleHelp,Settings2} from 'lucide-react';
 type DeviceStatus='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:DeviceStatus;updated:string};
@@ -48,35 +49,71 @@ export function NotificationsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) 
  <div className="demo"><ShieldCheck size={18}/><div><b>Local demo notifications</b><small>Sample alerts only. No email, SMS, push notification or external message is sent.</small></div><span>DEMO</span></div></div>;
 }
 
-type DiagnosticCheck={name:string;detail:string;passed:boolean;count:number};
+type DiagnosticCheck={name:string;detail:string;passed:boolean;count:number;scope:'inventory'|'service'};
+type SystemStatus=Awaited<ReturnType<typeof api.system.status>>;
 export function DiagnosticsPage({devices}:{devices:Device[]}) {
- const [hasRun,setHasRun]=useState(false);
+ const [status,setStatus]=useState<SystemStatus|null>(null);
+ const [error,setError]=useState('');
+ const [loading,setLoading]=useState(true);
+ const [lastRun,setLastRun]=useState<string|null>(null);
+ const load=async()=>{setLoading(true);try{setStatus(await api.system.status());setError('');setLastRun(new Date().toISOString())}catch(e){setError(e instanceof Error?e.message:'Service status could not be read.')}finally{setLoading(false)}};
+ useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),30000);return()=>window.clearInterval(timer)},[]);
  const checks=useMemo<DiagnosticCheck[]>(()=>{
   const validIp=(value:string)=>{const parts=value.split('.');return parts.length===4&&parts.every(part=>/^\d{1,3}$/.test(part)&&Number(part)>=0&&Number(part)<=255)};
   const duplicateIps=devices.filter((d,i)=>devices.findIndex(x=>x.ip===d.ip)!==i);
   const duplicateIds=devices.filter((d,i)=>devices.findIndex(x=>x.id===d.id)!==i);
-  const invalidIps=devices.filter(d=>!validIp(d.ip));
+  const invalidIps=devices.filter(d=>d.ip&&!validIp(d.ip));
   const incomplete=devices.filter(d=>!d.name.trim()||!d.branch.trim()||!d.type.trim());
-  return [
-   {name:'IP address format',detail:'Validate IPv4 syntax in the local inventory',passed:invalidIps.length===0,count:invalidIps.length},
-   {name:'Duplicate IP addresses',detail:'Find repeated IP values in registered devices',passed:duplicateIps.length===0,count:duplicateIps.length},
-   {name:'Duplicate device identifiers',detail:'Check uniqueness of inventory IDs',passed:duplicateIds.length===0,count:duplicateIds.length},
-   {name:'Required inventory fields',detail:'Check device name, type and branch assignment',passed:incomplete.length===0,count:incomplete.length}
+  const inventory:DiagnosticCheck[]=[
+   {name:'IP address format',detail:'Validate IPv4 syntax in the stored inventory',passed:invalidIps.length===0,count:invalidIps.length,scope:'inventory'},
+   {name:'Duplicate IP addresses',detail:'Find repeated management IP values',passed:duplicateIps.length===0,count:duplicateIps.length,scope:'inventory'},
+   {name:'Duplicate device identifiers',detail:'Check uniqueness of inventory IDs',passed:duplicateIds.length===0,count:duplicateIds.length,scope:'inventory'},
+   {name:'Required inventory fields',detail:'Check device name, type and branch assignment',passed:incomplete.length===0,count:incomplete.length,scope:'inventory'}
   ];
- },[devices]);
+  if(!status) return inventory;
+  return [...inventory,
+   {name:'SQLite integrity',detail:'PRAGMA quick_check on the live service database',passed:status.database.integrity==='ok',count:status.database.integrity==='ok'?0:1,scope:'service'},
+   {name:'Foreign key enforcement',detail:'Database connection must enforce referential integrity',passed:status.database.foreignKeysEnabled,count:status.database.foreignKeysEnabled?0:1,scope:'service'},
+   {name:'Write-ahead logging',detail:'WAL journal mode keeps reads available during writes',passed:status.database.journalMode.toLowerCase()==='wal',count:status.database.journalMode.toLowerCase()==='wal'?0:1,scope:'service'},
+   {name:'Schema migrations',detail:'Applied forward-only migrations recorded in the database',passed:status.database.appliedMigrations>0,count:status.database.appliedMigrations,scope:'service'},
+   {name:'Backup availability',detail:'At least one verified SQLite snapshot exists',passed:!!status.backup&&status.backup.verifiedSha256,count:status.backup?1:0,scope:'service'}
+  ];
+ },[devices,status]);
  const passed=checks.filter(c=>c.passed).length;
+ const fmtBytes=(value:number)=>value>=1073741824?(value/1073741824).toFixed(2)+' GB':value>=1048576?(value/1048576).toFixed(1)+' MB':Math.round(value/1024)+' KB';
+ const fmtDuration=(seconds:number)=>{const days=Math.floor(seconds/86400),hours=Math.floor(seconds%86400/3600),minutes=Math.floor(seconds%3600/60);return days?days+'d '+hours+'h':hours?hours+'h '+minutes+'m':minutes+'m '+(seconds%60)+'s'};
  return <div className="diagnostics-page">
   <div className="metrics">
-   <section className="panel metric"><div className="metric-head">Inventory records <i className="teal"><HardDrive/></i></div><strong>{devices.length}</strong><div className="metric-foot">Local demo inventory <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Checks passed <i className="green"><CheckCircle2/></i></div><strong>{hasRun?passed:'—'}</strong><div className="metric-foot">Out of {checks.length} checks <b>{hasRun?'Completed':'Not run'}</b></div></section>
-   <section className="panel metric"><div className="metric-head">Issues found <i className="orange"><ShieldAlert/></i></div><strong>{hasRun?checks.length-passed:'—'}</strong><div className="metric-foot">Inventory validation only <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Network tests <i className="blue"><Wifi/></i></div><strong>0</strong><div className="metric-foot">No live probes executed <b>SAFE</b></div></section>
+   <section className="panel metric"><div className="metric-head">Service uptime <i className="teal"><Activity/></i></div><strong>{status?fmtDuration(status.service.uptimeSeconds):'—'}</strong><div className="metric-foot">{status?'Node '+status.service.nodeVersion+' · '+status.service.platform+'/'+status.service.architecture:'Reading service state'} <b>LIVE</b></div></section>
+   <section className="panel metric"><div className="metric-head">Database health <i className="green"><HardDrive/></i></div><strong>{status?status.database.integrity.toUpperCase():'—'}</strong><div className="metric-foot">{status?fmtBytes(status.database.usedBytes)+' used · '+status.database.latencyMs+' ms query':'SQLite integrity is checked live'} <b>{status&&status.database.integrity==='ok'?'PASSED':'PENDING'}</b></div></section>
+   <section className="panel metric"><div className="metric-head">Checks passed <i className="green"><CheckCircle2/></i></div><strong>{passed}</strong><div className="metric-foot">Out of {checks.length} automatic checks <b>{loading&&!status?'LOADING':'COMPLETED'}</b></div></section>
+   <section className="panel metric"><div className="metric-head">Issues found <i className="orange"><ShieldAlert/></i></div><strong>{checks.length-passed}</strong><div className="metric-foot">Inventory and service checks <b>{status?'LIVE':'OFFLINE'}</b></div></section>
   </div>
+  {error&&<div className="dashboard-alert" role="alert"><AlertTriangle size={16}/><span>{error}</span><button className="text-btn" onClick={()=>void load()}>Retry</button></div>}
   <section className="panel diagnostics-panel">
-   <div className="panel-head"><div><h3>Diagnostic checklist</h3><p>Validate local inventory consistency before operational rollout</p></div><button className="btn primary" onClick={()=>setHasRun(true)}><Play size={14}/> Run demo checks</button></div>
-   {checks.map(check=><div className="diagnostic-row" key={check.name}><span className={'diagnostic-icon '+(hasRun?(check.passed?'passed':'failed'):'pending')}>{hasRun?(check.passed?<CheckCircle2/>:<AlertTriangle/>):<ShieldCheck/>}</span><div className="diagnostic-copy"><b>{check.name}</b><small>{check.detail}</small></div><span className={'diagnostic-result '+(hasRun?(check.passed?'passed':'failed'):'pending')}>{hasRun?(check.passed?'Passed':check.count+' issue(s)'):'Not run'}</span></div>)}
+   <div className="panel-head"><div><h3>Diagnostic checklist</h3><p>Automatic inventory validation and live service/database health{lastRun?' · checked '+new Date(lastRun).toLocaleTimeString():''}</p></div><button className="btn primary" onClick={()=>void load()} disabled={loading}><Play size={14}/> {loading?'Checking…':'Re-run checks'}</button></div>
+   {checks.map(check=><div className="diagnostic-row" key={check.name}><span className={'diagnostic-icon '+(check.passed?'passed':'failed')}>{check.passed?<CheckCircle2/>:<AlertTriangle/>}</span><div className="diagnostic-copy"><b>{check.name}</b><small>{check.detail}</small></div><span className="pill neutral">{check.scope==='service'?'SERVICE':'INVENTORY'}</span><span className={'diagnostic-result '+(check.passed?'passed':'failed')}>{check.passed?'Passed':check.count+' issue(s)'}</span></div>)}
+   {!status&&!error&&<div className="diagnostic-row"><span className="diagnostic-icon pending"><ShieldCheck/></span><div className="diagnostic-copy"><b>Reading service status…</b><small>Inventory checks run immediately; service checks appear once the API responds.</small></div></div>}
   </section>
-  <div className="demo"><ShieldCheck size={18}/><div><b>Safe local diagnostics</b><small>Checks inspect only records stored in this demo. No Ping, SNMP, Agent, port scan or remote operation is performed.</small></div><span>DEMO</span></div>
+  {status&&<div className="dashboard-bottom-grid">
+   <section className="panel dashboard-panel"><div className="panel-head"><div><h3>Service runtime</h3><p>Local Windows Service and Node.js runtime</p></div></div><div className="dashboard-policy-grid">
+    <div><small>Application version</small><b>{status.applicationVersion}</b></div>
+    <div><small>Process ID</small><b>{status.service.pid}</b></div>
+    <div><small>Resident memory</small><b>{fmtBytes(status.service.memoryRssBytes)}</b></div>
+    <div><small>Database file</small><b>{fmtBytes(status.database.fileSizeBytes)}</b></div>
+    <div><small>Journal mode</small><b>{status.database.journalMode.toUpperCase()}</b></div>
+    <div><small>Applied migrations</small><b>{status.database.appliedMigrations}</b></div>
+   </div></section>
+   <section className="panel dashboard-panel"><div className="panel-head"><div><h3>Data footprint</h3><p>Records stored in the local SQLite database</p></div></div><div className="dashboard-policy-grid">
+    <div><small>Branches</small><b>{status.records.branches}</b></div>
+    <div><small>Devices</small><b>{status.records.devices}</b></div>
+    <div><small>Switch ports</small><b>{status.records.switchPorts}</b></div>
+    <div><small>Monitoring results</small><b>{status.records.latestChecks}</b></div>
+    <div><small>Router history samples</small><b>{status.records.routerHistorySamples}</b></div>
+    <div><small>Audit events</small><b>{status.records.auditEvents}</b></div>
+   </div></section>
+  </div>}
+  <div className="demo"><ShieldCheck size={18}/><div><b>Read-only diagnostics</b><small>Checks read the local SQLite database and process state only. No Ping, SNMP, Agent, port scan or remote operation is performed by this page.</small></div><span>SAFE</span></div>
  </div>;
 }
 export function ReportsPage({devices,jobs,branches}:{devices:Device[];jobs:Job[];branches:{id:string;name:string}[]}) {

@@ -12,6 +12,7 @@
 | 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
 | 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
 | 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, independent 1–60 second router/non-router schedules and 1–30 day history retention added; visual and Windows acceptance pending |
+| 2D | Dashboard request consolidation and shared probe queue | IMPLEMENTED FOUNDATION; single batched dashboard endpoint, incremental history, 429 backoff, bounded shared probe queue with per-device de-duplication, probe metrics and live system status added; automated regression tests pass, Windows load acceptance pending |
 | 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
@@ -130,6 +131,18 @@ The next scheduled execution is now calculated from the completion time of the c
 Status: IMPLEMENTED IN SOURCE; automated CI and Windows workstation acceptance required before treating the increment as validated.
 
 
-## Current handoff and dashboard throttling investigation (2026-12-01)
+## Dashboard throttle fix and probe-queue increment (0.6.15)
 
-See [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) for the full initial brief references, verified commits/release, current implementation inventory, remaining work and next-agent prompt. The dashboard's current 1-second polling loop issues one `latest` request plus one history request per registered router on each cycle, in addition to initial/full-history effects. With the global NestJS throttle configured to 60 requests per 60 seconds, this is a strong code-supported explanation for the reported `ThrottlerException: Too Many Requests`. The dashboard GET polling does not itself execute ICMP probes; scheduled/manual backend paths execute probes separately. Consolidate dashboard reads, deduplicate refreshes, use incremental/batched history and implement 429 backoff without disabling global throttling. Review shared probe concurrency across manual and scheduled runs before claiming low-load behavior.
+The reported dashboard `ThrottlerException: Too Many Requests` is fixed at the request level rather than by relaxing security. The previous overview polled `latest` every second and fetched full router history per router, plus initial/full-history effects; with four routers that is roughly five requests per second against a 60 requests/minute global limit.
+
+Implemented in this increment:
+- One authenticated batched read, `GET /api/v1/monitoring/dashboard`, per 8-second refresh cycle, returning latest results, both schedules, retention, bounded per-router history and probe metrics.
+- Incremental history with an `after` cursor, client-side de-duplication by sample id and a bounded 2,000-sample window per router.
+- Exponential backoff with jitter for `429`, honoring `Retry-After` and capped at 60 seconds; the UI keeps the last known data and shows a friendly rate-limited status instead of a raw API error.
+- The global throttler remains enabled at 60 requests/60 seconds, with a regression test proving a request flood is still rejected.
+- Dashboard refresh never triggers ICMP probes.
+- A shared backend probe queue for manual and both scheduled runs: five concurrent probes, bounded 250-entry wait list, per-device in-flight de-duplication, 5–60 second exponential error backoff, guaranteed slot release, child-process cleanup on shutdown and probe metrics.
+- `GET /api/v1/system/status` plus a live Diagnostics page (SQLite integrity, foreign keys, WAL, query latency, page usage, migrations, record counts, latest verified backup).
+
+Status: IMPLEMENTED IN SOURCE AND AUTOMATED-TESTED on Linux CI (84 unit tests with 1 intentional skip, 2 HTTP integration tests, frontend type-check/build). Real Windows workstation acceptance for 100–500 device probe load, multi-branch dashboard load and installer/upgrade/rollback remains required.
+

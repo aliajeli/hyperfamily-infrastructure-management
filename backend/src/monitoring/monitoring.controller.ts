@@ -8,6 +8,8 @@ import { MonitoringService } from './monitoring.service';
 export class MonitoringController {
   constructor(private readonly monitoring:MonitoringService){}
   private actor(req:Request){return (req as Request & {user:{id:string}}).user.id;}
+  @Get('dashboard') dashboard(@Query('days') days?:string,@Query('after') after?:string){return this.monitoring.getDashboard(days,after);}
+  @Get('probe-metrics') probeMetrics(){return this.monitoring.getProbeMetrics();}
   @Get('latest') latest(){return this.monitoring.listLatest();}
   @Get('history-retention') historyRetention(){return this.monitoring.getHistoryRetention();}
   @Put('history-retention') updateHistoryRetention(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['days']);return this.monitoring.updateHistoryRetention(input.days,this.actor(req));}
