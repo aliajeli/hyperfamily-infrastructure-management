@@ -11,6 +11,7 @@
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
 | 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
+| 2C | Data-backed operational dashboard | IMPLEMENTED FOUNDATION; inventory and latest ICMP/schedule summaries are live; historical trend charts await persistent check history |
 | 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 

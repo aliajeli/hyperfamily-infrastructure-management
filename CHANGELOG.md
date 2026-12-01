@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.11 — Operational dashboard
+
+### Added
+- Replace the illustrative dashboard chart and sample activity with a data-backed overview sourced from the authenticated inventory and monitoring APIs.
+- Show registered devices, monitoring targets, latest ICMP reachability, branch-level check coverage, scheduled monitoring state and recent saved checks.
+- Add dashboard refresh, bounded manual ICMP check action and navigation shortcuts.
+
+### Fixed
+- Remove demo labels and claims that monitoring is only preview data from the dashboard; clearly distinguish unchecked targets and ICMP no-reply results from confirmed device outages.
+
+
 ## 0.6.10 — Scheduled monitoring reliability
 
 ### Tests
