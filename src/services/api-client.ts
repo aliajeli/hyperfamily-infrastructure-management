@@ -38,6 +38,8 @@ export const api = {
     remove: (id: string) => request<{ success: boolean }>('/api/v1/devices/' + encodeURIComponent(id), json('DELETE')),
   },
   monitoring: {
+    schedule: () => request<{enabled:boolean;intervalMinutes:number;nextRunAt:string|null;lastRunAt:string|null;lastError:string;timeZone:string}>('/api/v1/monitoring/schedule'),
+    updateSchedule: (enabled:boolean,intervalMinutes:number) => request<{enabled:boolean;intervalMinutes:number;nextRunAt:string|null;lastRunAt:string|null;lastError:string;timeZone:string}>('/api/v1/monitoring/schedule', json('PUT',{enabled,intervalMinutes})),
     latest: () => request<{device_id:string;device_name:string;management_ip:string;branch_name:string;result:'reachable'|'unreachable'|'error';latency_ms:number|null;checked_at:string;detail:string}[]>('/api/v1/monitoring/latest'),
     check: (deviceIds?: string[]) => request<{checked:number;message?:string;results:{deviceId:string;deviceName:string;ipAddress:string;result:'reachable'|'unreachable'|'error';latencyMs:number|null;checkedAt:string;detail:string}[]}>('/api/v1/monitoring/check', json('POST', deviceIds ? {deviceIds} : {})),
   },
