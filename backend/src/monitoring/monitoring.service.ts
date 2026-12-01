@@ -44,15 +44,19 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     const schedule=this.getSchedule();
     if(!schedule.enabled||!schedule.nextRunAt||Date.parse(schedule.nextRunAt)>Date.now()) return;
     this.scheduledRunInProgress=true;
-    const nextRun=new Date(Date.now()+schedule.intervalMinutes*60_000).toISOString();
-    this.db.connection.prepare('UPDATE monitoring_schedule SET next_run_at=? WHERE id=1').run(nextRun);
     try {
       const rows=this.db.connection.prepare("SELECT id FROM devices WHERE management_ip<>'' ORDER BY name,id").all() as {id:string}[];
       for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
-      this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',updated_at=? WHERE id=1").run(new Date().toISOString(),new Date().toISOString());
+      const completedAt=new Date().toISOString();
+      const current=this.getSchedule();
+      const nextRun=current.enabled?new Date(Date.now()+current.intervalMinutes*60_000).toISOString():null;
+      this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',next_run_at=?,updated_at=? WHERE id=1").run(completedAt,nextRun,completedAt);
     } catch(error) {
       const message=error instanceof Error?error.message:'Unknown scheduled monitoring error.';
-      this.db.connection.prepare('UPDATE monitoring_schedule SET last_error=?,updated_at=? WHERE id=1').run(message.slice(0,500),new Date().toISOString());
+      const completedAt=new Date().toISOString();
+      const current=this.getSchedule();
+      const nextRun=current.enabled?new Date(Date.now()+current.intervalMinutes*60_000).toISOString():null;
+      this.db.connection.prepare('UPDATE monitoring_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled ICMP monitoring run failed: '+message);
     } finally { this.scheduledRunInProgress=false; }
   }

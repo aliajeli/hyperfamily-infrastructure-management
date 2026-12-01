@@ -10,7 +10,8 @@
 | 1F | Version-managed host-local web installer and operational data protection | IMPLEMENTED FOUNDATION; Windows CI staging/activation/rollback smoke passed; daily/manual verified backup added; restore acceptance remains |
 | 1G | HTTPS, LAN access and security acceptance | TODO |
 | 2A | Manual ICMP reachability for registered IPv4 inventory | IMPLEMENTED FOUNDATION; workstation/network acceptance pending |
-| 2B | Scheduled monitoring, SNMP metrics and approved device integrations | TODO |
+| 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
+| 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
 ## Browser UI and interaction design
@@ -110,3 +111,8 @@ Status: IMPLEMENTED FOUNDATION. Automated tests prove successful isolated recove
 - Check only registered management IPv4 addresses; process inventory in groups of at most 25 and concurrent probes in groups of five.
 - Persist the schedule, next/last execution and latest error; audit operator changes and system probes.
 - Scheduled monitoring is disabled by default and remains local/read-only. SNMP and device integrations remain separate roadmap items.
+
+
+### Scheduled monitoring reliability follow-up (0.6.10)
+
+The next scheduled execution is now calculated from the completion time of the current run. If an operator changes the interval while a run is in progress, the new interval is used; if the operator disables scheduling, completion does not re-enable it. Failed attempts also receive a completion timestamp, bounded error detail and a retry time based on the current schedule. Automated regression tests cover interval changes and disable-during-run behavior.

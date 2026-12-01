@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.10 — Scheduled monitoring reliability
+
+### Fixed
+- Calculate the next scheduled check from the completion time rather than the start time, preventing immediate catch-up loops after long runs.
+- Apply interval changes made during an active run to the next execution.
+- Preserve a disabled schedule when an in-flight check completes, including its next-run state.
+- Record completion timestamps and bounded error details for failed scheduled attempts.
+
+
 ## 0.6.9 — Scheduled ICMP monitoring
 
 ### Added
