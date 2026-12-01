@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, ConflictException, BadRequestException, TooManyRequestsException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ConflictException, BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { DatabaseService } from '../database/database.service';
@@ -47,7 +47,7 @@ export class AuthService {
       }
 
       if (current.attempt_count >= policy.limit) {
-        throw new TooManyRequestsException('Too many authentication attempts. Try again later.');
+        throw new HttpException('Too many authentication attempts. Try again later.', HttpStatus.TOO_MANY_REQUESTS);
       }
 
       this.db.connection.prepare(
