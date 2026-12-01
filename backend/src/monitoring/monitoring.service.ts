@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
 type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
-const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
+const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
 @Injectable()
 export class MonitoringService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MonitoringService.name);
@@ -31,12 +31,12 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     const row=this.db.connection.prepare('SELECT enabled,interval_minutes,next_run_at,last_run_at,last_error FROM monitoring_schedule WHERE id=1').get() as ScheduleRow;
     return {enabled:row.enabled===1,intervalMinutes:row.interval_minutes,nextRunAt:row.next_run_at,lastRunAt:row.last_run_at,lastError:row.last_error,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'local'};
   }
-  updateSchedule(enabled: unknown, intervalMinutes: unknown) {
+  updateSchedule(enabled: unknown, intervalMinutes: unknown, actorId: string) {
     if(typeof enabled!=='boolean') throw new BadRequestException('enabled must be a boolean.');
     if(!Number.isInteger(intervalMinutes)||Number(intervalMinutes)<5||Number(intervalMinutes)>1440) throw new BadRequestException('intervalMinutes must be an integer between 5 and 1440.');
     const nextRun=enabled?new Date(Date.now()+Number(intervalMinutes)*60_000).toISOString():null;
     this.db.connection.prepare("UPDATE monitoring_schedule SET enabled=?,interval_minutes=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalMinutes),nextRun,new Date().toISOString());
-    this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),null,'monitoring.schedule_updated','monitoring_schedule','1',JSON.stringify({enabled,intervalMinutes:Number(intervalMinutes)}));
+    this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.schedule_updated','monitoring_schedule','1',JSON.stringify({enabled,intervalMinutes:Number(intervalMinutes)}));
     return this.getSchedule();
   }
   private async runScheduledCheck(): Promise<void> {
