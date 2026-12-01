@@ -71,13 +71,13 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
+      const nextRun=current.enabled?(current.intervalSeconds!==schedule.intervalSeconds?new Date(Date.parse(completedAt)+current.intervalSeconds*1000).toISOString():this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt)):null;
       this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',next_run_at=?,updated_at=? WHERE id=1").run(completedAt,nextRun,completedAt);
     } catch(error) {
       const message=error instanceof Error?error.message:'Unknown scheduled monitoring error.';
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
+      const nextRun=current.enabled?(current.intervalSeconds!==schedule.intervalSeconds?new Date(Date.parse(completedAt)+current.intervalSeconds*1000).toISOString():this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt)):null;
       this.db.connection.prepare('UPDATE monitoring_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled ICMP monitoring run failed: '+message);
     } finally { this.scheduledRunInProgress=false; }
@@ -93,7 +93,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       for(let offset=0;offset<valid.length;offset+=25) await this.checkRegisteredDevices(valid.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getRouterSchedule();
-      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
+      const nextRun=current.enabled?(current.intervalSeconds!==schedule.intervalSeconds?new Date(Date.parse(completedAt)+current.intervalSeconds*1000).toISOString():this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt)):null;
       const skipped=rows.length-valid.length;
       const error=skipped?('Skipped '+skipped+' router(s) with invalid management IPv4 addresses.').slice(0,500):'';
       this.db.connection.prepare('UPDATE monitoring_router_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,error,nextRun,completedAt);
@@ -101,7 +101,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       const message=error instanceof Error?error.message:'Unknown scheduled router monitoring error.';
       const completedAt=new Date().toISOString();
       const current=this.getRouterSchedule();
-      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
+      const nextRun=current.enabled?(current.intervalSeconds!==schedule.intervalSeconds?new Date(Date.parse(completedAt)+current.intervalSeconds*1000).toISOString():this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt)):null;
       this.db.connection.prepare('UPDATE monitoring_router_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled router monitoring run failed: '+message);
     } finally { this.routerScheduledRunInProgress=false; }
