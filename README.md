@@ -80,3 +80,24 @@ Start-Service -Name 'HyperFamilyInfrastructure'
 ~~~
 
 The source path above is the default Electron userData location for the current package name; verify that the file exists before running the import. The generated backup is stored under ProgramData. Keep the original database and backup until branch/device/port counts and representative records have been checked in the browser. Do not run this against a production database until a separate workstation backup and restore test has passed.
+
+
+## Non-destructive backup recovery rehearsal
+
+The db:verify-backup command verifies the backup manifest and SHA-256, copies the snapshot into an isolated temporary directory, validates SQLite integrity and foreign keys, applies pending migrations to the copy, reopens it read-only and confirms inventory counts. It never modifies the live database or source backup. This is a rehearsal, not a live restore; a real Windows Service stop/restore/restart acceptance test remains mandatory.
+
+Run from the installed release directory in elevated PowerShell:
+
+~~~powershell
+$root = Join-Path $env:ProgramData 'HyperFamily\Infrastructure\backups'
+$manifestFile = Get-ChildItem $root -Filter '*.json' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$manifest = Get-Content $manifestFile.FullName -Raw | ConvertFrom-Json
+$backupFile = Join-Path $root $manifest.fileName
+$service = Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'"
+$serviceExe = [regex]::Match($service.PathName, '^"([^"]+)"').Groups[1].Value
+$release = Split-Path $serviceExe -Parent
+& "$release\runtime\node.exe" "$release\scripts\verify-backup-recovery.cjs" --backup $backupFile --manifest $manifestFile.FullName
+if ($LASTEXITCODE -ne 0) { throw 'Backup recovery rehearsal failed; keep the live database unchanged.' }
+~~~
+
+Add --keep-recovered only when you intentionally want to retain the isolated validation copy for further inspection.

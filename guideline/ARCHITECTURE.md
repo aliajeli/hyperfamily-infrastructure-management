@@ -53,9 +53,16 @@ The update status file is shared by the API process and the installer helper. Th
 
 ## Operational backup lifecycle
 
-Backup files are stored under the database's ProgramData directory in a separate `backups` folder, never in an immutable application release. The service creates an initial snapshot when none exists and checks every 15 minutes for a due 02:00 local-time daily snapshot. It uses SQLite's online backup API so normal reads and writes can continue. Before publishing a snapshot manifest, it validates SQLite integrity, foreign keys and inventory row counts, then records the file size and SHA-256 digest. The 30 newest valid snapshots are retained. The authenticated browser API exposes list/create/download only; download rechecks the digest. Restore is intentionally an offline operation and is not exposed as an HTTP endpoint.
+Backup files are stored under the database's ProgramData directory in a separate `backups` folder, never in an immutable application release. The service creates an initial snapshot when none exists and checks every 15 minutes for a due 02:00 local-time daily snapshot. It uses SQLite's online backup API so normal reads and writes can continue. Before publishing a snapshot manifest, it validates SQLite integrity, foreign keys and inventory row counts, then records the file size and SHA-256 digest. The 30 newest valid snapshots are retained. The authenticated browser API exposes list/create/preview/download; preview and download recheck the digest. Restore is intentionally an offline operation and is not exposed as an HTTP endpoint.
+
+The db:verify-backup utility performs a non-destructive recovery rehearsal: it validates the manifest and digest, copies the snapshot to an isolated temporary workspace, validates SQLite integrity and foreign keys, applies pending migrations to the copy, and confirms inventory counts. It never stops the service or replaces the live database. This is not a production restore command; a controlled Windows workstation restore/restart acceptance test remains mandatory.
 
 
 ## Backup snapshot inspection
 
 The Settings page can inspect a verified snapshot without asking Windows to associate the downloaded `.sqlite` file with a desktop application. The authenticated preview endpoint verifies the file hash, SQLite integrity, foreign keys, schema version and inventory row counts, then opens the snapshot read-only and returns only branch, device and manual switch-port inventory. Preview tables are capped at 100 rows per record family and disclose truncation; the downloaded file remains the complete SQLite database. No arbitrary SQL, write path, restore or database replacement endpoint is available.
+
+
+## Offline recovery rehearsal
+
+The recovery verification utility is deliberately separate from the running service and browser API. It requires the backup database and its JSON manifest, verifies the expected filename, byte count and SHA-256, then creates a temporary copy in a dedicated work directory. All schema migration and validation operations run against that copy. The utility reports the original and resulting schema versions, migrations applied, inventory counts, integrity status and whether a recovered copy was retained. By default, the temporary workspace is removed. It does not modify the source backup, manifest or live application database.

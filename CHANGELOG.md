@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.7 — Offline backup recovery rehearsal
+
+### Added
+- Add a non-destructive recovery verification utility that validates a backup manifest, file size and SHA-256 before copying the snapshot into an isolated temporary workspace.
+- Reopen the recovered copy, run SQLite integrity and foreign-key checks, apply any pending application migrations to the copy only, and verify inventory counts remain unchanged.
+- Emit a machine-readable JSON report and optionally retain the isolated recovered copy for inspection.
+- Add regression coverage proving corrupt snapshots are rejected and the live database remains unchanged.
+
+### Safety
+- The utility never stops the Windows Service, replaces the live database or deletes/overwrites source backup files.
+- This is a recovery rehearsal, not an operator restore command; production recovery still requires a separate Windows workstation acceptance procedure.
+
+
+
 ## 0.6.6 — Read-only backup inspection
 
 ### Added

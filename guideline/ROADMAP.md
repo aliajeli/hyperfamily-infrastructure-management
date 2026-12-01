@@ -95,3 +95,10 @@ Status: IMPLEMENTED FOUNDATION. Browser restore is deliberately unavailable. Off
 The Settings workspace now exposes an authenticated preview action for each retained SQLite snapshot. The service revalidates the manifest hash, SQLite integrity and foreign keys, schema version and inventory counts before opening the file read-only. It returns explicit branch, device and switch-port records through fixed queries; each table is capped at 100 rows and reports truncation. No arbitrary SQL, import or restore operation is exposed.
 
 Status: IMPLEMENTED FOUNDATION. Automated unit and HTTP tests cover preview contents, authentication, immutable point-in-time data and tamper rejection. Full offline restore and real Windows workstation recovery acceptance remain open.
+
+
+## Offline backup recovery rehearsal increment
+
+A command-line recovery rehearsal utility verifies the snapshot manifest, file size and SHA-256, copies the database into an isolated temporary workspace, reopens it, checks SQLite integrity and foreign keys, applies any pending application migrations to the copy, and confirms that inventory counts remain unchanged. It never writes to the original snapshot or the live database. The default run removes its temporary recovered copy; an explicit keep option retains it for inspection.
+
+Status: IMPLEMENTED FOUNDATION. Automated tests prove successful isolated recovery validation and rejection of a modified snapshot without changing the live database. This does not replace an actual Windows Service stop/restore/restart drill. Real workstation recovery acceptance remains mandatory.
