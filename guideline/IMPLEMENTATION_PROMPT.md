@@ -35,16 +35,16 @@ Build a reliable LAN-first infrastructure management web application for Hyper F
 - HttpOnly, SameSite Strict cookies; Secure in production HTTPS.
 - No passwords, credentials or session tokens in localStorage, source control, logs or URLs.
 - Validate origin/CSRF behavior, DTOs, authorization and rate limits.
-- Replace process-local abuse counters with durable controls before LAN exposure.
+- Persist bootstrap and login attempt limits in SQLite per socket source address; use hashed bucket identifiers and do not trust forwarded headers. The generic API-wide throttle is still process-local and must be made durable or otherwise covered by an approved LAN abuse-control design before LAN exposure.
 - Provide TLS certificate provisioning/renewal and restrictive Windows Firewall rules.
 - Keep service loopback-only until the full LAN security acceptance checklist passes.
 - Future device credentials belong in a Windows DPAPI-backed secret store, separate from ordinary inventory records.
 
 ## Verified implementation baseline
 
-Implemented: NestJS and SQLite foundation; health endpoint; administrator bootstrap/login/logout/session API; origin validation and baseline security headers; global and per-IP throttling (currently process-local); authenticated branch/device/manual-port CRUD with audit events; typed browser API client and auth gate; browser inventory integration; backend unit/service and real HTTP integration tests; frontend type-check and production build.
+Implemented: NestJS and SQLite foundation; health endpoint; administrator bootstrap/login/logout/session API; origin validation and baseline security headers; persistent SQLite-backed bootstrap/login attempt limits (five/hour and five/15 minutes per socket source address); the generic API-wide request throttle remains process-local; authenticated branch/device/manual-port CRUD with audit events; typed browser API client and auth gate; browser inventory integration; backend unit/service and real HTTP integration tests; frontend type-check and production build.
 
-Implemented foundation (Windows acceptance pending): .NET 8 Windows Service host supervises the NestJS Node child process, uses a ProgramData SQLite location, stages Vite assets on the same origin and includes a Windows CI smoke workflow. Incomplete: production installer, service identity/ACL hardening and full service recovery/reboot acceptance; durable abuse controls; complete DTO/security hardening; legacy database import/reconciliation; HTTPS/LAN/Firewall acceptance; remaining operational UI pages; production installer and upgrade/rollback tests.
+Implemented foundation (Windows acceptance pending): .NET 8 Windows Service host supervises the NestJS Node child process, uses a ProgramData SQLite location, stages Vite assets on the same origin and includes a Windows CI smoke workflow. Incomplete: production installer, service identity/ACL hardening and full service recovery/reboot acceptance; durable API-wide abuse controls; complete DTO/security hardening; legacy database import/reconciliation; HTTPS/LAN/Firewall acceptance; remaining operational UI pages; production installer and upgrade/rollback tests.
 
 Never describe the product as production-ready until these gaps are closed and verified on Windows.
 

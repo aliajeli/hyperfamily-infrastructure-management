@@ -1,5 +1,4 @@
 import { Body, Controller, ForbiddenException, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { SessionGuard } from './session.guard';
@@ -19,10 +18,10 @@ export class AuthController {
   status() { return this.auth.bootstrapStatus(); }
 
   @Post('bootstrap')
-  @Throttle({ default: { limit: 5, ttl: 60 * 60 * 1000 } })
   async bootstrap(@Req() request: Request, @Body() rawBody: unknown, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
     const body = parseInputObject(rawBody, AUTH_FIELDS, AUTH_FIELDS);
+    this.auth.consumeAuthAttempt('bootstrap', request.socket.remoteAddress ?? request.ip ?? 'unknown');
     const user = await this.auth.bootstrap(body.username as string, body.password as string);
     const session = await this.auth.login(user.username, body.password as string);
     response.cookie(COOKIE, session.token, cookieOptions);
@@ -30,10 +29,10 @@ export class AuthController {
   }
 
   @Post('login')
-  @Throttle({ default: { limit: 5, ttl: 15 * 60 * 1000 } })
   async login(@Req() request: Request, @Body() rawBody: unknown, @Res({ passthrough: true }) response: Response) {
     this.assertSameOrigin(request);
     const body = parseInputObject(rawBody, AUTH_FIELDS, AUTH_FIELDS);
+    this.auth.consumeAuthAttempt('login', request.socket.remoteAddress ?? request.ip ?? 'unknown');
     const session = await this.auth.login(body.username as string, body.password as string);
     response.cookie(COOKIE, session.token, cookieOptions);
     return { user: session.user, expiresAt: session.expiresAt };

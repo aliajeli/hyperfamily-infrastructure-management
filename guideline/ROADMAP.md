@@ -3,7 +3,7 @@
 | Phase | Scope | Status |
 |---|---|---|
 | 1A | SQLite schema and persistent inventory foundation | IMPLEMENTED |
-| 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; security hardening remains |
+| 1B | NestJS API, authentication and service-owned SQLite | IMPLEMENTED FOUNDATION; persistent bootstrap/login throttling added; broader security acceptance remains |
 | 1C | Browser authentication and inventory API cutover | IMPLEMENTED for branches, devices and manual switch ports |
 | 1D | Same-origin static hosting and Windows Service lifecycle | IMPLEMENTED FOUNDATION; CI verifies install, rollback, child-process recovery, graceful stop and restart |
 | 1E | Legacy database backup/import/reconciliation | IMPLEMENTED FOUNDATION; automated migration tests pass; workstation reconciliation acceptance pending |
@@ -26,7 +26,7 @@ The .NET 8 Windows Service supervises the Node backend, serves the staged browse
 
 The versioned installer copies a payload to a unique staging directory, validates required files, promotes it by same-volume rename to releases/<version>, and invokes the service installer. Existing version directories are never overwritten. SCM's service executable path is the source of truth; active-release.json is informational and updated atomically after health acceptance. Failed candidate directories are retained for diagnosis. Automatic release pruning is not enabled.
 
-This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable rate limiting, real-workstation legacy data reconciliation, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
+This is not a production installer or production-ready deployment. A real Windows reboot test, backup/restore, durable API-wide rate limiting (the generic global throttle remains process-local), real-workstation legacy data reconciliation, HTTPS/LAN/Firewall acceptance and service identity/ACL hardening remain open. Monitoring, jobs, topology, notifications and some settings remain demonstrative. Electron sources/database remain solely for compatibility/migration; they are not a supported runtime or delivery format.
 
 ## Browser-only delivery sequence
 
@@ -74,3 +74,10 @@ The detached PowerShell helper now writes structured, timestamped phase and exce
 ### Updater log hardening increment
 
 The Windows Service now redacts common credential patterns from captured helper output and applies a 5 MiB active-log limit with a single rotated backup. Output is buffered by line to avoid splitting ordinary secret-bearing values across stream chunks, and oversized unterminated lines are truncated. PowerShell helper messages and exception details are redacted and capped before being written to the helper log or update status. Diagnostic logging is best-effort and must not interrupt the update lifecycle. Regression tests cover credential redaction and bounded rotation. This is defense-in-depth, not a guarantee that every proprietary or application-specific secret format is recognized; real workstation validation remains required.
+
+
+## Persistent authentication throttling increment
+
+The bootstrap and login endpoints now enforce separate SQLite-backed fixed-window limits per socket source address: five login attempts per 15 minutes and five bootstrap attempts per hour. The persisted bucket identifier is a SHA-256 digest of the route scope and normalized socket address; raw addresses are not written to the database, and forwarded headers are not trusted. Expired buckets are pruned during authentication attempts. The new additive migration is applied to existing databases without rebuilding inventory tables. Tests verify upgrade from the 0001 schema, existing-record preservation, restart persistence, endpoint/source isolation and window expiry.
+
+Status: IMPLEMENTED FOUNDATION. The generic API-wide NestJS throttle remains process-local. Do not enable LAN binding until the broader abuse-control design, HTTPS, Origin/CSRF, Firewall and second-client acceptance gates have passed.

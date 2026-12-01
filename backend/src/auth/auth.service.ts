@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ConflictException, BadRequestException, TooManyRequestsException } from '@nestjs/common';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { DatabaseService } from '../database/database.service';
@@ -9,6 +9,54 @@ const hashToken = (token: string) => createHash('sha256').update(token).digest('
 @Injectable()
 export class AuthService {
   constructor(private readonly db: DatabaseService) {}
+
+  consumeAuthAttempt(scope: 'login' | 'bootstrap', remoteAddress: string): void {
+    const limits = {
+      login: { limit: 5, windowMs: 15 * 60 * 1000 },
+      bootstrap: { limit: 5, windowMs: 60 * 60 * 1000 },
+    } as const;
+    const policy = limits[scope];
+    const normalizedAddress = (remoteAddress || 'unknown')
+      .trim()
+      .toLowerCase()
+      .replace(/^::ffff:/, '') || 'unknown';
+    const bucketKey = createHash('sha256')
+      .update(`${scope}\u0000${normalizedAddress}`)
+      .digest('hex');
+    const now = Date.now();
+
+    const consume = this.db.connection.transaction(() => {
+      // Keep the table bounded without ever storing the source IP itself.
+      this.db.connection.prepare(
+        'DELETE FROM auth_rate_limits WHERE window_started_at < ?'
+      ).run(now - 24 * 60 * 60 * 1000);
+
+      const current = this.db.connection.prepare(
+        'SELECT window_started_at, attempt_count FROM auth_rate_limits WHERE bucket_key = ?'
+      ).get(bucketKey) as { window_started_at: number; attempt_count: number } | undefined;
+
+      if (!current || now - current.window_started_at >= policy.windowMs) {
+        this.db.connection.prepare(
+          `INSERT INTO auth_rate_limits (bucket_key, window_started_at, attempt_count)
+           VALUES (?, ?, 1)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             window_started_at = excluded.window_started_at,
+             attempt_count = 1`
+        ).run(bucketKey, now);
+        return;
+      }
+
+      if (current.attempt_count >= policy.limit) {
+        throw new TooManyRequestsException('Too many authentication attempts. Try again later.');
+      }
+
+      this.db.connection.prepare(
+        'UPDATE auth_rate_limits SET attempt_count = attempt_count + 1 WHERE bucket_key = ?'
+      ).run(bucketKey);
+    });
+    // Acquire the SQLite write lock before reading so concurrent requests cannot exceed the limit.
+    consume.immediate();
+  }
 
   bootstrapStatus(): { initialized: boolean } {
     const row = this.db.connection.prepare('SELECT COUNT(*) AS count FROM app_users').get() as { count: number };

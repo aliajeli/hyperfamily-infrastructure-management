@@ -22,6 +22,10 @@ See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and rema
 
 The browser workspace uses a persistent, token-based visual system with seven selectable palettes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone. Theme selection is stored in browser local storage. The UI is designed for browser viewport sizes, with a fixed-height non-scrolling navigation rail, compact-height navigation behavior that preserves every destination, responsive content layouts, modern scrollbars, keyboard-visible focus states, purposeful motion and reduced-motion support. Visual acceptance across all seven themes and multiple viewport sizes remains an explicit test gate. The original HyperFamily teal and navy palette remains the default brand theme.
 
+## Authentication abuse controls
+
+Administrator bootstrap and login attempts use SQLite-backed per-source-address limits: five bootstrap attempts per hour and five login attempts per 15 minutes. The limiter stores only a SHA-256 bucket key derived from the endpoint scope and the socket remote address, never the raw IP address. Counters survive Windows Service restarts, and expired buckets are pruned. The generic API-wide request throttle remains process-local, so this is not by itself LAN-security acceptance; the backend remains loopback-only until the full HTTPS, Origin, Firewall and abuse-control gates pass.
+
 ## Windows release distribution
 
 A successful Windows Service Validation run on a push to `develop` builds the x64 Inno Setup installer and publishes a prerelease to GitHub Releases. The release includes `HyperFamily-Infrastructure-Setup-x64.exe` and `SHA256SUMS.txt`. Stable tagged releases (`vX.Y.Z`) use the dedicated Windows Release workflow.

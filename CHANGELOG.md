@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.4 — Persistent authentication throttling
+
+### Security
+- Persist per-source-address login and first-administrator bootstrap attempt counters in SQLite.
+- Limit login to five attempts per 15-minute window and bootstrap to five attempts per one-hour window.
+- Store only a SHA-256 bucket key derived from the route scope and socket remote address; never store the raw source IP in the limiter table.
+- Keep the limits active across Windows Service restarts and expire old buckets safely.
+- Add an additive SQLite migration and regression tests for existing-database upgrades, restart persistence, source/scope isolation and window expiry.
+
+### Notes
+- The generic API-wide throttle remains process-local; loopback-only binding stays in place and LAN access is still gated on the remaining security acceptance work.
+
+
 ## 0.6.3 — Updater end-to-end validation release
 
 ### Validation scope

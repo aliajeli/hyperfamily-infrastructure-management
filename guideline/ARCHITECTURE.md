@@ -8,6 +8,7 @@ The production product is a browser-only LAN web application. The operator insta
 - NestJS modular-monolith API with versioned REST endpoints.
 - SQLite owned by the backend, WAL, foreign keys and versioned migrations.
 - Administrator bootstrap/login/logout and opaque server-side sessions.
+- Persistent SQLite-backed bootstrap/login throttling per socket source address (five attempts per hour for bootstrap; five per 15 minutes for login), using SHA-256 bucket identifiers and no raw-IP storage.
 - Authenticated branch, device and manual switch-port CRUD with transactional audit records.
 - Strict API request-body parsing rejects non-object payloads, unknown fields and missing required string fields before service execution; domain-specific range and enum validation remains in services.
 - .NET 8 Windows Service supervises the Node backend and serves static browser assets on loopback.
@@ -30,11 +31,11 @@ active-release.json is an informational manifest written through a temporary fil
 - SQLite database remains under ProgramData and is never placed inside a version directory.
 - No Electron runtime or installer is supported.
 - No network discovery, SNMP, MikroTik API, Winbox, Hikvision API, endpoint agent, RDP or remote command is enabled.
-- LAN binding remains disabled until HTTPS/TLS, durable rate limiting, origin/CSRF controls, secure cookies and restrictive Windows Firewall behavior are implemented and tested.
+- LAN binding remains disabled until HTTPS/TLS, durable API-wide rate limiting, origin/CSRF controls, secure cookies and restrictive Windows Firewall behavior are implemented and tested. The generic API-wide NestJS throttle is currently process-local; the bootstrap/login limits are persisted in SQLite.
 
 ## Remaining production gates
 
-Durable authentication abuse controls, real-workstation legacy import/reconciliation acceptance, service identity and ACL hardening, actual Windows reboot acceptance, end-to-end backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.
+Durable API-wide abuse controls (the generic request throttle remains process-local), real-workstation legacy import/reconciliation acceptance, service identity and ACL hardening, actual Windows reboot acceptance, end-to-end backup/restore, LAN HTTPS/Firewall acceptance, and API-backed implementation of the remaining monitoring/jobs/topology/notifications/settings pages are incomplete.
 
 
 ## Legacy data migration
