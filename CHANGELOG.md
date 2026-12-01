@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.12 — Branch connectivity and router history
+
+### Added
+- Add selectable branch cards showing real router and checkout/POS ICMP reachability.
+- Add branch drill-down with a router connection timeline and latest status for every branch device.
+- Persist router-only ICMP history separately from latest per-device results; non-router devices remain latest-status-only.
+- Add authenticated history queries and configurable 7/30/90/180/365-day retention in SQLite.
+- Refresh dashboard results every 30 seconds without silently triggering probes; support an explicit branch-wide check in bounded batches.
+
+### Fixed
+- Retry cleanup of temporary Windows updater-test directories while Task Scheduler releases its working-directory handle.
+
+
 ## 0.6.11 — Operational dashboard
 
 ### Added

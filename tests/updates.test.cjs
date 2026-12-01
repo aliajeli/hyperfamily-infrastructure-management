@@ -114,9 +114,19 @@ test('runs the updater as a SYSTEM scheduled task that survives its Node parent 
   const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-scheduled-helper-'));
   const marker = join(directory, 'survived.txt');
   const taskName = '\\HyperFamily-Infrastructure-Update-Test-' + process.pid + '-' + Date.now();
-  t.after(() => {
+  t.after(async () => {
     deleteWindowsScheduledTask(taskName);
-    rmSync(directory, { recursive: true, force: true });
+    const cleanupDeadline = Date.now() + 10_000;
+    while (Date.now() < cleanupDeadline) {
+      try {
+        rmSync(directory, { recursive: true, force: true });
+        if (!existsSync(directory)) return;
+      } catch (error) {
+        if (error?.code !== 'EBUSY' && error?.code !== 'EPERM') throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
   });
 
   const powershell = join(process.env.SystemRoot || 'C:\\Windows',
