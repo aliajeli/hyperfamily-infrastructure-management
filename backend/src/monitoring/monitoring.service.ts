@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
-type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };\ntype HistoryRetentionRow = { days: number };\nconst allowedHistoryDays = [7, 30, 90, 180, 365];
+type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
+type HistoryRetentionRow = { days: number };
+const allowedHistoryDays = [7, 30, 90, 180, 365];
 const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
 @Injectable()
 export class MonitoringService implements OnModuleInit, OnModuleDestroy {
