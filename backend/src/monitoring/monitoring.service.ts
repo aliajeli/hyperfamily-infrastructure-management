@@ -1,12 +1,21 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
-const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
+type ScheduleRow = { enabled: number; interval_minutes: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
+const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
 @Injectable()
-export class MonitoringService {
+export class MonitoringService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(MonitoringService.name);
+  private scheduler?: NodeJS.Timeout;
+  private scheduledRunInProgress = false;
   constructor(private readonly db: DatabaseService) {}
+  onModuleInit(): void {
+    this.scheduler = setInterval(() => { void this.runScheduledCheck().catch(error => this.logger.error('Scheduled ICMP monitoring failed.', error instanceof Error ? error.stack : undefined)); }, 15_000);
+    this.scheduler.unref?.();
+  }
+  onModuleDestroy(): void { if (this.scheduler) clearInterval(this.scheduler); this.scheduler = undefined; }
   private probe(ip: string): Promise<ProbeResult> {
     return new Promise(resolve => {
       const windows=process.platform==='win32';
@@ -18,10 +27,39 @@ export class MonitoringService {
       child.once('close',code=>{clearTimeout(timer);finish(code===0?{result:'reachable',latencyMs:Date.now()-started,detail:'ICMP echo reply received.'}:{result:'unreachable',latencyMs:null,detail:'No ICMP echo reply received; ICMP may be filtered.'});});
     });
   }
+  getSchedule() {
+    const row=this.db.connection.prepare('SELECT enabled,interval_minutes,next_run_at,last_run_at,last_error FROM monitoring_schedule WHERE id=1').get() as ScheduleRow;
+    return {enabled:row.enabled===1,intervalMinutes:row.interval_minutes,nextRunAt:row.next_run_at,lastRunAt:row.last_run_at,lastError:row.last_error,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'local'};
+  }
+  updateSchedule(enabled: unknown, intervalMinutes: unknown) {
+    if(typeof enabled!=='boolean') throw new BadRequestException('enabled must be a boolean.');
+    if(!Number.isInteger(intervalMinutes)||Number(intervalMinutes)<5||Number(intervalMinutes)>1440) throw new BadRequestException('intervalMinutes must be an integer between 5 and 1440.');
+    const nextRun=enabled?new Date(Date.now()+Number(intervalMinutes)*60_000).toISOString():null;
+    this.db.connection.prepare("UPDATE monitoring_schedule SET enabled=?,interval_minutes=?,next_run_at=?,last_error='',updated_at=? WHERE id=1").run(enabled?1:0,Number(intervalMinutes),nextRun,new Date().toISOString());
+    this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),null,'monitoring.schedule_updated','monitoring_schedule','1',JSON.stringify({enabled,intervalMinutes:Number(intervalMinutes)}));
+    return this.getSchedule();
+  }
+  private async runScheduledCheck(): Promise<void> {
+    if(this.scheduledRunInProgress) return;
+    const schedule=this.getSchedule();
+    if(!schedule.enabled||!schedule.nextRunAt||Date.parse(schedule.nextRunAt)>Date.now()) return;
+    this.scheduledRunInProgress=true;
+    const nextRun=new Date(Date.now()+schedule.intervalMinutes*60_000).toISOString();
+    this.db.connection.prepare('UPDATE monitoring_schedule SET next_run_at=? WHERE id=1').run(nextRun);
+    try {
+      const rows=this.db.connection.prepare("SELECT id FROM devices WHERE management_ip<>'' ORDER BY name,id").all() as {id:string}[];
+      for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
+      this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',updated_at=? WHERE id=1").run(new Date().toISOString(),new Date().toISOString());
+    } catch(error) {
+      const message=error instanceof Error?error.message:'Unknown scheduled monitoring error.';
+      this.db.connection.prepare('UPDATE monitoring_schedule SET last_error=?,updated_at=? WHERE id=1').run(message.slice(0,500),new Date().toISOString());
+      this.logger.error('Scheduled ICMP monitoring run failed: '+message);
+    } finally { this.scheduledRunInProgress=false; }
+  }
   listLatest() {
     return this.db.connection.prepare('SELECT m.device_id,d.name AS device_name,d.management_ip,b.name AS branch_name,m.result,m.latency_ms,m.checked_at,m.detail FROM monitoring_checks m JOIN devices d ON d.id=m.device_id JOIN branches b ON b.id=d.branch_id ORDER BY m.checked_at DESC,b.name,d.name').all();
   }
-  async checkRegisteredDevices(deviceIds: unknown, actorId: string) {
+  async checkRegisteredDevices(deviceIds: unknown, actorId: string | null) {
     let rows: {id:string;name:string;management_ip:string}[];
     if(deviceIds===undefined) rows=this.db.connection.prepare("SELECT id,name,management_ip FROM devices WHERE management_ip<>'' ORDER BY name").all() as typeof rows;
     else {
@@ -42,7 +80,7 @@ export class MonitoringService {
         const checkedAt=new Date().toISOString();
         this.db.connection.transaction(()=>{
           this.db.connection.prepare("INSERT INTO monitoring_checks(device_id,result,latency_ms,checked_at,detail) VALUES(?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET result=excluded.result,latency_ms=excluded.latency_ms,checked_at=excluded.checked_at,detail=excluded.detail").run(row.id,probe.result,probe.latencyMs,checkedAt,probe.detail);
-          this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.icmp_checked','device',row.id,JSON.stringify({result:probe.result,latencyMs:probe.latencyMs}));
+          this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,actorId?'monitoring.icmp_checked':'monitoring.icmp_scheduled','device',row.id,JSON.stringify({result:probe.result,latencyMs:probe.latencyMs}));
         })();
         results.push({deviceId:row.id,deviceName:row.name,ipAddress:row.management_ip,result:probe.result,latencyMs:probe.latencyMs,checkedAt,detail:probe.detail});
       }

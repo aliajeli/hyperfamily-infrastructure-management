@@ -103,3 +103,10 @@ Status: IMPLEMENTED FOUNDATION. Automated unit and HTTP tests cover preview cont
 A command-line recovery rehearsal utility verifies the snapshot manifest, file size and SHA-256, copies the database into an isolated temporary workspace, reopens it, checks SQLite integrity and foreign keys, applies any pending application migrations to the copy, and confirms that inventory counts remain unchanged. It never writes to the original snapshot or the live database. The default run removes its temporary recovered copy; an explicit keep option retains it for inspection.
 
 Status: IMPLEMENTED FOUNDATION. Automated tests prove successful isolated recovery validation and rejection of a modified snapshot without changing the live database. This does not replace an actual Windows Service stop/restore/restart drill. Real workstation recovery acceptance remains mandatory.
+
+
+## Scheduled ICMP monitoring (0.6.9)
+- Add an opt-in persistent scheduler with a configurable 5–1440 minute interval.
+- Check only registered management IPv4 addresses; process inventory in groups of at most 25 and concurrent probes in groups of five.
+- Persist the schedule, next/last execution and latest error; audit operator changes and system probes.
+- Scheduled monitoring is disabled by default and remains local/read-only. SNMP and device integrations remain separate roadmap items.

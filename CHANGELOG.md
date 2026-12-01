@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.9 — Scheduled ICMP monitoring
+
+### Added
+- Add an opt-in, persistent ICMP monitoring schedule with configurable intervals from 5 minutes to 24 hours.
+- Run scheduled checks only against registered devices with management IPv4 addresses; process targets in bounded groups of 25 and probes in batches of five.
+- Persist schedule state, next/last run timestamps and bounded error details in SQLite.
+- Audit schedule changes and distinguish system-triggered checks from administrator-triggered checks.
+- Keep scheduled monitoring disabled by default; no discovery, SNMP or remote configuration is enabled.
+
+# Changelog
+
 ## 0.6.8 — Manual ICMP monitoring foundation
 
 ### Added
