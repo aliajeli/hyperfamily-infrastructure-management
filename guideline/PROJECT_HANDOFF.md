@@ -176,6 +176,21 @@ Security was not relaxed: the global throttle remains at 60 requests/60 seconds.
 - Real Windows workstation acceptance: multi-branch dashboard under a 4-branch/16-till baseline, 100–500 device probe load, CPU/process-count measurement, and confirmation that no orphan `ping.exe` processes remain.
 - Durable API-wide rate limiting: the global throttle is still process-local, so LAN exposure remains blocked.
 
+## 6b. UI increment: widget board, branch pages, latency charts, full-page editors (0.6.16)
+
+Requested and implemented in this increment:
+
+1. **Branch cards must not look like the page background.** Dashboard branch cards now use an elevated teal-tinted gradient surface with a border and shadow (`.widget-branch-card`).
+2. **Remove page bulk so scrolling is unnecessary.** Notifications and Reports replaced four stacked metric cards with a single compact summary strip; report tables are height-capped; list/diagnostic rows are tightened.
+3. **Widgets behave like mobile app widgets.** The dashboard is a `react-grid-layout` board with drag handles, resize corners, per-breakpoint layouts saved in browser storage and a Reset Layout action. Library choice: `react-grid-layout@1.5.4` (stable 1.x line with `@types/react-grid-layout`); it was preferred over hand-rolled drag logic because it already provides collision handling, responsive breakpoints and resize constraints.
+4. **Selecting a branch opens its own page.** `src/branch-page.tsx` provides a routed branch view with Overview/Equipment/Ping history/Contacts tabs and a branch-scoped ICMP check.
+5. **Charts show ping in milliseconds.** `buildLatencySeries`, `summarizeLatency`, `latencyDomain` and `sparklinePath` in `src/services/dashboard-data.ts` plot measured latency, keep true gaps for no-reply samples and scale the branch sparkline by latency instead of reachable/no-reply.
+6. **Adding a branch or a device opens its own page.** `src/inventory-page.tsx` provides `BranchEditorPage` and `DeviceEditorPage` with grouped fields, inline validation, summary sidebars and delete protection. The previous inventory modals were removed.
+
+Files: `src/dashboard.tsx`, `src/branch-page.tsx`, `src/inventory-page.tsx`, `src/types.ts`, `src/inventory-options.ts`, `src/services/dashboard-layout.ts`, `src/services/dashboard-data.ts` (latency helpers), `src/App.tsx` (routing), `src/features.tsx` (compact strips), `src/styles.css` (widget/page/editor styles), `vite.config.ts` (0.0.0.0 preview host), `tests/dashboard-layout.test.cjs`.
+
+Status: IMPLEMENTED IN SOURCE AND AUTOMATED-TESTED. Layout persistence/merging and the latency chart helpers have unit tests; `npm test` reports 93 passing unit tests (1 intentionally skipped) and 2 HTTP integration tests. No headless browser is available in the development sandbox, so drag/resize behavior, the branch page and the editors were verified by API contract and build only — **visual acceptance across seven themes and multiple viewports is still required on a real workstation.**
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

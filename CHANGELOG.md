@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.16 — Widget dashboard, branch pages, ping-latency charts and full-page editors
+
+### Added
+- Dashboard is now a mobile-style widget board built on `react-grid-layout`: every panel (statistics, branch connectivity, probe engine, monitoring policy, quick actions) has a drag handle and a resize corner, and the arrangement is saved per breakpoint in browser storage with a "Reset layout" action.
+- Selecting a branch opens a dedicated full-page branch view instead of an inline expansion. It has Overview, Equipment, Ping history and Contacts tabs, router ping statistics (latest/average/min/max) and an explicit branch check.
+- Adding or editing a branch opens a full-page editor with grouped fields (identity, contacts, three link references), inline validation, a live summary sidebar, assigned-device list and delete protection.
+- Adding or editing a device opens a full-page editor with name/type/network/status sections, inline IPv4 and duplicate-address validation, branch selection and a live preview that shows whether the device is eligible for ICMP monitoring.
+- Router charts now plot **ping latency in milliseconds** instead of a reachable/no-reply step line, with padded Y-axis, real gaps for no-reply samples and a latency-scaled branch sparkline.
+
+### Changed
+- Branch cards on the dashboard have a distinct elevated surface (teal-tinted gradient, border and shadow) so they no longer blend into the page background.
+- Reduced page bulk so most views fit in one viewport: Notifications and Reports use a compact summary strip instead of four metric cards, report tables are height-capped, and list rows are tightened.
+- Removed the inline modal dialogs for branch and device creation; all inventory editing now happens on dedicated pages.
+
+### Fixed
+- The dashboard widget layout survives reloads and rejects corrupted, duplicated or out-of-range stored layouts, always falling back to a complete default arrangement.
+
+### Validation
+- `npm test`: 93 unit tests pass (1 intentionally skipped) plus 2 HTTP integration tests; new `tests/dashboard-layout.test.cjs` covers layout persistence/merging and the latency chart helpers.
+- `npm run build` type-checks and builds the browser bundle.
+- Visual acceptance of drag/resize across the seven themes and multiple viewport sizes remains required on a real workstation.
+
 ## 0.6.15 — Dashboard request consolidation, shared probe queue and live diagnostics
 
 ### Fixed

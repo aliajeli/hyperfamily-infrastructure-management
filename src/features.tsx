@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useState} from 'react';
 import {api} from './services/api-client';
-import {Activity,AlertTriangle,Bell,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,FileText,LifeBuoy,ArrowUpRight,CircleHelp,Settings2} from 'lucide-react';
+import {Activity,AlertTriangle,CheckCircle2,Clock,Download,FileSpreadsheet,HardDrive,Monitor,Network,Play,Router,ShieldAlert,ShieldCheck,Wifi,Terminal,LockKeyhole,Server,BookOpen,Search,FileText,LifeBuoy,ArrowUpRight,CircleHelp,Settings2} from 'lucide-react';
 type DeviceStatus='Online'|'Warning'|'Offline'|'Maintenance';
 type Device={id:string;name:string;type:string;branch:string;ip:string;status:DeviceStatus;updated:string};
 type Job={id:string;name:string;target:string;status:'Completed'|'Running'|'Queued';created:string};
@@ -36,11 +36,12 @@ export function NotificationsPage({devices,jobs}:{devices:Device[];jobs:Job[]}) 
  const [filter,setFilter]=useState<'All'|'Unread'>('All');
  const unread=items.filter(i=>!read.includes(i.id)).length;const shown=items.filter(i=>filter==='All'||!read.includes(i.id));
  const mark=(id:string)=>setRead(v=>v.includes(id)?v:[...v,id]);
- return <div className="notifications-page"><div className="metrics">
-  <section className="panel metric"><div className="metric-head">Total alerts <i className="teal"><Bell/></i></div><strong>{items.length}</strong><div className="metric-foot">Generated from demo data <b>DEMO</b></div></section>
-  <section className="panel metric"><div className="metric-head">Unread <i className="orange"><AlertTriangle/></i></div><strong>{unread}</strong><div className="metric-foot">Require your review <b>{unread?'Pending':'Clear'}</b></div></section>
-  <section className="panel metric"><div className="metric-head">Device alerts <i className="blue"><HardDrive/></i></div><strong>{devices.filter(d=>d.status==='Warning'||d.status==='Offline').length}</strong><div className="metric-foot">Warning or offline <b>DEMO</b></div></section>
-  <section className="panel metric"><div className="metric-head">Job updates <i className="green"><CheckCircle2/></i></div><strong>{jobs.filter(j=>j.status==='Queued'||j.status==='Running').length}</strong><div className="metric-foot">Queued or running <b>DEMO</b></div></section>
+ return <div className="notifications-page"><div className="compact-strip">
+  <span><b>{items.length}</b> total alerts</span>
+  <span><b>{unread}</b> unread</span>
+  <span><b>{devices.filter(d=>d.status==='Warning'||d.status==='Offline').length}</b> device alerts</span>
+  <span><b>{jobs.filter(j=>j.status==='Queued'||j.status==='Running').length}</b> job updates</span>
+  <span className="compact-strip-tag">DEMO SOURCE</span>
  </div>
  <section className="panel notifications-panel"><div className="panel-head"><div><h3>Notification inbox</h3><p>Alerts derived from local demo devices and jobs</p></div><button className="btn ghost" onClick={()=>setRead(items.map(i=>i.id))} disabled={!unread}>Mark all as read</button></div>
   <div className="notification-filters">{(['All','Unread'] as const).map(v=><button key={v} className={filter===v?'chosen':''} aria-pressed={filter===v} onClick={()=>setFilter(v)}>{v}{v==='Unread'&&<b>{unread}</b>}</button>)}</div>
@@ -131,15 +132,16 @@ export function ReportsPage({devices,jobs,branches}:{devices:Device[];jobs:Job[]
   window.setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
  return <div className="reports-page">
-  <div className="metrics">
-   <section className="panel metric"><div className="metric-head">Total devices <i className="teal"><HardDrive/></i></div><strong>{devices.length}</strong><div className="metric-foot">Inventory snapshot <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Branches <i className="blue"><Network/></i></div><strong>{branches.length}</strong><div className="metric-foot">With registered devices <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Total jobs <i className="green"><Activity/></i></div><strong>{jobs.length}</strong><div className="metric-foot">Local job history <b>DEMO</b></div></section>
-   <section className="panel metric"><div className="metric-head">Needs attention <i className="orange"><AlertTriangle/></i></div><strong>{devices.filter(d=>d.status==='Warning'||d.status==='Offline').length}</strong><div className="metric-foot">Warning or offline <b>DEMO</b></div></section>
+  <div className="compact-strip">
+   <span><b>{devices.length}</b> devices</span>
+   <span><b>{branches.length}</b> branches</span>
+   <span><b>{jobs.length}</b> jobs</span>
+   <span><b>{devices.filter(d=>d.status==='Warning'||d.status==='Offline').length}</b> need attention</span>
+   <span className="compact-strip-tag">DEMO SNAPSHOT</span>
   </div>
   <section className="panel report-panel"><div className="panel-head"><div><h3>Device inventory report</h3><p>Current local demo inventory grouped by operational status</p></div><button className="btn primary" onClick={exportCsv}><Download size={14}/> Export CSV</button></div>
    <div className="report-status-grid">{counts.map(item=><div className="report-status" key={item.status}><span className={'report-status-dot '+item.status.toLowerCase()}/><span>{item.status}</span><b>{item.count}</b></div>)}</div>
-   <div className="table-scroll"><table><thead><tr><th>DEVICE</th><th>BRANCH</th><th>IP ADDRESS</th><th>STATUS</th></tr></thead><tbody>{devices.map(d=><tr key={d.id}><td><div className="device"><span><FileSpreadsheet/></span><div><b>{d.name}</b><small>{d.id} · {d.type}</small></div></div></td><td>{d.branch}</td><td><code>{d.ip}</code></td><td><label className={'pill '+d.status.toLowerCase()}><i/>{d.status}</label></td></tr>)}</tbody></table>{devices.length===0&&<div className="empty">No inventory records to report.</div>}</div>
+   <div className="table-scroll"><table><thead><tr><th>DEVICE</th><th>BRANCH</th><th>IP ADDRESS</th><th>STATUS</th></tr></thead><tbody>{devices.slice(0,150).map(d=><tr key={d.id}><td><div className="device"><span><FileSpreadsheet/></span><div><b>{d.name}</b><small>{d.id} · {d.type}</small></div></div></td><td>{d.branch}</td><td><code>{d.ip}</code></td><td><label className={'pill '+d.status.toLowerCase()}><i/>{d.status}</label></td></tr>)}</tbody></table>{devices.length===0&&<div className="empty">No inventory records to report.</div>}</div>
   </section>
   <div className="demo"><ShieldCheck size={18}/><div><b>Local report export</b><small>CSV contains only current demo inventory. No server-side report or external data transfer is used.</small></div><span>DEMO</span></div>
  </div>;

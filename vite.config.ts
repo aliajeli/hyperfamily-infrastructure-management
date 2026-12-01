@@ -10,7 +10,10 @@ export default defineConfig({
     __APP_BUILD__: JSON.stringify(process.env.GITHUB_SHA || 'local'),
   },
   server: {
-    host: '127.0.0.1',
+    host: '0.0.0.0',
+    port: 5173,
+    strictPort: false,
+    allowedHosts: true,
     proxy: {
       '/api': { target: 'http://127.0.0.1:4317', changeOrigin: false },
       '/health': { target: 'http://127.0.0.1:4317', changeOrigin: false },

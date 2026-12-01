@@ -13,6 +13,7 @@
 | 2B | Scheduled ICMP monitoring | IMPLEMENTED FOUNDATION; scheduling, persistence and audit are automated; workstation acceptance pending |
 | 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, independent 1–60 second router/non-router schedules and 1–30 day history retention added; visual and Windows acceptance pending |
 | 2D | Dashboard request consolidation and shared probe queue | IMPLEMENTED FOUNDATION; single batched dashboard endpoint, incremental history, 429 backoff, bounded shared probe queue with per-device de-duplication, probe metrics and live system status added; automated regression tests pass, Windows load acceptance pending |
+| 2E | Draggable widget dashboard, branch pages and full-page editors | IMPLEMENTED FOUNDATION; react-grid-layout widget board with saved per-breakpoint layout, dedicated branch page with ping-latency charts and tabs, full-page branch/device editors and latency (ms) charts added; automated layout/chart tests pass, visual and Windows acceptance pending |
 | 2C | SNMP metrics and approved device integrations | TODO |
 | 3 | Windows Agent and deployment | TODO |
 
