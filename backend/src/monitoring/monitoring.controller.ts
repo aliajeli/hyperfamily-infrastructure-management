@@ -10,8 +10,8 @@ export class MonitoringController {
   private actor(req:Request){return (req as Request & {user:{id:string}}).user.id;}
   @Get('latest') latest(){return this.monitoring.listLatest();}
   @Get('history-retention') historyRetention(){return this.monitoring.getHistoryRetention();}
-  @Put('history-retention') updateHistoryRetention(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['days'],['days']);return this.monitoring.updateHistoryRetention(input.days,this.actor(req));}
-  @Get('routers/:deviceId/history') routerHistory(@Param('deviceId') deviceId:string,@Query('days') days?:string){return this.monitoring.listRouterHistory(deviceId,days);}
+  @Put('history-retention') updateHistoryRetention(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['days']);return this.monitoring.updateHistoryRetention(input.days,this.actor(req));}
+  @Get('routers/:deviceId/history') routerHistory(@Param('deviceId') deviceId:string,@Query('days') days?:string,@Query('after') after?:string){return this.monitoring.listRouterHistory(deviceId,days,after);}
   @Get('router-schedule') routerSchedule(){return this.monitoring.getRouterSchedule();}
   @Put('router-schedule') updateRouterSchedule(@Body() body:unknown,@Req() req:Request){const input=parseInputObject(body,['enabled','intervalSeconds']);return this.monitoring.updateRouterSchedule(input.enabled,input.intervalSeconds,this.actor(req));}
   @Get('schedule') schedule(){return this.monitoring.getSchedule();}

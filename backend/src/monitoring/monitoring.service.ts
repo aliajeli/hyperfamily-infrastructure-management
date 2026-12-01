@@ -20,6 +20,12 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     this.scheduler.unref?.();
   }
   onModuleDestroy(): void { if (this.scheduler) clearInterval(this.scheduler); this.scheduler = undefined; }
+  private nextScheduledRunAt(previousDueAt:string|null,intervalSeconds:number,completedAt:string):string {
+    const intervalMs=intervalSeconds*1000,completedMs=Date.parse(completedAt),previousMs=previousDueAt?Date.parse(previousDueAt):Number.NaN;
+    const firstCandidate=Number.isFinite(previousMs)?previousMs+intervalMs:completedMs+intervalMs;
+    const missedSlots=Math.max(0,Math.floor((completedMs-firstCandidate)/intervalMs)+1);
+    return new Date(firstCandidate+missedSlots*intervalMs).toISOString();
+  }
   private probe(ip: string): Promise<ProbeResult> {
     return new Promise(resolve => {
       const windows=process.platform==='win32';
@@ -65,13 +71,13 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
+      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
       this.db.connection.prepare("UPDATE monitoring_schedule SET last_run_at=?,last_error='',next_run_at=?,updated_at=? WHERE id=1").run(completedAt,nextRun,completedAt);
     } catch(error) {
       const message=error instanceof Error?error.message:'Unknown scheduled monitoring error.';
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
+      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
       this.db.connection.prepare('UPDATE monitoring_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled ICMP monitoring run failed: '+message);
     } finally { this.scheduledRunInProgress=false; }
@@ -87,7 +93,7 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       for(let offset=0;offset<valid.length;offset+=25) await this.checkRegisteredDevices(valid.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getRouterSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
+      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
       const skipped=rows.length-valid.length;
       const error=skipped?('Skipped '+skipped+' router(s) with invalid management IPv4 addresses.').slice(0,500):'';
       this.db.connection.prepare('UPDATE monitoring_router_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,error,nextRun,completedAt);
@@ -95,14 +101,14 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
       const message=error instanceof Error?error.message:'Unknown scheduled router monitoring error.';
       const completedAt=new Date().toISOString();
       const current=this.getRouterSchedule();
-      const nextRun=current.enabled?new Date(Date.now()+current.intervalSeconds*1000).toISOString():null;
+      const nextRun=current.enabled?this.nextScheduledRunAt(schedule.nextRunAt,current.intervalSeconds,completedAt):null;
       this.db.connection.prepare('UPDATE monitoring_router_schedule SET last_run_at=?,last_error=?,next_run_at=?,updated_at=? WHERE id=1').run(completedAt,message.slice(0,500),nextRun,completedAt);
       this.logger.error('Scheduled router monitoring run failed: '+message);
     } finally { this.routerScheduledRunInProgress=false; }
   }
   getHistoryRetention() { const row=this.db.connection.prepare('SELECT days FROM monitoring_settings WHERE id=1').get() as HistoryRetentionRow; return {days:row.days,allowedDays:allowedHistoryDays}; }
   updateHistoryRetention(days:unknown,actorId:string) { if(!Number.isInteger(days)||Number(days)<1||Number(days)>30)throw new BadRequestException('days must be an integer between 1 and 30.');this.db.connection.prepare('UPDATE monitoring_settings SET days=?,updated_at=? WHERE id=1').run(Number(days),new Date().toISOString());const cutoff=new Date(Date.now()-Number(days)*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,'monitoring.history_retention_updated','monitoring_settings','1',JSON.stringify({days:Number(days)}));return this.getHistoryRetention(); }
-  listRouterHistory(deviceId:string,daysValue:unknown) { const days=daysValue===undefined?this.getHistoryRetention().days:Number(daysValue);if(!Number.isInteger(days)||days<1||days>30)throw new BadRequestException('days must be an integer between 1 and 30.');if(!this.db.connection.prepare("SELECT id FROM devices WHERE id=? AND device_type='router'").get(deviceId))throw new NotFoundException('Registered router was not found.');const cutoff=new Date(Date.now()-days*86_400_000).toISOString();return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff); }
+  listRouterHistory(deviceId:string,daysValue:unknown,afterValue?:unknown) { const days=daysValue===undefined?this.getHistoryRetention().days:Number(daysValue);if(!Number.isInteger(days)||days<1||days>30)throw new BadRequestException('days must be an integer between 1 and 30.');if(!this.db.connection.prepare("SELECT id FROM devices WHERE id=? AND device_type='router'").get(deviceId))throw new NotFoundException('Registered router was not found.');const cutoff=new Date(Date.now()-days*86_400_000).toISOString();if(afterValue!==undefined){if(typeof afterValue!=='string'||!Number.isFinite(Date.parse(afterValue)))throw new BadRequestException('after must be a valid ISO timestamp.');return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? AND checked_at>? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff,afterValue);}return this.db.connection.prepare('SELECT id,device_id,result,latency_ms,checked_at,detail FROM monitoring_router_history WHERE device_id=? AND checked_at>=? ORDER BY checked_at ASC,id ASC').all(deviceId,cutoff); }
   listLatest() {
     return this.db.connection.prepare('SELECT m.device_id,d.name AS device_name,d.management_ip,b.name AS branch_name,m.result,m.latency_ms,m.checked_at,m.detail FROM monitoring_checks m JOIN devices d ON d.id=m.device_id JOIN branches b ON b.id=d.branch_id ORDER BY m.checked_at DESC,b.name,d.name').all();
   }
