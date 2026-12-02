@@ -43,11 +43,14 @@ jobs:
           Copy-Item (Get-Command node.exe).Source staging/runtime/node.exe
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
-          Copy-Item dist/* staging/wwwroot/ -Recurse
-          # Theme preview ships beside the app at /theme for side-by-side review.
-          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme preview build is missing' }
+          # The new console is the application at /; the previous interface stays
+          # available at /legacy for one release so a rollback needs no reinstall.
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
+          Copy-Item theme/dist-single/index.html staging/wwwroot/index.html
           New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
-          Copy-Item theme/dist-single/* staging/wwwroot/theme/ -Recurse
+          Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html
+          New-Item -ItemType Directory -Force staging/wwwroot/legacy | Out-Null
+          Copy-Item dist/* staging/wwwroot/legacy/ -Recurse
           New-Item -ItemType Directory -Force staging/scripts | Out-Null
           Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs staging/scripts/
           Copy-Item node_modules staging/node_modules -Recurse

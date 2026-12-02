@@ -1,52 +1,67 @@
 /**
- * Backend access for the theme.
+ * Backend access for the console.
  *
- * The theme talks to the very same local service as the production UI, so the
- * live app can adopt it without touching a single endpoint. When the preview is
- * opened without a running backend the dashboard falls back to a deterministic
- * demo dataset that is clearly labelled in the UI — never silently presented as
- * real data.
+ * The service exposes snake_case rows; every mapping happens here, once, so the
+ * components only ever see the camelCase domain types below. Any endpoint that
+ * cannot be reached reports it through `ApiError` instead of hiding it.
  */
 
-export interface LatestCheck {
-  device_id: string;
-  device_name: string;
-  management_ip: string;
-  branch_name: string;
-  result: 'reachable' | 'unreachable' | 'error';
-  latency_ms: number | null;
-  checked_at: string;
-  detail: string;
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
 }
 
-export interface ScheduleState {
-  enabled: boolean;
-  intervalSeconds: number;
-  nextRunAt: string | null;
-  lastRunAt: string | null;
-  lastError: string;
-  timeZone: string;
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    throw new ApiError('The local service is unreachable. Confirm that it is running.', 0);
+  }
+  if (response.status === 204) return undefined as T;
+  const type = response.headers.get('content-type') ?? '';
+  const payload: unknown = type.includes('application/json')
+    ? await response.json().catch(() => null)
+    : await response.text().catch(() => '');
+  if (!response.ok) {
+    if (response.status === 429) {
+      const header = response.headers.get('retry-after');
+      const retryAfterMs = header !== null && Number.isFinite(Number(header)) ? Number(header) * 1000 : undefined;
+      throw new ApiError('The service is rate-limiting requests. Wait a moment and retry.', 429, retryAfterMs);
+    }
+    const body = payload as { message?: string | string[]; error?: string } | null;
+    const message = Array.isArray(body?.message)
+      ? body.message.join(' ')
+      : body?.message ?? body?.error ?? (typeof payload === 'string' ? payload : '');
+    throw new ApiError(message || `Request failed (HTTP ${response.status}).`, response.status);
+  }
+  return payload as T;
 }
 
-export interface ProbeMetrics {
-  activeProbes: number;
-  queuedProbes: number;
-  maxConcurrentProbes: number;
-  totalProbes: number;
-  probeErrors: number;
-  lastProbeDurationMs: number | null;
-}
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
 
-export interface DashboardPayload {
-  serverTime: string;
-  latest: LatestCheck[];
-  schedules: { router: ScheduleState; nonRouter: ScheduleState };
-  retentionDays: number;
-  routerHistory: Record<string, { checked_at: string; latency_ms: number | null }[]>;
-  probeMetrics: ProbeMetrics;
-}
+/** True when opened as a local file: no origin, so the API cannot be called. */
+export const isFilePreview =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'file:' ||
+    Boolean((window as unknown as { __THEME_PREVIEW_FILE__?: boolean }).__THEME_PREVIEW_FILE__));
 
-export type BranchRecord = {
+/* ------------------------------------------------------------- domain types */
+
+export type Status = 'Online' | 'Warning' | 'Offline' | 'Maintenance';
+
+export type Branch = {
   id: string;
   name: string;
   warehouseId: string;
@@ -58,223 +73,234 @@ export type BranchRecord = {
   deviceCount: number;
 };
 
-export type DeviceRecord = {
+export type Device = {
   id: string;
   name: string;
   type: string;
   branch: string;
   ip: string;
-  status: string;
+  status: Status;
+  updated: string;
 };
 
-export type LoadResult<T> = { data: T; live: boolean; error?: string; unauthorized?: boolean };
-
-/**
- * True when the single-file preview was opened with file://. Such an origin
- * cannot call the local service (the API rejects cross-origin mutations and the
- * page has no origin at all), so the theme runs on the labelled demo dataset.
- */
-export const isFilePreview =
-  typeof window !== 'undefined' &&
-  (window.location.protocol === 'file:' || Boolean((window as unknown as { __THEME_PREVIEW_FILE__?: boolean }).__THEME_PREVIEW_FILE__));
-
-/** Raised when the local service answers 401; the caller shows the sign-in card. */
-export class UnauthorizedError extends Error {
-  constructor() {
-    super('Sign-in required');
-    this.name = 'UnauthorizedError';
-  }
-}
-
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.body !== undefined) headers.set('Content-Type', 'application/json');
-  const response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' });
-  if (response.status === 401) throw new UnauthorizedError();
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
-}
-
-const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
-
-export const auth = {
-  status: () => request<{ initialized: boolean }>('/api/v1/auth/bootstrap-status'),
-  me: () => request<{ id: string; username: string }>('/api/v1/auth/me'),
-  login: (username: string, password: string) => request<{ user: { id: string; username: string } }>('/api/v1/auth/login', post({ username, password })),
-  logout: () => request<{ success: boolean }>('/api/v1/auth/logout', post({})),
+export type Schedule = {
+  enabled: boolean;
+  intervalSeconds: number;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastError: string;
+  timeZone: string;
 };
 
-const unauth = (error: unknown): LoadResult<never> | null =>
-  error instanceof UnauthorizedError ? { data: undefined as never, live: false, unauthorized: true } : null;
-
-export async function loadDashboard(): Promise<LoadResult<DashboardPayload>> {
-  if (isFilePreview) {
-    return { data: demoDashboard(), live: false, error: 'Single-file preview — demo data. Run the dev server against the local service for live values.' };
-  }
-  try {
-    return { data: await request<DashboardPayload>('/api/v1/monitoring/dashboard'), live: true };
-  } catch (error) {
-    const blocked = unauth(error);
-    if (blocked) return { ...blocked, data: demoDashboard() };
-    return { data: demoDashboard(), live: false, error: 'Backend not reachable — showing demo data.' };
-  }
-}
-
-/** The service exposes snake_case rows; the theme maps once, at the edge. */
-type RawBranch = {
-  id: string;
-  name: string;
-  warehouse_id?: string;
-  manager_name?: string;
-  manager_phone?: string;
-  deputy_name?: string;
-  deputy_phone?: string;
-  link_1?: string;
-  link_2?: string;
-  link_3?: string;
-  device_count?: number;
+export type LatestCheck = {
+  device_id: string;
+  device_name: string;
+  management_ip: string;
+  branch_name: string;
+  result: 'reachable' | 'unreachable' | 'error';
+  latency_ms: number | null;
+  checked_at: string;
+  detail: string;
 };
 
-type RawDevice = {
-  id: string;
-  name?: string;
-  device_type?: string;
-  branch_name?: string;
-  management_ip?: string;
-  status?: string;
+export type ProbeMetrics = {
+  activeProbes: number;
+  queuedProbes: number;
+  maxConcurrentProbes: number;
+  totalProbes: number;
+  probeErrors: number;
+  lastProbeDurationMs: number | null;
 };
 
-export async function loadBranches(): Promise<LoadResult<BranchRecord[]>> {
-  if (isFilePreview) return { data: demoBranches(), live: false };
-  try {
-    const rows = await request<RawBranch[]>('/api/v1/branches');
-    return {
-      data: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        warehouseId: row.warehouse_id ?? '',
-        manager: row.manager_name ?? '',
-        managerPhone: row.manager_phone ?? '',
-        deputy: row.deputy_name ?? '',
-        deputyPhone: row.deputy_phone ?? '',
-        links: [row.link_1 ?? '', row.link_2 ?? '', row.link_3 ?? ''],
-        deviceCount: row.device_count ?? 0,
-      })),
-      live: true,
-    };
-  } catch (error) {
-    const blocked = unauth(error);
-    if (blocked) return { ...blocked, data: demoBranches() };
-    return { data: demoBranches(), live: false };
-  }
-}
+export type HistorySample = { checked_at: string; latency_ms: number | null };
 
-export async function loadDevices(): Promise<LoadResult<DeviceRecord[]>> {
-  if (isFilePreview) return { data: demoDevices(), live: false };
-  try {
-    const rows = await request<RawDevice[]>('/api/v1/devices');
-    return {
-      data: rows.map((row) => ({
-        id: row.id,
-        name: row.name ?? '',
-        type: row.device_type ?? '',
-        branch: row.branch_name ?? '',
-        ip: row.management_ip ?? '',
-        status: row.status ?? 'unknown',
-      })),
-      live: true,
-    };
-  } catch (error) {
-    const blocked = unauth(error);
-    if (blocked) return { ...blocked, data: demoDevices() };
-    return { data: demoDevices(), live: false };
-  }
-}
+export type DashboardPayload = {
+  serverTime: string;
+  latest: LatestCheck[];
+  schedules: { router: Schedule; nonRouter: Schedule };
+  retentionDays: number;
+  routerHistory: Record<string, HistorySample[]>;
+  probeMetrics: ProbeMetrics;
+};
 
-/* ---------------------------------------------------------------- demo data */
-
-const BRANCH_NAMES = [
-  'Tehran Central',
-  'Karaj Warehouse',
-  'Isfahan Depot',
-  'Shiraz Retail',
-  'Tabriz Hub',
-  'Mashhad Store',
-  'Ahvaz Logistics',
-  'Qom Outlet',
-  'Rasht Branch',
-  'Yazd Facility',
-];
-
-function demoBranches(): BranchRecord[] {
-  return BRANCH_NAMES.map((name, index) => ({
-    id: 'demo-branch-' + (index + 1),
-    name,
-    warehouseId: 'WH-' + String(index + 1).padStart(3, '0'),
-    manager: 'Demo manager ' + (index + 1),
-    managerPhone: '0210000' + index,
-    deputy: '',
-    deputyPhone: '',
-    links: ['', '', ''],
-    deviceCount: 3,
-  }));
-}
-
-function demoDevices(): DeviceRecord[] {
-  return demoBranches().flatMap((branch, branchIndex) => [
-    { id: 'demo-router-' + branchIndex, name: branch.name + ' router', type: 'router', branch: branch.name, ip: '10.0.' + branchIndex + '.1', status: 'online' },
-    { id: 'demo-switch-' + branchIndex, name: branch.name + ' switch', type: 'switch', branch: branch.name, ip: '10.0.' + branchIndex + '.2', status: 'online' },
-    { id: 'demo-pos-' + branchIndex, name: branch.name + ' POS', type: 'pos', branch: branch.name, ip: '10.0.' + branchIndex + '.20', status: 'online' },
-  ]);
-}
-
-function demoDashboard(): DashboardPayload {
-  const now = new Date();
-  const iso = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
-  const latest: LatestCheck[] = demoDevices().map((device, index) => {
-    const offline = index % 11 === 4;
-    return {
-      device_id: device.id,
-      device_name: device.name,
-      management_ip: device.ip,
-      branch_name: device.branch,
-      result: offline ? 'unreachable' : 'reachable',
-      latency_ms: offline ? null : 3 + ((index * 7) % 45),
-      checked_at: iso(2),
-      detail: offline ? 'Request timed out' : 'Reply received',
-    };
-  });
-  const routerHistory: DashboardPayload['routerHistory'] = {};
-  demoDevices()
-    .filter((device) => device.type === 'router')
-    .forEach((device, branchIndex) => {
-      routerHistory[device.id] = Array.from({ length: 24 }, (_, sample) => ({
-        checked_at: iso((23 - sample) * 5),
-        latency_ms: sample % 9 === 7 ? null : 4 + ((branchIndex * 3 + sample * 2) % 38),
-      }));
-    });
-  const schedule: ScheduleState = {
-    enabled: true,
-    intervalSeconds: 30,
-    nextRunAt: iso(-1),
-    lastRunAt: iso(2),
-    lastError: '',
-    timeZone: 'UTC',
+export type SystemStatus = {
+  serverTime: string;
+  applicationVersion: string;
+  service: {
+    uptimeSeconds: number;
+    nodeVersion: string;
+    platform: string;
+    architecture: string;
+    pid: number;
+    memoryRssBytes: number;
   };
+  database: {
+    ready: boolean;
+    integrity: string;
+    foreignKeysEnabled: boolean;
+    journalMode: string;
+    latencyMs: number;
+    fileSizeBytes: number;
+    usedBytes: number;
+    appliedMigrations: number;
+  };
+  records: {
+    branches: number;
+    devices: number;
+    switchPorts: number;
+    users: number;
+    auditEvents: number;
+    latestChecks: number;
+    routerHistorySamples: number;
+  };
+  backup: { id: string; createdAt: string; verifiedSha256: boolean } | null;
+};
+
+export type UpdateStatus = {
+  state: string;
+  channel?: string;
+  version?: string;
+  message?: string;
+  phase?: string;
+  percent?: number;
+  packageType?: 'delta' | 'full';
+  baseVersion?: string;
+  releaseUrl?: string;
+};
+
+export type BackupRecord = {
+  id: string;
+  createdAt: string;
+  sizeBytes: number;
+  trigger: 'automatic' | 'manual';
+  recordCounts: { branches: number; devices: number; switchPorts: number };
+};
+
+export type BackupList = {
+  items: BackupRecord[];
+  schedule: { enabled: boolean; frequency: string; localTime: string; retentionCount: number; timeZone: string };
+};
+
+/* ------------------------------------------------------------------ mapping */
+
+type Row = Record<string, unknown>;
+const text = (value: unknown) => (value === null || value === undefined ? '' : String(value));
+
+const DEVICE_TYPES: Record<string, string> = {
+  access_point: 'Access Point',
+  router: 'Router',
+  switch: 'Switch',
+  nvr: 'NVR',
+  camera: 'Camera',
+  checkout: 'Checkout',
+  client: 'Client',
+  pos: 'POS',
+  server: 'Server',
+  printer: 'Printer',
+  scale: 'Scale',
+  pda: 'PDA',
+  other: 'Other',
+};
+
+const STATUS: Record<string, Status> = {
+  online: 'Online',
+  warning: 'Warning',
+  offline: 'Offline',
+  maintenance: 'Maintenance',
+  unknown: 'Warning',
+};
+
+export const deviceTypeOptions = Object.values(DEVICE_TYPES);
+export const apiDeviceType = (label: string) => label.toLowerCase().replace(/\s+/g, '_');
+
+const mapBranch = (row: Row): Branch => ({
+  id: text(row.id),
+  name: text(row.name),
+  warehouseId: text(row.warehouse_id),
+  manager: text(row.manager_name),
+  managerPhone: text(row.manager_phone),
+  deputy: text(row.deputy_name),
+  deputyPhone: text(row.deputy_phone),
+  links: [text(row.link_1), text(row.link_2), text(row.link_3)],
+  deviceCount: Number(row.device_count ?? 0),
+});
+
+const mapDevice = (row: Row): Device => {
+  const rawType = text(row.device_type) || 'other';
+  const rawStatus = text(row.status).toLowerCase();
+  const updated = text(row.updated_at);
   return {
-    serverTime: now.toISOString(),
-    latest,
-    schedules: { router: { ...schedule, intervalSeconds: 15 }, nonRouter: schedule },
-    retentionDays: 14,
-    routerHistory,
-    probeMetrics: {
-      activeProbes: 0,
-      queuedProbes: 0,
-      maxConcurrentProbes: 8,
-      totalProbes: 4820,
-      probeErrors: 6,
-      lastProbeDurationMs: 214,
-    },
+    id: text(row.id),
+    name: text(row.name),
+    type: DEVICE_TYPES[rawType] ?? rawType,
+    branch: text(row.branch_name),
+    ip: text(row.management_ip),
+    status: STATUS[rawStatus] ?? 'Warning',
+    updated: updated ? new Date(updated).toLocaleString() : '—',
   };
-}
+};
+
+/* --------------------------------------------------------------------- api */
+
+export const api = {
+  auth: {
+    bootstrapStatus: () => request<{ initialized: boolean }>('/api/v1/auth/bootstrap-status'),
+    bootstrap: (username: string, password: string) =>
+      request<{ user: { id: string; username: string } }>('/api/v1/auth/bootstrap', json('POST', { username, password })),
+    login: (username: string, password: string) =>
+      request<{ user: { id: string; username: string } }>('/api/v1/auth/login', json('POST', { username, password })),
+    me: () => request<{ id: string; username: string }>('/api/v1/auth/me'),
+    logout: () => request<{ success: boolean }>('/api/v1/auth/logout', json('POST')),
+  },
+  branches: {
+    list: async () => (await request<Row[]>('/api/v1/branches')).map(mapBranch),
+    create: async (input: Row) => mapBranch(await request<Row>('/api/v1/branches', json('POST', input))),
+    update: async (id: string, input: Row) =>
+      mapBranch(await request<Row>(`/api/v1/branches/${encodeURIComponent(id)}`, json('PATCH', input))),
+    remove: (id: string) => request<{ success: boolean }>(`/api/v1/branches/${encodeURIComponent(id)}`, json('DELETE')),
+  },
+  devices: {
+    list: async () => (await request<Row[]>('/api/v1/devices')).map(mapDevice),
+    create: async (input: Row) => mapDevice(await request<Row>('/api/v1/devices', json('POST', input))),
+    update: async (id: string, input: Row) =>
+      mapDevice(await request<Row>(`/api/v1/devices/${encodeURIComponent(id)}`, json('PATCH', input))),
+    remove: (id: string) => request<{ success: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}`, json('DELETE')),
+  },
+  monitoring: {
+    dashboard: (after?: string) =>
+      request<DashboardPayload>('/api/v1/monitoring/dashboard' + (after ? `?after=${encodeURIComponent(after)}` : '')),
+    latest: () => request<LatestCheck[]>('/api/v1/monitoring/latest'),
+    probeMetrics: () => request<ProbeMetrics>('/api/v1/monitoring/probe-metrics'),
+    schedule: () => request<Schedule>('/api/v1/monitoring/schedule'),
+    routerSchedule: () => request<Schedule>('/api/v1/monitoring/router-schedule'),
+    updateSchedule: (enabled: boolean, intervalSeconds: number) =>
+      request<Schedule>('/api/v1/monitoring/schedule', json('PUT', { enabled, intervalSeconds })),
+    updateRouterSchedule: (enabled: boolean, intervalSeconds: number) =>
+      request<Schedule>('/api/v1/monitoring/router-schedule', json('PUT', { enabled, intervalSeconds })),
+    retention: () => request<{ days: number; allowedDays: number[] }>('/api/v1/monitoring/history-retention'),
+    updateRetention: (days: number) =>
+      request<{ days: number; allowedDays: number[] }>('/api/v1/monitoring/history-retention', json('PUT', { days })),
+    history: (deviceId: string, days: number) =>
+      request<HistorySample[]>(`/api/v1/monitoring/routers/${encodeURIComponent(deviceId)}/history?days=${days}`),
+    check: (deviceIds: string[]) =>
+      request<{ checked: number; results: { deviceId: string; result: string }[] }>(
+        '/api/v1/monitoring/check',
+        json('POST', { deviceIds }),
+      ),
+  },
+  system: { status: () => request<SystemStatus>('/api/v1/system/status') },
+  updates: {
+    check: (channel: string) =>
+      request<{ state: string; channel: string; currentVersion: string; version: string; message: string; size: number; packageType: 'delta' | 'full' | null; releaseUrl: string }>(
+        `/api/v1/updates/check?channel=${encodeURIComponent(channel)}`,
+      ),
+    status: () => request<UpdateStatus>('/api/v1/updates/status'),
+    download: (channel: string) => request<UpdateStatus>(`/api/v1/updates/download?channel=${encodeURIComponent(channel)}`, json('POST')),
+    install: () => request<UpdateStatus>('/api/v1/updates/install', json('POST')),
+  },
+  backups: {
+    list: () => request<BackupList>('/api/v1/backups'),
+    create: () => request<{ backup: BackupRecord }>('/api/v1/backups', json('POST', {})),
+    downloadUrl: (id: string) => `/api/v1/backups/${encodeURIComponent(id)}/download`,
+  },
+};

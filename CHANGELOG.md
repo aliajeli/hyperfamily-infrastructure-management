@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0 — The new console becomes the application
+
+### Changed
+- The rebuilt console now serves at `/` on the installed service. Every page is
+  ported: Dashboard, Branches, Branch details (Overview / Equipment / Ping
+  history / Contacts), Branch editor, Devices, Device editor, Monitoring,
+  Topology, Diagnostics, Reports, Notifications, Settings (updates, service
+  runtime, backups), Terminal, Remote desktop and Help centre.
+- The previous interface is still shipped, unchanged, at `/legacy`, so a
+  rollback to the old look needs no reinstall.
+- Dark mode is the default with a light mode toggle remembered per browser.
+- Branch and device editors keep the existing validation rules (unique branch
+  name, IPv4 format, duplicate management IP) and write through the same
+  endpoints as before.
+- Monitoring keeps the product contract: router and other devices 1-60 seconds
+  independently, router history retention 1-30 days.
+
+### Unchanged
+- The backend, database schema, endpoints, rate limiter and Windows service are
+  untouched. The theme maps the service's snake_case rows in one place.
+- Root dependencies and the backend test suite are unchanged; the theme keeps
+  its own package.json, tsconfig and node_modules.
+
+### Validation
+- Type-check and production build of the theme pass.
+- Verified against a live service: every read endpoint used by the pages returns
+  200, and branch create, device create/update/delete, monitoring policy and
+  retention writes all succeed. Test records were removed afterwards.
+
 ## 0.6.19 — Theme preview actually included in the release
 
 Fixes 0.6.18, which patched the wrong workflow: the develop prerelease is

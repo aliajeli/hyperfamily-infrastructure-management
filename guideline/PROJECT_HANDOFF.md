@@ -242,6 +242,47 @@ Next: port Branches, Devices, Monitoring, Reports and Settings one page at a tim
 then decide whether to adopt the theme in the shipping app (React 18 -> 19
 upgrade would be a separate, explicitly approved increment).
 
+## 6e. Console adoption: the new theme is the application (0.7.0)
+
+The user approved the theme and asked for every page to be rebuilt with it.
+
+### Delivery layout
+- `theme/` builds the application now served at **`/`**.
+- The previous interface is still built by the repository root and staged at
+  **`/legacy/`** for one release, so a rollback needs no reinstall.
+- `windows-service-validation.yml` (the publishing workflow) stages
+  `theme/dist-single/index.html` as `wwwroot/index.html`, the same file as
+  `wwwroot/theme/index.html`, and `dist/*` as `wwwroot/legacy/*`.
+
+### Pages ported (all reachable from the sidebar)
+Dashboard, Branches, Branch details with Overview / Equipment / Ping history /
+Contacts tabs, Branch editor, Devices, Device editor, Monitoring (policies,
+retention, latest probe results), Topology, Diagnostics, Reports (CSV export),
+Notifications, Settings (updates, service runtime, backups), Terminal, Remote
+desktop, Help centre.
+
+### Boundaries kept
+- Backend, schema, endpoints, rate limiter and Windows service untouched.
+- Product contract preserved: router and other devices 1-60 s independently,
+  retention 1-30 days.
+- Validation preserved: unique branch name, IPv4 format, duplicate management IP.
+- Demo-labelled pages stay demo-labelled (Topology, Terminal, Remote desktop).
+
+### Verification performed in-sandbox
+- `tsc` and `vite build` clean for the theme; root `npm test` (87 unit + 2
+  integration) and `npm run build` still pass.
+- Live service: all read endpoints used by the pages returned 200; branch create,
+  device create/update/delete, monitoring schedule and retention writes all
+  succeeded, then the QA records were deleted and the policy restored
+  (4 branches, 16 devices verified afterwards).
+- Deployed-layout rehearsal with `HYPERFAMILY_WEB_ROOT`: `/` served the new
+  console, `/legacy/` served the previous app, `/legacy/assets/*` resolved, and a
+  same-origin login plus `GET /api/v1/branches` returned the four real branches.
+
+### Not verified
+- Visual inspection in a real browser (no headless browser in the sandbox) and
+  the installed Windows service on the user's machine.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

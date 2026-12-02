@@ -1,4 +1,7 @@
-# Theme workspace (isolated prototype)
+# HyperFamily console (theme)
+
+This directory builds the application that now runs at `/`. The previous
+interface is built by the repository root and shipped at `/legacy`.
 
 Independent React 19 + Vite 7 + Tailwind CSS 4 shell built from the
 [Tailwind Admin free dashboard template](https://github.com/Tailwind-Admin/free-tailwind-admin-dashboard-template)
@@ -12,17 +15,18 @@ Independent React 19 + Vite 7 + Tailwind CSS 4 shell built from the
 - The production app (React 18, Vite 6, hand-written CSS) stays byte-identical
   until the theme is approved and merged on purpose.
 
-## Three ways to look at it
+## Where it runs
 
-| Situation | How | Data |
+| Situation | URL | Data |
 | --- | --- | --- |
-| Installed app on Windows, after an update | open `http://127.0.0.1:4317/theme/` | live, same origin, sign in with the usual credentials |
-| Developer machine with the repo | `npm run theme:dev` then `http://localhost:5273` | live through the dev proxy |
-| No Node, no service | open `preview/theme-preview.html` by double-click | clearly labelled demo data |
+| Installed app on Windows | `http://127.0.0.1:4317/` | live, same origin, sign in as usual |
+| Previous interface | `http://127.0.0.1:4317/legacy/` | live, unchanged |
+| Developer machine with the repo | `npm run theme:dev` → `http://localhost:5273` | live through the dev proxy |
+| No Node, no service | open `preview/theme-preview.html` | clearly labelled demo data |
 
-The `/theme/` route is published by the release workflow: it builds the
-self-contained file and copies it into `wwwroot/theme/`, which the service
-already serves statically. The shipping app at `/` is untouched.
+The release workflow builds this directory into one self-contained `index.html`
+and stages it as `wwwroot/index.html`; the old build is staged as
+`wwwroot/legacy/`. Both are served by the existing static handler.
 
 ## Run it
 
