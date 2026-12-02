@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — theme prototype (isolated)
+
+- Add an independent `theme/` workspace (React 19, Vite 7, Tailwind 4, shadcn/ui-style
+  components) rebuilding the console shell from the MIT-licensed Tailwind Admin
+  template. It builds and runs on its own; the shipping application, its
+  dependencies and its build are unchanged.
+
 ## 0.6.17 — Fixed viewport-fitting dashboard layout
 
 ### Changed

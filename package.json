@@ -13,7 +13,10 @@
     "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs tests/backups.test.cjs tests/restore-verification.test.cjs tests/monitoring.test.cjs tests/dashboard-data.test.cjs tests/dashboard-charts.test.cjs",
     "test:integration": "node --trace-uncaught --trace-exit --test --test-concurrency=1 tests/http.integration.test.cjs tests/dashboard-http.integration.test.cjs",
     "db:import-legacy": "node scripts/import-legacy-database.cjs",
-    "db:verify-backup": "node scripts/verify-backup-recovery.cjs"
+    "db:verify-backup": "node scripts/verify-backup-recovery.cjs",
+    "theme:install": "npm --prefix theme install",
+    "theme:dev": "npm --prefix theme run dev",
+    "theme:build": "npm --prefix theme run build"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",

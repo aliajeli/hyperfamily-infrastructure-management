@@ -202,6 +202,33 @@ Files: `src/dashboard.tsx`, `src/branch-page.tsx`, `src/inventory-page.tsx`, `sr
 
 Status: IMPLEMENTED IN SOURCE AND AUTOMATED-TESTED. Layout persistence/merging and the latency chart helpers have unit tests; `npm test` reports 93 passing unit tests (1 intentionally skipped) and 2 HTTP integration tests. No headless browser is available in the development sandbox, so drag/resize behavior, the branch page and the editors were verified by API contract and build only — **visual acceptance across seven themes and multiple viewports is still required on a real workstation.**
 
+## 6d. Theme workspace prototype (isolated, not shipped)
+
+Started from user feedback that the whole look should be rebuilt on a ready-made
+dashboard template. Source: `Tailwind-Admin/free-tailwind-admin-dashboard-template`
+(MIT). Nothing here changes the shipping app.
+
+- Location: `theme/` — own `package.json`, `tsconfig.json`, `vite.config.ts`,
+  `node_modules` and `dist`; ignored by the root build and CI.
+- Stack: React 19.2, Vite 7, Tailwind CSS 4 (`@tailwindcss/vite`), shadcn/ui-style
+  primitives over Radix, `@tabler/icons-react`, `recharts`, `cva` + `tailwind-merge`.
+- Ports: dev server `5273`, proxies `/api` and `/health` to `127.0.0.1:4317`.
+- Built: dark-first token system with light mode, 16 UI primitives, collapsible
+  grouped sidebar, header with search/theme/notifications/account, dashboard
+  (4 x 25% statistics, probe + policy side by side, branch panel showing eight
+  cards without page scroll), sign-in gate against the real `/api/v1/auth/*`.
+- Data: `src/lib/api.ts` maps the service's snake_case rows once at the edge;
+  no backend change. Without a session or reachable service the dashboard shows a
+  clearly labelled demo dataset.
+- Root `package.json` gained only three helper scripts (`theme:install`,
+  `theme:dev`, `theme:build`). Root dependencies, sources and tests untouched:
+  `npm run build` still passes and `npm test` is unchanged.
+- Template licence kept in `theme/LICENSE-TEMPLATE.md`.
+
+Next: port Branches, Devices, Monitoring, Reports and Settings one page at a time,
+then decide whether to adopt the theme in the shipping app (React 18 -> 19
+upgrade would be a separate, explicitly approved increment).
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
