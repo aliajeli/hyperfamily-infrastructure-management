@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.18 — Review the new theme from the installed app
+
+### Added
+- The develop release now publishes the theme preview next to the application at
+  `http://127.0.0.1:4317/theme/`. It is built as one self-contained HTML file and
+  copied into `wwwroot/theme/`, which the service already serves statically.
+- The theme reads live data on that route because it shares the service origin;
+  sign in with the usual credentials.
+- `theme/scripts/inline.mjs` plus `theme:build:single` produce the single-file
+  preview; `preview/theme-preview.html` is a ready-to-open copy for machines with
+  no Node, and it states clearly that it shows demo data.
+
+### Unchanged
+- The shipping application at `/` and every existing dependency and test are
+  untouched. The theme keeps its own package.json, tsconfig and node_modules.
+
 ## Unreleased — theme prototype (isolated)
 
 - Add an independent `theme/` workspace (React 19, Vite 7, Tailwind 4, shadcn/ui-style

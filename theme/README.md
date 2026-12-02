@@ -12,6 +12,18 @@ Independent React 19 + Vite 7 + Tailwind CSS 4 shell built from the
 - The production app (React 18, Vite 6, hand-written CSS) stays byte-identical
   until the theme is approved and merged on purpose.
 
+## Three ways to look at it
+
+| Situation | How | Data |
+| --- | --- | --- |
+| Installed app on Windows, after an update | open `http://127.0.0.1:4317/theme/` | live, same origin, sign in with the usual credentials |
+| Developer machine with the repo | `npm run theme:dev` then `http://localhost:5273` | live through the dev proxy |
+| No Node, no service | open `preview/theme-preview.html` by double-click | clearly labelled demo data |
+
+The `/theme/` route is published by the release workflow: it builds the
+self-contained file and copies it into `wwwroot/theme/`, which the service
+already serves statically. The shipping app at `/` is untouched.
+
 ## Run it
 
 ```bash

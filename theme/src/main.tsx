@@ -7,7 +7,7 @@ import { Header } from '@/components/layout/header';
 import { DashboardView } from '@/views/dashboard-view';
 import { PlaceholderView } from '@/views/placeholder-view';
 import { LoginView } from '@/views/login-view';
-import { auth } from '@/lib/api';
+import { auth, isFilePreview } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 type Theme = 'dark' | 'light';
@@ -20,6 +20,11 @@ function App() {
   const [session, setSession] = useState<'checking' | 'in' | 'out'>('checking');
 
   useEffect(() => {
+    // A file:// preview cannot sign in; it renders the dashboard on demo data.
+    if (isFilePreview) {
+      setSession('in');
+      return;
+    }
     auth
       .me()
       .then(() => setSession('in'))

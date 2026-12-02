@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.6.17",
+  "version": "0.6.18",
   "private": true,
   "description": "HyperFamily LAN infrastructure management platform",
   "scripts": {
@@ -16,7 +16,8 @@
     "db:verify-backup": "node scripts/verify-backup-recovery.cjs",
     "theme:install": "npm --prefix theme install",
     "theme:dev": "npm --prefix theme run dev",
-    "theme:build": "npm --prefix theme run build"
+    "theme:build": "npm --prefix theme run build",
+    "theme:build:single": "npm --prefix theme run build:single"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",

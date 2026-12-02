@@ -69,6 +69,15 @@ export type DeviceRecord = {
 
 export type LoadResult<T> = { data: T; live: boolean; error?: string; unauthorized?: boolean };
 
+/**
+ * True when the single-file preview was opened with file://. Such an origin
+ * cannot call the local service (the API rejects cross-origin mutations and the
+ * page has no origin at all), so the theme runs on the labelled demo dataset.
+ */
+export const isFilePreview =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'file:' || Boolean((window as unknown as { __THEME_PREVIEW_FILE__?: boolean }).__THEME_PREVIEW_FILE__));
+
 /** Raised when the local service answers 401; the caller shows the sign-in card. */
 export class UnauthorizedError extends Error {
   constructor() {
@@ -100,6 +109,9 @@ const unauth = (error: unknown): LoadResult<never> | null =>
   error instanceof UnauthorizedError ? { data: undefined as never, live: false, unauthorized: true } : null;
 
 export async function loadDashboard(): Promise<LoadResult<DashboardPayload>> {
+  if (isFilePreview) {
+    return { data: demoDashboard(), live: false, error: 'Single-file preview — demo data. Run the dev server against the local service for live values.' };
+  }
   try {
     return { data: await request<DashboardPayload>('/api/v1/monitoring/dashboard'), live: true };
   } catch (error) {
@@ -134,6 +146,7 @@ type RawDevice = {
 };
 
 export async function loadBranches(): Promise<LoadResult<BranchRecord[]>> {
+  if (isFilePreview) return { data: demoBranches(), live: false };
   try {
     const rows = await request<RawBranch[]>('/api/v1/branches');
     return {
@@ -158,6 +171,7 @@ export async function loadBranches(): Promise<LoadResult<BranchRecord[]>> {
 }
 
 export async function loadDevices(): Promise<LoadResult<DeviceRecord[]>> {
+  if (isFilePreview) return { data: demoDevices(), live: false };
   try {
     const rows = await request<RawDevice[]>('/api/v1/devices');
     return {

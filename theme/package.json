@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "build:single": "tsc -p tsconfig.json && vite build --config vite.singlefile.config.ts && node scripts/inline.mjs"
   },
   "dependencies": {
     "@radix-ui/react-avatar": "^1.1.10",

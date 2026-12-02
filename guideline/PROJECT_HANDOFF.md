@@ -225,6 +225,12 @@ dashboard template. Source: `Tailwind-Admin/free-tailwind-admin-dashboard-templa
   `npm run build` still passes and `npm test` is unchanged.
 - Template licence kept in `theme/LICENSE-TEMPLATE.md`.
 
+Delivery path (0.6.18): the release workflow runs `npm --prefix theme install`,
+`theme:build:single` and copies the resulting single-file preview into
+`staging/wwwroot/theme/`. The service serves it at `/theme/` from the same origin,
+so the theme signs in and loads live data there. `/` stays the current app.
+`preview/theme-preview.html` is the same file for offline, demo-only review.
+
 Next: port Branches, Devices, Monitoring, Reports and Settings one page at a time,
 then decide whether to adopt the theme in the shipping app (React 18 -> 19
 upgrade would be a separate, explicitly approved increment).
