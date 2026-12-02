@@ -225,11 +225,18 @@ dashboard template. Source: `Tailwind-Admin/free-tailwind-admin-dashboard-templa
   `npm run build` still passes and `npm test` is unchanged.
 - Template licence kept in `theme/LICENSE-TEMPLATE.md`.
 
-Delivery path (0.6.18): the release workflow runs `npm --prefix theme install`,
-`theme:build:single` and copies the resulting single-file preview into
+Delivery path (0.6.19): the **publishing** workflow is
+`windows-service-validation.yml` (not `windows-release.yml`, which 0.6.18 patched
+by mistake). It runs `npm install --prefix theme`, `npm run theme:build:single`,
+then requires `theme/dist-single/index.html` and copies it to
 `staging/wwwroot/theme/`. The service serves it at `/theme/` from the same origin,
 so the theme signs in and loads live data there. `/` stays the current app.
 `preview/theme-preview.html` is the same file for offline, demo-only review.
+
+Payload evidence for 0.6.19 (`46898485267`): the zip grew from 87,740,454 to
+87,984,435 bytes (+243,981), which matches the gzip size of the 842,505-byte
+theme file (242,266 bytes) within archive overhead. Staging also hard-fails when
+the theme file is absent, so a release cannot silently ship without it.
 
 Next: port Branches, Devices, Monitoring, Reports and Settings one page at a time,
 then decide whether to adopt the theme in the shipping app (React 18 -> 19
