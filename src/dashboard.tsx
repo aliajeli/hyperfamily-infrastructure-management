@@ -1,6 +1,5 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity,AlertTriangle,Building2,CheckCircle2,ChevronRight,HardDrive,LayoutGrid,RefreshCw,RotateCcw,Router} from 'lucide-react';
-import {Responsive,WidthProvider,type Layout} from 'react-grid-layout';
+import {useEffect, useMemo, useRef, useState} from 'react';
+import {Activity,AlertTriangle,Building2,CheckCircle2,ChevronRight,HardDrive,RefreshCw} from 'lucide-react';
 import {api,ApiError,type ProbeMetrics,type ScheduleState} from './services/api-client';
 import {
   DASHBOARD_BACKOFF_BASE_MS,
@@ -12,30 +11,32 @@ import {
   summarizeLatency,
   type HistorySample,
 } from './services/dashboard-data';
-import {
-  DASHBOARD_BREAKPOINTS,
-  DASHBOARD_COLS,
-  defaultDashboardLayouts,
-  layoutSignature,
-  loadDashboardLayouts,
-  saveDashboardLayouts,
-  type BreakpointId,
-  type DashboardLayouts,
-  type WidgetLayout,
-} from './services/dashboard-layout';
 import type {BranchRecord, Device} from './types';
 
 type Check = Awaited<ReturnType<typeof api.monitoring.latest>>[number];
-type DashboardResult = {checks: Check[]; schedule: ScheduleState | null; routerSchedule: ScheduleState | null; retentionDays: number; metrics: ProbeMetrics | null; histories: Record<string, HistorySample[]>; serverTime: string};
+type DashboardResult = {
+  checks: Check[];
+  schedule: ScheduleState | null;
+  routerSchedule: ScheduleState | null;
+  retentionDays: number;
+  metrics: ProbeMetrics | null;
+  histories: Record<string, HistorySample[]>;
+  serverTime: string;
+};
 
-const ROW_HEIGHT = 46;
-const ResponsiveGrid = WidthProvider(Responsive);
+/** Cards visible without scrolling. Extra branches scroll inside the panel. */
+const VISIBLE_BRANCH_CARDS = 8;
 
 /**
- * Dashboard overview: one batched read per refresh cycle, shown as a
- * draggable/resizable widget grid. The display refresh is read-only and never
- * launches an ICMP probe; probes run from the Windows Service schedulers or an
- * explicit operator check.
+ * Dashboard overview.
+ *
+ * Fixed layout, no drag or resize: a four-column statistics row (each card
+ * exactly 25%), then Probe engine and Monitoring policy side by side, then
+ * the branch connectivity panel which always fits at least eight branches
+ * without page scrolling. Branches beyond that scroll inside the panel.
+ *
+ * One batched read per refresh cycle; the display refresh never launches an
+ * ICMP probe.
  */
 export function DashboardOverview({devices,branches,schedule,routerSchedule,retentionDays,onNavigate,onOpenBranch}:{
   devices: Device[];
@@ -53,13 +54,11 @@ export function DashboardOverview({devices,branches,schedule,routerSchedule,rete
   const [notice,setNotice]=useState('');
   const [stale,setStale]=useState(false);
   const [throttled,setThrottled]=useState(false);
-  const [layouts,setLayouts]=useState<Record<BreakpointId,WidgetLayout[]>>(()=>loadDashboardLayouts(typeof window==='undefined'?undefined:window.localStorage));
   const inFlightRef=useRef(false);
   const tickRef=useRef<()=>void>(()=>{});
   const historiesRef=useRef<Record<string,HistorySample[]>>({});
   const routerIds=useMemo(()=>devices.filter(d=>d.type.toLowerCase()==='router'&&d.ip.trim()).map(d=>d.id),[devices]);
   const routerIdsKey=routerIds.join(',');
-
 
   useEffect(()=>{
     let cancelled=false,timer:number|undefined,backoffMs=0,firstTick=true;
@@ -100,16 +99,6 @@ export function DashboardOverview({devices,branches,schedule,routerSchedule,rete
     return ()=>{cancelled=true;if(timer!==undefined)window.clearTimeout(timer);document.removeEventListener('visibilitychange',onVisibility);};
   },[routerIdsKey,routerIds]);
 
-  const onLayoutChange=useCallback((_current:Layout[]|undefined,all:DashboardLayouts)=>{
-    setLayouts(previous=>{
-      const signature=layoutSignature(all as DashboardLayouts);
-      if(signature===layoutSignature(previous))return previous;
-      saveDashboardLayouts(window.localStorage,all as DashboardLayouts);
-      return all as Record<BreakpointId,WidgetLayout[]>;
-    });
-  },[]);
-  const resetLayout=()=>{const defaults=defaultDashboardLayouts();setLayouts(defaults);saveDashboardLayouts(window.localStorage,defaults);setNotice('Widget layout reset to the default arrangement.');};
-
   const checks=result?.checks??[];
   const metrics=result?.metrics??null;
   const histories=result?.histories??{};
@@ -135,7 +124,7 @@ export function DashboardOverview({devices,branches,schedule,routerSchedule,rete
     const router=list.find(device=>device.type.toLowerCase()==='router')??null;
     const points=list.filter(device=>['checkout','pos'].includes(device.type.toLowerCase()));
     const samples=router?histories[router.id]??[]:[];
-    return {branch,list,router,points,samples,summary:summarizeLatency(samples),routerState:router?stateFor(router):'missing-router',pointsUp:points.filter(device=>stateFor(device)==='reachable').length};
+    return {branch,list,router,samples,summary:summarizeLatency(samples),routerState:router?stateFor(router):'missing-router',pointsUp:points.filter(device=>stateFor(device)==='reachable').length};
   });
 
   const runCheck=async(branchId?:string)=>{
@@ -153,100 +142,90 @@ export function DashboardOverview({devices,branches,schedule,routerSchedule,rete
     finally{setRunning(false);}
   };
 
-  const renderWidget=useCallback((id:string)=>{
-    if(id==='stats') return <div className="widget-stats">
-      <WidgetStat title="Branches" value={branches.length} detail="Registered locations" tone="teal" icon={<Building2 size={16}/>} onOpen={()=>onNavigate('Branches')}/>
-      <WidgetStat title="Devices" value={devices.length} detail={targets.length+' with management IP'} tone="blue" icon={<HardDrive size={16}/>} onOpen={()=>onNavigate('Devices')}/>
-      <WidgetStat title="Reachable" value={reachable} detail={untested+' not checked yet'} tone="green" icon={<CheckCircle2 size={16}/>} onOpen={()=>onNavigate('Monitoring')}/>
-      <WidgetStat title="Needs review" value={noReply+probeErrors} detail={noReply+' no reply · '+probeErrors+' probe error'} tone="orange" icon={<AlertTriangle size={16}/>} onOpen={()=>onNavigate('Monitoring')}/>
-    </div>;
-    if(id==='branches') return <div className="widget-inner">
-      <div className="widget-head"><div><h3>Branch connectivity</h3><p>Live ICMP status and ping latency · select a branch to open it</p></div><span className="widget-meta">{checkedAt?'Last probe '+fmt(checkedAt):'No probe yet'}</span></div>
-      <div className="widget-branch-grid">
-        {branchRows.map(row=>(
-          <button type="button" key={row.branch.id} className="widget-branch-card" onClick={()=>onOpenBranch(row.branch.id)}>
-            <span className="widget-branch-top"><span className="widget-branch-icon"><Building2 size={15}/></span><span className="widget-branch-title"><b>{row.branch.name}</b><small>{row.list.length} devices · {row.points.length} POS</small></span><ChevronRight size={15}/></span>
-            <span className="widget-branch-row"><span>Router</span><span className={'dashboard-result '+tone(row.routerState)}><i/>{label(row.routerState)}</span></span>
-            <span className="widget-branch-row"><span>Ping</span><b>{fmtLatency(row.summary.latest)}</b></span>
-            <span className="widget-branch-row"><span>Avg / peak</span><b>{fmtLatency(row.summary.average)} / {fmtLatency(row.summary.maximum)}</b></span>
-            <span className="widget-branch-row"><span>POS reachable</span><b>{row.points.length?row.pointsUp+'/'+row.points.length:'—'}</b></span>
-            <span className="widget-branch-spark">{row.samples.length?<svg viewBox="0 0 84 20" role="img" aria-label={'Ping latency trend for '+row.branch.name}><polyline points={sparklinePath(row.samples)}/></svg>:<small>Awaiting samples</small>}</span>
-          </button>
-        ))}
-        {branchRows.length===0&&<div className="widget-empty"><Building2 size={18}/><b>No branches registered</b><span>Add a branch to start monitoring.</span><button className="btn primary" onClick={()=>onNavigate('Branches')}>Add branch</button></div>}
-      </div>
-    </div>;
-    if(id==='probe') return <div className="widget-inner">
-      <div className="widget-head"><div><h3>Probe engine</h3><p>Shared ICMP queue for manual and scheduled runs</p></div><button className="text-btn" onClick={()=>void runCheck()} disabled={running||loading}><RefreshCw size={13}/>{running?'Checking…':'Check all'}</button></div>
-      <div className="widget-kpis">
-        <div><small>Active</small><b>{metrics?.activeProbes??0}</b></div>
-        <div><small>Queued</small><b>{metrics?.queuedProbes??0}</b></div>
-        <div><small>Limit</small><b>{metrics?.maxConcurrentProbes??'—'}</b></div>
-        <div><small>Probes run</small><b>{metrics?.totalProbes??0}</b></div>
-        <div><small>Errors</small><b>{metrics?.probeErrors??0}</b></div>
-        <div><small>Last duration</small><b>{metrics?.lastProbeDurationMs!=null?metrics.lastProbeDurationMs+' ms':'—'}</b></div>
-      </div>
-      <div className="widget-foot-note">Skipped {metrics?.skippedOverlap??0} overlap · {metrics?.skippedBackoff??0} backoff · {metrics?.skippedQueueFull??0} queue full</div>
-    </div>;
-    if(id==='policy') return <div className="widget-inner">
-      <div className="widget-head"><div><h3>Monitoring policy</h3><p>Probe cadence and history retention</p></div><button className="text-btn" onClick={()=>onNavigate('Monitoring')}>Settings <ChevronRight size={13}/></button></div>
-      <div className="widget-kpis">
-        <div><small>Router checks</small><b>{routerPolicy?.enabled?'Every '+routerPolicy.intervalSeconds+' s':'Disabled'}</b></div>
-        <div><small>Other devices</small><b>{otherPolicy?.enabled?'Every '+otherPolicy.intervalSeconds+' s':'Disabled'}</b></div>
-        <div><small>History retention</small><b>{retention} days</b></div>
-        <div><small>Last router run</small><b>{fmt(routerPolicy?.lastRunAt)}</b></div>
-      </div>
-      {routerPolicy?.lastError&&<div className="widget-error"><AlertTriangle size={13}/>{routerPolicy.lastError}</div>}
-    </div>;
-    return <div className="widget-inner">
-      <div className="widget-head"><div><h3>Quick actions</h3><p>Inventory and monitoring workflows</p></div></div>
-      <div className="widget-actions">
-        <button onClick={()=>onNavigate('Branches')}><Building2 size={15}/><span><b>Manage branches</b><small>Records and contacts</small></span></button>
-        <button onClick={()=>onNavigate('Devices')}><HardDrive size={15}/><span><b>Manage devices</b><small>Routers, POS and equipment</small></span></button>
-        <button onClick={()=>onNavigate('Monitoring')}><Activity size={15}/><span><b>Monitoring</b><small>Probe results and schedules</small></span></button>
-        <button onClick={()=>onNavigate('Diagnostics')}><Router size={15}/><span><b>Diagnostics</b><small>Service and database health</small></span></button>
-      </div>
-    </div>;
-  },[branchRows,checkedAt,devices.length,loading,metrics,onNavigate,onOpenBranch,otherPolicy,probeErrors,reachable,retention,routerPolicy,running,noReply,targets.length,untested]);
-
-  return <div className="dashboard-page">
+  return <div className="dashboard-page dashboard-fixed">
     <div className="dashboard-toolbar">
       <div>
         <span className="dashboard-live-dot"/>
-        <span>Branch connectivity</span>
-        <small>{loading&&!result?'Loading…':throttled?'Rate-limited · retrying automatically':stale?'Showing last known data':'Updated '+fmt(now)+' · refresh every '+DASHBOARD_REFRESH_MS/1000+'s'}</small>
+        <span>{throttled?'Rate-limited':stale?'Stale data':'Live'}</span>
+        <small>{loading&&!result?'Loading monitoring data…':'Updated '+fmt(now)+' · refresh every '+DASHBOARD_REFRESH_MS/1000+'s · ICMP checks run in the Windows Service'}</small>
       </div>
       <div>
         <button className="btn ghost" onClick={()=>tickRef.current()} disabled={loading||running}><RefreshCw size={14}/> Refresh</button>
-        <button className="btn ghost" onClick={resetLayout} title="Reset widget arrangement"><RotateCcw size={14}/> Reset layout</button>
         <button className="btn primary" onClick={()=>void runCheck()} disabled={running||loading}><Activity size={14}/>{running?'Checking…':'Run ICMP check'}</button>
       </div>
     </div>
     {error&&<div className="dashboard-alert" role="alert"><AlertTriangle size={16}/><span>{error}</span><button className="text-btn" onClick={()=>tickRef.current()}>Retry</button></div>}
     {notice&&<div className="dashboard-notice" role="status"><CheckCircle2 size={15}/>{notice}</div>}
-    <p className="dashboard-hint"><LayoutGrid size={13}/> Drag a widget by its handle to rearrange, or drag the corner to resize. Your arrangement is saved on this browser.</p>
-    <ResponsiveGrid
-      className="widget-grid"
-      layouts={layouts}
-      breakpoints={DASHBOARD_BREAKPOINTS}
-      cols={DASHBOARD_COLS}
-      rowHeight={ROW_HEIGHT}
-      margin={[12,12]}
-      containerPadding={[0,0]}
-      draggableHandle=".widget-drag"
-      isResizable
-      isDraggable
-      isBounded
-      measureBeforeMount={false}
-      onLayoutChange={onLayoutChange}
-    >
-      {(['stats','branches','probe','policy','actions'] as const).map(id=>(
-        <div key={id} className={'panel widget widget-'+id}>
-          {id!=='stats'&&<span className="widget-drag" title="Drag to move"><LayoutGrid size={13}/><span>{id==='branches'?'Branch connectivity':id==='probe'?'Probe engine':id==='policy'?'Monitoring policy':'Quick actions'}</span></span>}
-          {renderWidget(id)}
+
+    <div className="dashboard-stats-row">
+      <WidgetStat title="Branches" value={branches.length} detail="Registered locations" tone="teal" icon={<Building2 size={16}/>} onOpen={()=>onNavigate('Branches')}/>
+      <WidgetStat title="Devices" value={devices.length} detail={targets.length+' with management IP'} tone="blue" icon={<HardDrive size={16}/>} onOpen={()=>onNavigate('Devices')}/>
+      <WidgetStat title="Reachable" value={reachable} detail={untested+' not checked yet'} tone="green" icon={<CheckCircle2 size={16}/>} onOpen={()=>onNavigate('Monitoring')}/>
+      <WidgetStat title="Needs review" value={noReply+probeErrors} detail={noReply+' no reply · '+probeErrors+' probe error'} tone="orange" icon={<AlertTriangle size={16}/>} onOpen={()=>onNavigate('Monitoring')}/>
+    </div>
+
+    <div className="dashboard-mid-row">
+      <section className="panel dashboard-card dashboard-probe">
+        <div className="dashboard-card-head">
+          <div><h3>Probe engine</h3><p>Shared ICMP queue used by scheduled and manual runs</p></div>
+          <button className="text-btn" onClick={()=>void runCheck()} disabled={running||loading}>{running?'Checking…':<><RefreshCw size={12}/> Check all</>}</button>
         </div>
-      ))}
-    </ResponsiveGrid>
+        <div className="dashboard-kpis">
+          <div><small>Active</small><b>{metrics?.activeProbes??0}</b></div>
+          <div><small>Queued</small><b>{metrics?.queuedProbes??0}</b></div>
+          <div><small>Limit</small><b>{metrics?.maxConcurrentProbes??'—'}</b></div>
+          <div><small>Probes run</small><b>{metrics?.totalProbes??0}</b></div>
+          <div><small>Errors</small><b>{metrics?.probeErrors??0}</b></div>
+          <div><small>Last run</small><b>{metrics?.lastProbeDurationMs!=null?metrics.lastProbeDurationMs+' ms':'—'}</b></div>
+        </div>
+        <p className="dashboard-card-foot">Skipped {metrics?.skippedOverlap??0} overlap · {metrics?.skippedBackoff??0} backoff · {metrics?.skippedQueueFull??0} queue full</p>
+      </section>
+      <section className="panel dashboard-card dashboard-policy">
+        <div className="dashboard-card-head">
+          <div><h3>Monitoring policy</h3><p>Probe cadence and router history retention</p></div>
+          <button className="text-btn" onClick={()=>onNavigate('Monitoring')}>Settings <ChevronRight size={12}/></button>
+        </div>
+        <div className="dashboard-kpis">
+          <div><small>Router checks</small><b>{routerPolicy?.enabled?'Every '+routerPolicy.intervalSeconds+' s':'Disabled'}</b></div>
+          <div><small>Other devices</small><b>{otherPolicy?.enabled?'Every '+otherPolicy.intervalSeconds+' s':'Disabled'}</b></div>
+          <div><small>History retention</small><b>{retention} days</b></div>
+          <div><small>Last router run</small><b>{fmt(routerPolicy?.lastRunAt)}</b></div>
+        </div>
+        {routerPolicy?.lastError
+          ?<p className="dashboard-card-foot is-warning"><AlertTriangle size={12}/>{routerPolicy.lastError}</p>
+          :<p className="dashboard-card-foot">{checkedAt?'Last probe '+fmt(checkedAt):'No probe recorded yet'}</p>}
+      </section>
+    </div>
+
+    <section className="panel dashboard-card dashboard-branches">
+      <div className="dashboard-card-head">
+        <div><h3>Branch connectivity</h3><p>Ping latency and router status · select a branch to open its page</p></div>
+        <span className="dashboard-branch-count-pill">{branches.length} branch{branches.length===1?'':'es'}</span>
+      </div>
+      <div className="dashboard-branch-grid" style={{['--visible-branch-cards' as string]: VISIBLE_BRANCH_CARDS}}>
+        {branchRows.map(row=>(
+          <button type="button" key={row.branch.id} className="widget-branch-card" onClick={()=>onOpenBranch(row.branch.id)}>
+            <span className="widget-branch-top">
+              <span className="widget-branch-icon"><Building2 size={14}/></span>
+              <span className="widget-branch-title"><b>{row.branch.name}</b><small>{row.list.length} devices</small></span>
+              <span className={'dashboard-result '+tone(row.routerState)}><i/>{label(row.routerState)}</span>
+            </span>
+            <span className="widget-branch-metrics">
+              <span><small>Ping</small><b>{fmtLatency(row.summary.latest)}</b></span>
+              <span><small>Avg</small><b>{fmtLatency(row.summary.average)}</b></span>
+              <span><small>POS</small><b>{row.list.filter(device=>['checkout','pos'].includes(device.type.toLowerCase())).length?row.pointsUp+'/'+row.list.filter(device=>['checkout','pos'].includes(device.type.toLowerCase())).length:'—'}</b></span>
+            </span>
+            <span className="widget-branch-spark">
+              {row.samples.length
+                ?<svg viewBox="0 0 84 20" role="img" aria-label={'Ping latency trend for '+row.branch.name}><polyline points={sparklinePath(row.samples)}/></svg>
+                :<small>Awaiting samples</small>}
+              <ChevronRight size={13}/>
+            </span>
+          </button>
+        ))}
+        {branchRows.length===0&&<div className="widget-empty"><Building2 size={18}/><b>No branches registered</b><span>Add a branch to start monitoring it.</span><button className="btn primary" onClick={()=>onNavigate('Branches')}>Add branch</button></div>}
+      </div>
+    </section>
   </div>;
 }
 

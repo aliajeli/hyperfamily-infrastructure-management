@@ -176,6 +176,17 @@ Security was not relaxed: the global throttle remains at 60 requests/60 seconds.
 - Real Windows workstation acceptance: multi-branch dashboard under a 4-branch/16-till baseline, 100–500 device probe load, CPU/process-count measurement, and confirmation that no orphan `ping.exe` processes remain.
 - Durable API-wide rate limiting: the global throttle is still process-local, so LAN exposure remains blocked.
 
+## 6c. Dashboard layout revision (0.6.17)
+
+Follow-up on user feedback after 0.6.16:
+
+- Removed the redundant dashboard heading block (date eyebrow, "Infrastructure overview", description). The dashboard now renders only a slim toolbar; other pages keep their heading and Add buttons.
+- Replaced the draggable widget board with a fixed three-row CSS Grid layout: statistics at exactly 25% each, Probe engine and Monitoring policy side by side, Branch connectivity underneath.
+- Branch connectivity fits at least eight cards without page scrolling (4 columns x 2 rows, `minmax(0,1fr)` auto rows). More than eight branches scroll inside the panel; the page does not grow.
+- Compact mode below 820 px viewport height keeps the three rows inside a short laptop viewport.
+- Removed drag/resize entirely, along with the `react-grid-layout`, `react-resizable` and `@types/react-grid-layout` dependencies and `src/services/dashboard-layout.ts`. Layout tests moved to `tests/dashboard-charts.test.cjs` (chart helpers only).
+- Removed the Quick actions card; those destinations stay in the sidebar and command palette.
+
 ## 6b. UI increment: widget board, branch pages, latency charts, full-page editors (0.6.16)
 
 Requested and implemented in this increment:

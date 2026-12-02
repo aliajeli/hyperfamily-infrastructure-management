@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.17 — Fixed viewport-fitting dashboard layout
+
+### Changed
+- Remove the redundant page heading on the dashboard (date eyebrow, "Infrastructure overview" title and description). The dashboard keeps only a slim status/action toolbar; other pages keep their heading and Add buttons.
+- Lay the dashboard out as three fixed rows: four statistics cards at exactly 25% each, Probe engine and Monitoring policy side by side on one line, and Branch connectivity underneath.
+- Branch connectivity always shows at least eight branches without scrolling the page (four columns by two rows). Branches beyond eight scroll inside the panel, so the page itself stays fixed.
+- Add automatic compact mode below 820px viewport height so a short laptop still fits all three rows.
+- Show the branch count in the Branch connectivity header.
+- Remove the optional Quick actions card; those destinations remain in the sidebar and command palette.
+- Remove drag, drop and resize from the dashboard together with the `react-grid-layout`, `react-resizable` and `@types/react-grid-layout` dependencies and the browser-stored layout module.
+
+### Fixed
+- The dashboard no longer depends on a saved layout that could drift between browsers; the arrangement is identical for every operator.
+
+### Validation
+- `npm test`: 87 unit tests pass (1 intentionally skipped) plus 2 HTTP integration tests; the ping-latency chart helpers keep dedicated coverage in `tests/dashboard-charts.test.cjs`.
+- `npm run build` type-checks and builds the browser bundle with the two grid dependencies removed.
+- Visual acceptance of the three rows at 1366×768, 1440×900 and 1920×1080 remains required on a real workstation.
+
 ## 0.6.16 — Widget dashboard, branch pages, ping-latency charts and full-page editors
 
 ### Added

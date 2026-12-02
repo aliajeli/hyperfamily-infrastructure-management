@@ -6,11 +6,11 @@ The target product is a browser-only web application hosted by a local Windows S
 
 Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
 
-## Dashboard widget board and branch pages
+## Dashboard layout and branch pages
 
-The dashboard is a draggable, resizable widget board built with `react-grid-layout`. Five widgets (statistics, branch connectivity, probe engine, monitoring policy and quick actions) each have a drag handle and a resize corner; the arrangement is stored per breakpoint in browser storage and can be restored with "Reset layout". Corrupted or out-of-range stored layouts are discarded and merged back into a complete default.
+The dashboard uses a fixed three-row layout with no drag or resize. Row one holds four statistics cards at exactly 25% width each. Row two places the Probe engine and Monitoring policy cards side by side on a single line. Row three is the Branch connectivity panel, which always fits at least eight branch cards without scrolling the page (four columns by two rows); additional branches scroll inside that panel while the page stays fixed. A compact mode kicks in below 820 px viewport height for short laptops, and the dashboard omits the usual page heading so the board gets the full height.
 
-Selecting a branch card opens a dedicated branch page (not an inline expansion) with Overview, Equipment, Ping history and Contacts tabs, router ping statistics and an explicit branch ICMP check. Adding or editing a branch or a device opens a full-page editor with grouped fields, inline validation, a live summary sidebar and delete protection. The old inventory modal dialogs were removed.
+Selecting a branch card opens a dedicated branch page with Overview, Equipment, Ping history and Contacts tabs, router ping statistics and an explicit branch ICMP check. Adding or editing a branch or a device opens a full-page editor with grouped fields, inline validation, a live summary sidebar and delete protection.
 
 Router charts and branch sparklines plot the measured **ping latency in milliseconds**. No-reply and probe-error samples are drawn as real gaps rather than being collapsed into an online/offline step line, and the Y-axis is padded so both a few-millisecond and a several-hundred-millisecond reply stay readable.
 

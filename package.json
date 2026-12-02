@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "private": true,
   "description": "HyperFamily LAN infrastructure management platform",
   "scripts": {
@@ -10,7 +10,7 @@
     "test": "npm run backend:build && npm run test:unit && npm run test:integration",
     "backend:build": "tsc -p tsconfig.backend.json",
     "backend:start": "node backend-dist/main.js",
-    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs tests/backups.test.cjs tests/restore-verification.test.cjs tests/monitoring.test.cjs tests/dashboard-data.test.cjs tests/dashboard-layout.test.cjs",
+    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs tests/backups.test.cjs tests/restore-verification.test.cjs tests/monitoring.test.cjs tests/dashboard-data.test.cjs tests/dashboard-charts.test.cjs",
     "test:integration": "node --trace-uncaught --trace-exit --test --test-concurrency=1 tests/http.integration.test.cjs tests/dashboard-http.integration.test.cjs",
     "db:import-legacy": "node scripts/import-legacy-database.cjs",
     "db:verify-backup": "node scripts/verify-backup-recovery.cjs"
@@ -26,7 +26,6 @@
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-grid-layout": "^1.5.4",
     "recharts": "^2.15.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
@@ -37,7 +36,6 @@
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
-    "@types/react-grid-layout": "^1.3.6",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "~5.7.2",
     "vite": "^6.0.7"
