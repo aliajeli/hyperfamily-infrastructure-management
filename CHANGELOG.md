@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.19 — Theme preview actually included in the release
+
+Fixes 0.6.18, which patched the wrong workflow: the develop prerelease is
+published by `windows-service-validation.yml`, not `windows-release.yml`.
+
+- The publishing workflow now builds the single-file theme and copies it into
+  `staging/wwwroot/theme`, so `http://127.0.0.1:4317/theme/` exists after an update
+- The staging step fails loudly if the theme build is missing, so a release can
+  never silently ship without it
+- Reverted the incorrect patch in `windows-release.yml`, which is not the
+  publishing path for the develop channel
+
 ## 0.6.18 — Review the new theme from the installed app
 
 ### Added

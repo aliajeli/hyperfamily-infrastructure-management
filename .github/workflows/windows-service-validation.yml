@@ -27,6 +27,8 @@ jobs:
         run: |
           npm run backend:build
           npm run build
+          npm install --prefix theme --no-audit --no-fund
+          npm run theme:build:single
       - name: Run backend unit tests (including SYSTEM Task Scheduler updater regression)
         run: npm run test:unit
       - name: Publish production Node dependencies
@@ -42,6 +44,10 @@ jobs:
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item dist/* staging/wwwroot/ -Recurse
+          # Theme preview ships beside the app at /theme for side-by-side review.
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme preview build is missing' }
+          New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
+          Copy-Item theme/dist-single/* staging/wwwroot/theme/ -Recurse
           New-Item -ItemType Directory -Force staging/scripts | Out-Null
           Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs staging/scripts/
           Copy-Item node_modules staging/node_modules -Recurse

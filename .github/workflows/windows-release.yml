@@ -48,8 +48,6 @@ jobs:
           npm install
           npm run backend:build
           npm run build
-          npm install --prefix theme --no-audit --no-fund
-          npm run theme:build:single
           npm prune --omit=dev
       - name: Publish Windows service host
         run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
@@ -62,11 +60,6 @@ jobs:
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item dist/* staging/wwwroot/ -Recurse
-          # Theme preview ships beside the app at /theme for side-by-side review.
-          $themeOut = 'theme/dist-single'
-          if (-not (Test-Path -LiteralPath $themeOut -PathType Container)) { throw 'Theme preview build is missing: ' + $themeOut }
-          New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
-          Copy-Item $themeOut/* staging/wwwroot/theme/ -Recurse
           Copy-Item node_modules staging/node_modules -Recurse
           $required = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
           foreach ($file in $required) {
