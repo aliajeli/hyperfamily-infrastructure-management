@@ -547,8 +547,9 @@ Rules, all covered by `tests/cameras-persistence.test.cjs`:
 3. A failed probe writes nothing, so an outage cannot mark anything offline.
 4. Deleting a device cascades its cameras; other NVRs are untouched.
 
-`GET /api/v1/cameras/stored[?deviceId=]` returns them; the Cameras page shows a
-"Remembered cameras" table that survives refreshes and device outages.
+`GET /api/v1/cameras/stored[?deviceId=]` returns them; the Cameras page renders
+them inside the recorder that reported them, so they survive refreshes and
+device outages (see §6l for the 0.7.6 layout).
 
 ### If the K4 still lists nothing
 Open **Cameras → Diagnose**. Read the census line for
@@ -560,6 +561,45 @@ Open **Cameras → Diagnose**. Read the census line for
 - `InputProxyChannelList×1` only → the recorder genuinely has no inputs
   configured (all channels disabled in its own menu).
 - `chanDetectResult` values are the device's own words about each input.
+
+## 6l. Cameras page layout and re-check policy (0.7.6)
+
+Four field requests drove this, from a deployment with more than one site on the
+Cameras page:
+
+1. remembered cameras must appear under the recorder that reported them,
+2. recorders must be grouped by branch,
+3. the counts must be large and model/serial/firmware small,
+4. every page open must re-check, and a manual re-check must exist.
+
+Layout in `theme/src/views/cameras-view.tsx`:
+
+| Level | Content |
+| --- | --- |
+| Header | recorder count, branch count, "checked HH:MM:SS", **Reload**, **Check all now** |
+| All cameras card | page-wide `renderCounts(totals, 'lg')` in a 4-cell grid |
+| Branch `<section>` | branch name, recorder count, branch online/offline/unknown/total |
+| Recorder `Card` | name, one-line `host · model · firmware`, 4 large counts, `SN …` at 9 px, the camera rows this recorder reported, then Check now / Diagnose / password actions |
+
+`renderCounts(counts, 'lg' | 'sm')` is the single place numbers are rendered
+(`text-2xl xl:text-3xl` for the page total, `text-lg` per recorder) so the four
+cells CAMERAS / ONLINE / OFFLINE / UNKNOWN can never drift apart in wording or
+tone. There is no global remembered-cameras table any more.
+
+Data resolution per recorder is `channelsFor(deviceId)`:
+
+1. a live probe that returned `reachable` **and** at least one channel,
+2. otherwise the rows from `cameras/stored` for that device, flagged
+   `fromMemory` so the card can say it is showing the last reported state.
+
+A refresh therefore never blanks the page, and a blank card never means
+"offline": the counts derive from `state`, where `unknown` is its own bucket.
+
+Re-check policy: a `useRef` guard (`autoChecked`) runs `probeAll()` once per
+mount, when the sources are loaded and at least one has credentials. React's
+double effect run in development cannot fire it twice. The manual paths are
+**Check all now** in the header and **Check now** on each card; both refresh
+`cameras/stored` and the `checkedAt` timestamp.
 
 ## 7. Remaining work and release gates
 

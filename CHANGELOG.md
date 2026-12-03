@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.6 — A Cameras page an operator can read at a glance
+
+The 0.7.5 fix made the K4 answer. This release is about reading the answer:
+with one recorder it was fine, with several sites it was a wall of cards.
+
+### Changed
+- **Recorders are grouped by branch.** Each branch is its own section with a
+  heading, its recorder count and its own camera totals, so you read one site at
+  a time instead of scrolling a mixed list. An "All cameras" card on top gives
+  the overall numbers.
+- **The counts are large and the hardware strings are small.** Every recorder
+  shows **cameras / online / offline / unknown** as four big numbers; model,
+  firmware and serial are a small one-line caption under the name, because they
+  are what you quote when something breaks, not what you scan for. The numbers
+  are deliberately sized to be legible without dominating the card.
+- **Cameras appear under the recorder that reported them.** The separate
+  "Remembered cameras" table is gone; its rows now sit inside the matching
+  recorder card, below the branch list.
+- **Every visit to the Cameras page re-checks all recorders**, plus a
+  **Check all now** button for the whole page and **Check now** per recorder.
+  The header shows how long ago the check ran.
+
+### Kept from 0.7.5
+- A recorder that cannot be reached keeps showing the cameras it reported last
+  time, with a note saying so. A failed request never marks a camera Offline —
+  Unknown stays separate from Offline.
+- Credentials are stored encrypted, never returned to the browser and never
+  logged.
+
 ## 0.7.5 — The NVR that answered everything and listed no cameras
 
 ### Root cause
