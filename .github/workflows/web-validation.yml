@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run: npm install
+        run: npm ci
       - name: Build backend
         run: npm run backend:build
       - name: Test backend unit and service behavior
