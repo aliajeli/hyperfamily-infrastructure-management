@@ -212,7 +212,7 @@ export function CameraCredentials() {
                 )}
                 {result?.reachable && result.deviceInfo && (
                   <p className="mt-2 text-[10px] text-muted-foreground">
-                    {result.deviceInfo.model || 'Unknown model'} · firmware {result.deviceInfo.firmware || '—'} · {result.channels.filter((channel) => channel.online).length}/{result.channels.length} channels online
+                    {result.deviceInfo.model || 'Unknown model'} · firmware {result.deviceInfo.firmware || '—'} · {result.channels.filter((channel) => channel.state === 'online').length}/{result.channels.length} channels online
                   </p>
                 )}
               </div>

@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.7.5 — The NVR that answered everything and listed no cameras
+
+### Root cause
+Reported on a **DS-7732NI-K4** (firmware `V4.32.116`). The device answered
+HTTP 200 for `deviceInfo`, `InputProxy/channels`, `StreamingProxy/channels` and
+`Streaming/channels`, the console showed the model and firmware, and every
+channel list came back empty.
+
+The parsers located records with a regex that required the element to start
+immediately after `<`:
+
+```js
+new RegExp(`<${blockName}>[\s\S]*?</${blockName}>`, 'g')
+```
+
+K4 firmware writes the elements with attributes and namespace prefixes
+(`<InputProxyChannel version="2.0">`, `<ns:InputProxyChannel>`), so the pattern
+never matched, `parseChannelsXml` returned `[]`, and the console reported "no
+channels" for a recorder with cameras. The old code had no way to say *why* it
+found nothing, which is why this took a field report to surface.
+
+### Fixed
+- **Hand-written element scanner** (`findElements`) that accepts an optional
+  namespace prefix, an optional attribute list and arbitrary whitespace, and
+  finds records by depth rather than by regex. Nested `<id>` elements no longer
+  truncate a record.
+- **Camera IP, port and manufacturer are read** from
+  `sourceInputPortDescriptor`, which the old parser discarded. Analogue inputs
+  correctly report no IP instead of an empty-looking camera.
+- **`chanDetectResult` is captured** and shown next to each camera.
+- **Unknown is not Offline.** `state` is `'online' | 'offline' | 'unknown'`;
+  a missing status row, a failed request or an unparsable document leaves the
+  camera Unknown. `ChannelState` keeps `online` as `boolean | null` all the way
+  to the UI so nothing can silently coerce it to false.
+- **`System/Video/inputs/channels`** is now a primary source alongside
+  `InputProxy/channels`. Streaming documents are supplementary only: they are
+  used when nothing authoritative answers, never to count cameras, because one
+  camera exposes several streams.
+- **Empty 200 is not success.** The discovery result carries
+  `authoritative`, and every attempt records its path, HTTP status, content type,
+  byte count and parser verdict (`ParseReport`: root element, element census,
+  candidate elements, error, bounded excerpt).
+- **Permission errors are named.** A 403 reports "the account needs Remote:
+  Configure and Camera Management permission" instead of looking like an empty
+  device.
+- **Cameras are remembered** (migration `0009_cameras.sql`): one row per
+  device+channel, upserted on every successful probe. A camera that disappears
+  from a listing becomes Unknown and is never deleted; a failed probe writes
+  nothing at all. New `GET /api/v1/cameras/stored` returns them grouped by
+  branch and NVR, and the Cameras page renders a "Remembered cameras" table so a
+  refresh or an offline recorder cannot blank the page.
+
+### Diagnostics
+`GET /api/v1/cameras/sources/:deviceId/diagnose` now reads each document with
+the parser that applies to it and reports status, content type, bytes, root
+element, element census, parser error and a bounded excerpt. Passwords are never
+included. The Cameras page renders this per path.
+
+### Tests
+`tests/isapi.test.cjs` grew from 8 to 18 end-to-end tests against loopback
+recorders with real digest authentication, including the exact K4 payload shape,
+namespaced elements, empty bodies, invalid XML, 403, and cross-document merging
+by channel id. New `tests/cameras-persistence.test.cjs` covers the seven
+persistence rules (no duplicates, no deletion, no false offline, branch/NVR
+scoping, cascade on device delete). Suite total: 126 unit tests + 2 integration
+suites.
+
+### Also fixed
+- `tests/cameras.test.cjs` had a flaky assertion: it tampered with the last
+  base64 character, which can decode to identical bytes. It now flips a byte.
+
 ## 0.7.4 — Cameras found on DVRs and standalone cameras, plus device diagnostics
 
 ### Fixed — "the NVR model is detected but no cameras appear"

@@ -19,7 +19,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { api, isUnauthorized, type CameraDiagnosis, type CameraProbe, type CameraSource } from '@/lib/api';
+import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
+import { api, isUnauthorized, type CameraDiagnosis, type CameraProbe, type CameraSource, type StoredCamera } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -43,11 +44,14 @@ export function CamerasView() {
   const [formError, setFormError] = useState('');
   const [diagnosis, setDiagnosis] = useState<Record<string, CameraDiagnosis>>({});
   const [diagnosing, setDiagnosing] = useState<string | null>(null);
+  const [stored, setStored] = useState<StoredCamera[]>([]);
 
   const loadSources = useCallback(async () => {
     setLoading(true);
     try {
-      setSources(await api.cameras.sources());
+      const [sourceList, remembered] = await Promise.all([api.cameras.sources(), api.cameras.stored()]);
+      setSources(sourceList);
+      setStored(remembered);
       setError('');
     } catch (cause) {
       if (!isUnauthorized(cause)) {
@@ -67,6 +71,7 @@ export function CamerasView() {
     try {
       const result = await api.cameras.probe(deviceId);
       setProbes((current) => ({ ...current, [deviceId]: result }));
+      if (result.reachable) setStored(await api.cameras.stored());
     } catch (cause) {
       if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The camera request failed.');
     } finally {
@@ -79,6 +84,7 @@ export function CamerasView() {
     try {
       const results = await api.cameras.probeAll();
       setProbes(Object.fromEntries(results.map((result) => [result.source.deviceId, result])));
+      setStored(await api.cameras.stored());
     } catch (cause) {
       if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The camera request failed.');
     } finally {
@@ -170,6 +176,64 @@ export function CamerasView() {
         is downloaded. Passwords are entered in <b>Settings → Camera accounts</b>.
       </div>
 
+      {stored.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle className="flex items-center gap-1.5">
+                <IconDeviceCctv className="size-4 text-cyan-300" /> Remembered cameras
+              </CardTitle>
+              <CardDescription>
+                Last known state of every camera the NVRs reported. A camera whose state could not be read stays
+                Unknown; it is never shown as offline.
+              </CardDescription>
+            </div>
+            <Badge variant="secondary">
+              {stored.filter((camera) => camera.state === 'online').length} online ·{' '}
+              {stored.filter((camera) => camera.state === 'offline').length} offline ·{' '}
+              {stored.filter((camera) => camera.state === 'unknown').length} unknown
+            </Badge>
+          </CardHeader>
+          <CardContent className="px-2 pb-2 pt-3">
+            <Table>
+              <THead>
+                <TR>
+                  <TH>Camera</TH>
+                  <TH>NVR</TH>
+                  <TH>Channel</TH>
+                  <TH>IP</TH>
+                  <TH>State</TH>
+                  <TH>Detection</TH>
+                  <TH className="text-right">Last checked</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {stored.map((camera) => (
+                  <TR key={camera.id}>
+                    <TD className="text-xs font-semibold">{camera.name}</TD>
+                    <TD className="text-[11px] text-muted-foreground">
+                      {camera.deviceName}
+                      <span className="block text-[10px]">{camera.branchName}</span>
+                    </TD>
+                    <TD className="text-[11px]">CH {camera.channelId}</TD>
+                    <TD className="font-mono text-[10px]">{camera.ip || '—'}</TD>
+                    <TD>
+                      <Badge variant={camera.state === 'online' ? 'success' : camera.state === 'offline' ? 'error' : 'secondary'}>
+                        {camera.state}
+                      </Badge>
+                    </TD>
+                    <TD className="text-[10px] text-muted-foreground">{camera.detectResult || '—'}</TD>
+                    <TD className="text-right text-[10px] text-muted-foreground">
+                      {camera.lastCheckedAt ? new Date(camera.lastCheckedAt).toLocaleString() : 'never'}
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
       {loading && sources.length === 0 && (
         <Card><CardContent className="p-6 text-center text-xs text-muted-foreground">Reading camera devices…</CardContent></Card>
       )}
@@ -239,7 +303,12 @@ export function CamerasView() {
                     <ul className="ml-5 list-disc space-y-0.5">
                       {result.discovery.attempted.map((attempt) => (
                         <li key={attempt.path}>
-                          <code className="text-[10px]">{attempt.path}</code> — {attempt.result}
+                          <code className="text-[10px]">{attempt.path}</code>
+                          {' — '}
+                          {attempt.httpStatus ? `HTTP ${attempt.httpStatus}` : 'no answer'}
+                          {attempt.bytes ? ` · ${attempt.bytes} B` : ''}
+                          {attempt.result ? ` · ${attempt.result}` : ''}
+                          {attempt.parse?.rootElement ? ` · root <${attempt.parse.rootElement}>` : ''}
                         </li>
                       ))}
                     </ul>
@@ -260,35 +329,44 @@ export function CamerasView() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-muted-foreground">
                       <span>Channels</span>
-                      <span>
-                        {result.channels.filter((channel) => channel.online === true).length}/{result.channels.length} online
-                        {result.channels.some((channel) => channel.online === null) ? ' · status not published' : ''}
+                      <span className="flex items-center gap-2">
+                        <span className="text-success">{result.channels.filter((channel) => channel.state === 'online').length} online</span>
+                        <span className="text-error">{result.channels.filter((channel) => channel.state === 'offline').length} offline</span>
+                        <span>{result.channels.filter((channel) => channel.state === 'unknown').length} unknown</span>
                       </span>
                     </div>
                     <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
                       {result.channels.map((channel) => (
-                        <div key={channel.id} className="flex items-center gap-2 rounded border border-border/60 px-2 py-1">
+                        <div key={`${channel.id}-${channel.ip}`} className="flex items-center gap-2 rounded border border-border/60 px-2 py-1">
                           <span
                             className={cn(
-                              'grid size-5 place-items-center rounded-full',
-                              channel.online === true
+                              'grid size-5 shrink-0 place-items-center rounded-full',
+                              channel.state === 'online'
                                 ? 'bg-success/15 text-success'
-                                : channel.online === null
+                                : channel.state === 'unknown'
                                   ? 'bg-secondary text-muted-foreground'
                                   : 'bg-error/15 text-error',
                             )}
+                            title={channel.state}
                           >
-                            {channel.online === true ? (
+                            {channel.state === 'online' ? (
                               <IconCheck className="size-3" />
-                            ) : channel.online === null ? (
+                            ) : channel.state === 'unknown' ? (
                               <span className="text-[10px] font-bold">?</span>
                             ) : (
                               <IconX className="size-3" />
                             )}
                           </span>
-                          <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{channel.name}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[11px] font-semibold">{channel.name}</p>
+                            <p className="truncate text-[10px] text-muted-foreground">
+                              {channel.ip || 'no IP (analogue input)'}
+                              {channel.managementPort ? `:${channel.managementPort}` : ''}
+                              {channel.detectResult ? ` · ${channel.detectResult}` : ''}
+                            </p>
+                          </div>
                           {channel.streaming && <span className="text-[9px] font-semibold uppercase text-success">live</span>}
-                          <span className="text-[10px] text-muted-foreground">CH {channel.id}</span>
+                          <span className="shrink-0 text-[10px] text-muted-foreground">CH {channel.id}</span>
                         </div>
                       ))}
                       {result.channels.length === 0 && (
@@ -340,17 +418,40 @@ export function CamerasView() {
                       ISAPI answers from {source.host}
                     </p>
                     {diagnosis[source.deviceId].results.map((item) => (
-                      <div key={item.path} className="flex items-start gap-1.5 text-[10px]">
-                        <span className={cn('mt-0.5 shrink-0 font-bold', item.ok ? 'text-success' : 'text-error')}>
-                          {item.ok ? 'OK' : item.status || 'ERR'}
-                        </span>
-                        <div className="min-w-0">
-                          <code className="block truncate">{item.path}</code>
-                          <span className="block truncate text-muted-foreground">
-                            {item.ok ? item.excerpt || '(empty body)' : item.error}
+                      <details key={item.path} className="rounded border border-border/50 px-1.5 py-1 text-[10px]">
+                        <summary className="flex cursor-pointer items-center gap-1.5">
+                          <span className={cn('shrink-0 font-bold', item.ok ? 'text-success' : 'text-error')}>
+                            {item.ok ? 'OK' : item.status || 'ERR'}
                           </span>
+                          <code className="min-w-0 flex-1 truncate">{item.path}</code>
+                          {item.ok && item.contentType && (
+                            <span className="shrink-0 text-muted-foreground">{item.contentType.split(';')[0]}</span>
+                          )}
+                        </summary>
+                        <div className="mt-1 space-y-1 pl-4">
+                          {!item.ok && <p className="text-error">{item.error}</p>}
+                          {item.ok && (
+                            <>
+                              <p className="text-muted-foreground">
+                                {item.bytes} bytes
+                                {item.parse?.rootElement ? ` · root <${item.parse.rootElement}>` : ''}
+                                {item.parse?.elements !== undefined ? ` · ${item.parse.elements} elements` : ''}
+                              </p>
+                              {item.parse?.error && <p className="text-amber-200">{item.parse.error}</p>}
+                              {item.parse?.census && item.parse.census.length > 0 && (
+                                <p className="text-muted-foreground">
+                                  {item.parse.census.map((entry) => `${entry.name}×${entry.count}`).join(', ')}
+                                </p>
+                              )}
+                              {item.excerpt && (
+                                <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-secondary/50 p-1 text-[9px] leading-tight text-muted-foreground">
+                                  {item.excerpt}
+                                </pre>
+                              )}
+                            </>
+                          )}
                         </div>
-                      </div>
+                      </details>
                     ))}
                     {diagnosis[source.deviceId].results.length === 0 && (
                       <p className="text-[10px] text-amber-200">{diagnosis[source.deviceId].error}</p>

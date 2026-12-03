@@ -500,6 +500,67 @@ When a device lists no cameras, check in this order:
 - Rule still in force: never merge to `beta`/`main` without explicit approval.
   The maintainer has approved merging once the real-Windows gates below pass.
 
+## 6k. DS-7732NI-K4: every endpoint answered 200 and no cameras appeared (0.7.5)
+
+### The defect
+`parseChannelsXml` located records with
+`new RegExp('<' + name + '>[\\s\\S]*?</' + name + '>')`. K4 firmware (V4.32.116)
+emits `<InputProxyChannel version="2.0">` and, on some pages,
+`<ns:InputProxyChannel>`; the pattern requires the closing `>` immediately after
+the name, so **no record ever matched** and every document parsed to an empty
+array. Because the code had no way to report *why* a document produced nothing,
+the console said "the device answered but listed no channels" for a recorder full
+of cameras.
+
+Never parse ISAPI XML with a name-anchored regex. Use `findElements`, which
+accepts `(prefix:)?Name( attributes)?>` and walks to the matching close tag.
+
+### What the parsers guarantee now
+| Concern | Behaviour |
+| --- | --- |
+| Namespaces / attributes | `<ns:X>`, `<X version="2.0">` both match |
+| Duplicate element names | depth-walked, never truncated at a nested `<id>` |
+| Empty body | `ParseReport.error = 'The device returned an empty body.'` |
+| Invalid XML | element census is empty, error says so, excerpt is kept |
+| 401 / 403 | `HikvisionError` kind `auth`, 403 names the missing permission |
+| Timeout / DNS | kind `network`; aborts discovery without touching stored rows |
+| Empty 200 | `authoritative: false`, `source: ''`, per-path report retained |
+| Unknown state | `online: null` end to end; UI renders `?`, never "offline" |
+
+### Endpoints, by role
+| Role | Path |
+| --- | --- |
+| Primary (IP cameras behind an NVR) | `ContentMgmt/InputProxy/channels` + `…/status` |
+| Primary (the NVR's own video inputs) | `System/Video/inputs/channels` |
+| Supplementary only | `ContentMgmt/StreamingProxy/channels`, `Streaming/channels` |
+
+Streaming documents never determine the camera count: one camera exposes several
+streams, so counting them invents cameras.
+
+### Persistence (migration 0009)
+`cameras` holds one row per `(device_id, channel_id)` with name, IP, port,
+`state`, `detect_result`, `listed_by`, `first_seen_at`, `last_checked_at`.
+Rules, all covered by `tests/cameras-persistence.test.cjs`:
+
+1. A successful probe upserts; running it repeatedly never duplicates a row.
+2. A camera missing from a listing is set to `unknown`; it is never deleted.
+3. A failed probe writes nothing, so an outage cannot mark anything offline.
+4. Deleting a device cascades its cameras; other NVRs are untouched.
+
+`GET /api/v1/cameras/stored[?deviceId=]` returns them; the Cameras page shows a
+"Remembered cameras" table that survives refreshes and device outages.
+
+### If the K4 still lists nothing
+Open **Cameras → Diagnose**. Read the census line for
+`ContentMgmt/InputProxy/channels`:
+- root `<InputProxyChannelList>` with `InputProxyChannel×N` and N still 0 in the
+  UI → a parser bug; add the fixture to `tests/isapi.test.cjs`.
+- root `<ResponseStatus>` → the device refused that document; check the
+  permission note on the same panel.
+- `InputProxyChannelList×1` only → the recorder genuinely has no inputs
+  configured (all channels disabled in its own menu).
+- `chanDetectResult` values are the device's own words about each input.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

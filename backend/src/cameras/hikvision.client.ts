@@ -2,12 +2,12 @@ import { Logger } from '@nestjs/common';
 import {
   buildDigestHeader,
   CHANNEL_CANDIDATES,
-  parseChannelStatusXml,
-  parseChannelsXml,
+  parseChannelDocument,
+  parseChannelStatus,
   parseDeviceInfoXml,
   parseDigestChallenge,
-  parseStreamingChannelsXml,
   type ChannelSource,
+  type ParseReport,
 } from './hikvision-parse';
 
 /**
@@ -38,10 +38,8 @@ export type CameraChannel = {
 
 export type DeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
 
-/** Which endpoint produced the channel list, and what the others answered. */
-export type ChannelDiscovery = { source: ChannelSource; attempted: { path: string; result: string }[] };
-
-export type ChannelResult = { channels: CameraChannel[]; discovery: ChannelDiscovery };
+// ChannelDiscovery, DiscoveredChannel and ChannelResult are declared below,
+// after the detailed GET helper they describe.
 
 export class HikvisionError extends Error {
   constructor(message: string, readonly kind: 'auth' | 'network' | 'protocol' | 'unsupported') {
@@ -97,58 +95,210 @@ export async function fetchDeviceInfo(host: string, secure: boolean, user: strin
   }
 }
 
+/** A camera as the device reported it, after the two documents are merged. */
+export type DiscoveredChannel = {
+  id: string;
+  name: string;
+  sourceInputPort: string;
+  /** null = the device did not say. Never rendered as offline. */
+  online: boolean | null;
+  streaming: boolean;
+  ip: string;
+  managementPort: string;
+  detectResult: string;
+  /** Which document listed this channel. */
+  listedBy: Exclude<ChannelSource, ''> | '';
+  /** Which document supplied the state, when one did. */
+  stateFrom: Exclude<ChannelSource, ''> | '';
+};
+
+export type ChannelDiscovery = {
+  source: ChannelSource;
+  authoritative: boolean;
+  attempted: {
+    path: string;
+    httpStatus: number;
+    contentType: string;
+    bytes: number;
+    result: string;
+    error: string;
+    parse: ParseReport;
+  }[];
+  /** everything the device answered, for the diagnostics report */
+  reports: { path: string; report: ParseReport; httpStatus: number; contentType: string }[];
+};
+
+export type ChannelResult = { channels: DiscoveredChannel[]; discovery: ChannelDiscovery };
+
+type Fetched = { ok: true; body: string; status: number; contentType: string }
+  | { ok: false; status: number; contentType: string; error: string; kind: HikvisionError['kind'] };
+
+/** One GET that reports the HTTP status and content type instead of throwing. */
+async function isapiGetDetailed(host: string, secure: boolean, path: string, user: string, password: string): Promise<Fetched> {
+  const target = url(host, secure, path);
+  const attempt = async (authorization?: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      return await fetch(target, {
+        headers: authorization ? { authorization } : {},
+        signal: controller.signal,
+        redirect: 'error',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    let response = await attempt();
+    if (response.status === 401) {
+      const challenge = response.headers.get('www-authenticate') ?? '';
+      if (!challenge.toLowerCase().startsWith('digest')) {
+        return { ok: false, status: 401, contentType: '', error: 'The device did not offer digest authentication.', kind: 'auth' };
+      }
+      response = await attempt(buildDigestHeader(parseDigestChallenge(challenge), 'GET', path, user, password));
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false, status: response.status, contentType,
+        error: response.status === 403
+          ? 'The device denied this request. The account needs Remote: Configure and Camera Management permission.'
+          : 'The device rejected the camera credentials.',
+        kind: 'auth',
+      };
+    }
+    if (!response.ok) {
+      await response.arrayBuffer().catch(() => undefined);
+      return { ok: false, status: response.status, contentType, error: `The device answered HTTP ${response.status}.`, kind: 'protocol' };
+    }
+    const text = await response.text();
+    if (text.length > MAX_BODY) {
+      return { ok: false, status: response.status, contentType, error: 'The device response was unexpectedly large.', kind: 'protocol' };
+    }
+    return { ok: true, body: text, status: response.status, contentType };
+  } catch (error) {
+    const failure = classify(error);
+    return { ok: false, status: 0, contentType: '', error: failure.message, kind: failure.kind };
+  }
+}
+
 /**
- * Read the channel list from whichever ISAPI endpoint this device family answers.
+ * Discover the cameras of an NVR, DVR or standalone camera.
  *
- * Credentials are proven separately by `fetchDeviceInfo`, so a 401 here would be
- * a real error; anything else (404, 403 on an endpoint the model does not offer,
- * an empty list) means "try the next family". The attempts are returned so the
- * Cameras page can explain exactly what the device answered instead of showing
- * an empty card with no reason.
+ * The channel list and the channel state are separate documents and are merged
+ * by channel id, exactly as the ISAPI contract describes. The first authoritative
+ * document that lists at least one channel wins; streaming documents are used
+ * only as a supplement, never to invent a count. Every attempt is reported so an
+ * empty answer can be explained instead of looking like a device with no inputs.
  */
 export async function fetchChannels(host: string, secure: boolean, user: string, password: string): Promise<ChannelResult> {
-  const attempted: { path: string; result: string }[] = [];
+  const attempted: ChannelDiscovery['attempted'] = [];
+  const reports: ChannelDiscovery['reports'] = [];
+  let fallback: { channels: DiscoveredChannel[]; source: Exclude<ChannelSource, ''>; authoritative: boolean } | null = null;
   let permissionError: HikvisionError | null = null;
 
   for (const candidate of CHANNEL_CANDIDATES) {
-    let xml: string;
-    try {
-      xml = await isapiGet(host, secure, candidate.path, user, password);
-    } catch (error) {
-      const failure = classify(error);
-      if (failure.kind === 'network') throw failure;
-      if (failure.kind === 'auth') { permissionError = failure; attempted.push({ path: candidate.path, result: 'rejected (auth)' }); continue; }
-      attempted.push({ path: candidate.path, result: failure.message });
+    const listing = await isapiGetDetailed(host, secure, candidate.path, user, password);
+    if (!listing.ok) {
+      if (listing.kind === 'network') {
+        // A dead device is a different verdict from an unsupported document.
+        throw new HikvisionError(listing.error, 'network');
+      }
+      if (listing.kind === 'auth') permissionError = new HikvisionError(listing.error, 'auth');
+      attempted.push({ path: candidate.path, httpStatus: listing.status, contentType: listing.contentType, bytes: 0, result: `HTTP ${listing.status}`, error: listing.error, parse: {
+        rootElement: '', census: [], candidateElements: [], elements: 0, bytes: 0, error: '', excerpt: '',
+      } });
       continue;
     }
 
-    const channels = candidate.family === 'Camera'
-      ? parseStreamingChannelsXml(xml)
-      : parseChannelsXml(xml, candidate.family);
-    if (!channels.length) {
-      attempted.push({ path: candidate.path, result: 'answered, but listed no channels' });
+    const parsed = parseChannelDocument(listing.body, candidate.family);
+    reports.push({ path: candidate.path, report: parsed.report, httpStatus: listing.status, contentType: listing.contentType });
+
+    if (!parsed.channels.length) {
+      attempted.push({
+        path: candidate.path,
+        httpStatus: listing.status,
+        contentType: listing.contentType,
+        bytes: listing.body.length,
+        result: parsed.report.error || 'answered, but listed no channels',
+        error: '',
+        parse: parsed.report,
+      });
       continue;
     }
 
-    attempted.push({ path: candidate.path, result: `${channels.length} channels` });
-    const embedded = channels.some((channel) => channel.online !== null);
-    if (embedded || candidate.statusPath === candidate.path) {
-      return { channels, discovery: { source: candidate.family, attempted } };
+    // State comes from the dedicated status document and is matched by id.
+    const merged = await mergeState(host, secure, user, password, candidate.family, parsed.channels, candidate.statusPath, reports);
+    attempted.push({
+      path: candidate.path,
+      httpStatus: listing.status,
+      contentType: listing.contentType,
+      bytes: listing.body.length,
+      result: merged.channels.length + ' channels',
+      error: '',
+      parse: parsed.report,
+    });
+
+    if (candidate.authoritative) {
+      return { channels: merged.channels, discovery: { source: candidate.family, authoritative: true, attempted, reports } };
     }
-    const status = await isapiGet(host, secure, candidate.statusPath, user, password)
-      .then((body) => parseChannelStatusXml(body))
-      .catch(() => null);
-    const withState = status
-      ? channels.map((channel) => {
-          const live = status[channel.id];
-          return { ...channel, online: live ? live.online : null, streaming: live?.streaming };
-        })
-      : channels.map((channel) => ({ ...channel, online: null }));
-    return { channels: withState, discovery: { source: candidate.family, attempted } };
+    // Supplementary documents are only used when nothing authoritative answered.
+    if (!fallback) fallback = { channels: merged.channels, source: candidate.family, authoritative: false };
   }
 
+  if (fallback) {
+    return { channels: fallback.channels, discovery: { source: fallback.source, authoritative: false, attempted, reports } };
+  }
   if (permissionError) throw permissionError;
-  return { channels: [], discovery: { source: '', attempted } };
+  return { channels: [], discovery: { source: '', authoritative: false, attempted, reports } };
+}
+
+/** Join the channel listing with the status document by channel id. */
+async function mergeState(
+  host: string,
+  secure: boolean,
+  user: string,
+  password: string,
+  family: Exclude<ChannelSource, ''>,
+  channels: ReturnType<typeof parseChannelDocument>['channels'],
+  statusPath: string,
+  reports: ChannelDiscovery['reports'],
+): Promise<{ channels: DiscoveredChannel[] }> {
+  let states: Record<string, { online: boolean | null; detectResult: string; streaming: boolean }> = {};
+  let stateFrom: Exclude<ChannelSource, ''> | '' = '';
+  for (const path of statusPath ? [statusPath] : []) {
+    const status = await isapiGetDetailed(host, secure, path, user, password);
+    if (!status.ok) {
+      if (status.kind === 'auth' || status.kind === 'network') break;
+      continue;
+    }
+    const parsed = parseChannelStatus(status.body);
+    reports.push({ path, report: parsed.report, httpStatus: status.status, contentType: status.contentType });
+    if (Object.keys(parsed.states).length) {
+      states = parsed.states;
+      stateFrom = family;
+      break;
+    }
+  }
+  return {
+    channels: channels.map((channel) => {
+      const live = states[channel.id];
+      return {
+        id: channel.id,
+        name: channel.name,
+        sourceInputPort: channel.sourceInputPort,
+        // Listing state is only used when no status document exists; Unknown stays null.
+        online: live ? live.online : channel.online,
+        streaming: live ? live.streaming : false,
+        ip: channel.ip,
+        managementPort: channel.managementPort,
+        detectResult: live ? live.detectResult : channel.detectResult,
+        listedBy: family,
+        stateFrom: live ? stateFrom : '',
+      };
+    }),
+  };
 }
 
 /**
@@ -156,13 +306,43 @@ export async function fetchChannels(host: string, secure: boolean, user: string,
  * excerpt so an unsupported path can be told apart from a wrong password.
  */
 export async function isapiDiagnose(host: string, secure: boolean, path: string, user: string, password: string) {
-  try {
-    const text = await isapiGet(host, secure, path, user, password);
-    return { path, ok: true, status: 200, excerpt: text.replace(/\s+/g, ' ').slice(0, 240) };
-  } catch (error) {
-    const failure = classify(error);
-    return { path, ok: false, status: failure.kind === 'auth' ? 401 : failure.kind === 'protocol' ? 404 : 0, excerpt: '', error: failure.message };
+  const fetched = await isapiGetDetailed(host, secure, path, user, password);
+  if (!fetched.ok) {
+    return {
+      path,
+      ok: false,
+      status: fetched.status,
+      contentType: fetched.contentType,
+      bytes: 0,
+      excerpt: '',
+      error: fetched.error,
+      parse: { rootElement: '', elements: 0, error: '', census: [] as { name: string; count: number }[] },
+    };
   }
+  // Each document is read with the parser that actually applies to it, so the
+  // verdict answers "were cameras found?" only where that is the question.
+  const isStatus = /\/status$/.test(path);
+  const parsed = isStatus
+    ? (() => {
+        const status = parseChannelStatus(fetched.body);
+        return { channels: [], report: { ...status.report, error: status.report.error || '' } };
+      })()
+    : parseChannelDocument(fetched.body);
+  return {
+    path,
+    ok: true,
+    status: fetched.status,
+    contentType: fetched.contentType,
+    bytes: fetched.body.length,
+    excerpt: parsed.report.excerpt,
+    error: '',
+    parse: {
+      rootElement: parsed.report.rootElement,
+      elements: parsed.report.elements,
+      error: parsed.report.error,
+      census: parsed.report.census,
+    },
+  };
 }
 
 /** Read-only ISAPI request used by the connectivity test in Settings. */

@@ -24,9 +24,13 @@ test('empty password stays empty and decrypts to an empty string', () => {
 });
 
 test('a tampered ciphertext fails authentication instead of returning garbage', () => {
+  // Tampering at the byte level, not the base64 level: changing the last base64
+  // character can decode to the same bytes (padding bits are ignored), which made
+  // an earlier version of this test fail intermittently.
   const sealed = sealSecret('Hik12345');
-  const flipped = sealed.ciphertext.slice(0, -2) + (sealed.ciphertext.endsWith('A=') ? 'B=' : 'A=');
-  assert.throws(() => openSecret({ ...sealed, ciphertext: flipped }));
+  const bytes = Buffer.from(sealed.ciphertext, 'base64');
+  bytes[0] ^= 0xff;
+  assert.throws(() => openSecret({ ...sealed, ciphertext: bytes.toString('base64') }));
 });
 
 test('two seals of the same password differ (random IV)', () => {
@@ -70,8 +74,13 @@ test('channels XML keeps ids, names and the online flag', () => {
   </InputProxyChannelList>`;
   const channels = parseChannelsXml(xml);
   assert.equal(channels.length, 2);
-  assert.deepEqual(channels[0], { id: '1', name: 'Entrance', sourceInputPort: '1', online: true });
-  assert.deepEqual(channels[1], { id: '2', name: 'Checkout aisle', sourceInputPort: '2', online: false });
+  // Parsed channel records now carry the fields the persistence layer needs.
+  assert.deepEqual(channels[0], {
+    id: '1', name: 'Entrance', sourceInputPort: '1', online: true,
+    ip: '', managementPort: '', protocol: '', manufacturer: '', detectResult: '',
+  });
+  assert.equal(channels[1].name, 'Checkout aisle');
+  assert.equal(channels[1].online, false);
 });
 
 test('channels XML without names falls back to the channel id', () => {

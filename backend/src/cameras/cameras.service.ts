@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from './camera-crypto';
 import { fetchChannels, fetchDeviceInfo, HikvisionError, isapiDiagnose, probeCredentials } from './hikvision.client';
@@ -23,11 +24,28 @@ export type CameraProbePayload = {
   error: string;
   errorKind: '' | HikvisionError['kind'];
   deviceInfo: { model: string; serial: string; firmware: string } | null;
-  channels: { id: string; name: string; online: boolean | null; streaming: boolean }[];
+  channels: {
+    id: string;
+    name: string;
+    /** 'online' | 'offline' | 'unknown' — a failed request never yields offline */
+    state: 'online' | 'offline' | 'unknown';
+    ip: string;
+    managementPort: string;
+    detectResult: string;
+    streaming: boolean;
+    sourceInputPort: string;
+  }[];
   checkedAt: string;
   latencyMs: number | null;
   /** Which endpoint listed the channels, plus what every other path answered. */
-  discovery: { source: string; attempted: { path: string; result: string }[] };
+  discovery: {
+    source: string;
+    authoritative: boolean;
+    attempted: {
+      path: string; httpStatus: number; contentType: string; bytes: number;
+      result: string; error: string; parse: unknown;
+    }[];
+  };
 };
 
 /** Read-only ISAPI paths shown in the diagnostics panel, in probe order. */
@@ -35,7 +53,9 @@ const DIAGNOSTIC_PATHS = [
   '/ISAPI/System/deviceInfo',
   '/ISAPI/ContentMgmt/InputProxy/channels',
   '/ISAPI/ContentMgmt/InputProxy/channels/status',
+  '/ISAPI/System/Video/inputs/channels',
   '/ISAPI/ContentMgmt/StreamingProxy/channels',
+  '/ISAPI/ContentMgmt/StreamingProxy/channels/status',
   '/ISAPI/Streaming/channels',
 ];
 
@@ -131,6 +151,87 @@ export class CamerasService {
     return { deviceId, hasCredentials: false };
   }
 
+  /**
+   * Write what the device reported, without ever deleting a camera on the basis
+   * of a failed request.
+   *
+   * A camera that disappears from the listing is marked Unknown rather than
+   * removed, so a device that is briefly unresponsive (or an operator who
+   * changes a password and has not yet saved the new one) cannot wipe the
+   * inventory. Deleting a device still cascades, which is deliberate.
+   */
+  private persistChannels(deviceId: string, channels: CameraProbePayload['channels'], checkedAt: string, listedBy: string) {
+    const upsert = this.db.connection.prepare(`
+      INSERT INTO cameras (id, device_id, channel_id, name, ip, management_port, state, detect_result,
+        source_input_port, listed_by, first_seen_at, last_checked_at, updated_at)
+      VALUES (@id, @deviceId, @channelId, @name, @ip, @managementPort, @state, @detectResult,
+        @sourceInputPort, @listedBy, @checkedAt, @checkedAt, @checkedAt)
+      ON CONFLICT(device_id, channel_id) DO UPDATE SET
+        name=excluded.name, ip=excluded.ip, management_port=excluded.management_port,
+        state=excluded.state, detect_result=excluded.detect_result,
+        source_input_port=excluded.source_input_port, listed_by=excluded.listed_by,
+        last_checked_at=excluded.last_checked_at, updated_at=excluded.updated_at`);
+    this.db.connection.transaction(() => {
+      for (const channel of channels) {
+        upsert.run({
+          id: randomUUID(),
+          deviceId,
+          channelId: channel.id,
+          name: channel.name,
+          ip: channel.ip,
+          managementPort: channel.managementPort,
+          state: channel.state,
+          detectResult: channel.detectResult,
+          sourceInputPort: channel.sourceInputPort,
+          listedBy,
+          checkedAt,
+        });
+      }
+      const listed = new Set(channels.map((channel) => channel.id));
+      const existing = this.db.connection
+        .prepare('SELECT channel_id FROM cameras WHERE device_id = ?')
+        .all(deviceId) as { channel_id: string }[];
+      const unknown = this.db.connection.prepare(
+        `UPDATE cameras SET state = 'unknown', updated_at = @checkedAt WHERE device_id = @deviceId AND channel_id = @channelId`,
+      );
+      for (const row of existing) {
+        if (listed.has(row.channel_id)) continue;
+        // Gone from the listing: unknown, not deleted and not offline.
+        unknown.run({ deviceId, channelId: row.channel_id, checkedAt });
+      }
+    })();
+  }
+
+  /** Cameras remembered from the last successful probe, grouped by NVR. */
+  listStored(deviceId?: string) {
+    const rows = this.db.connection.prepare(`
+      SELECT c.id, c.device_id, d.name AS device_name, b.name AS branch_name, c.channel_id, c.name,
+             c.ip, c.management_port, c.state, c.detect_result, c.source_input_port, c.listed_by,
+             c.first_seen_at, c.last_checked_at
+        FROM cameras c
+        JOIN devices d ON d.id = c.device_id
+        JOIN branches b ON b.id = d.branch_id
+       ${deviceId ? 'WHERE c.device_id = ?' : ''}
+       ORDER BY b.name COLLATE NOCASE, d.name COLLATE NOCASE, CAST(c.channel_id AS INTEGER), c.channel_id
+    `).all(...(deviceId ? [deviceId] : [])) as Record<string, string | null>[];
+    return rows.map((row) => ({
+      id: String(row.id),
+      deviceId: String(row.device_id),
+      deviceName: String(row.device_name),
+      branchName: String(row.branch_name),
+      channelId: String(row.channel_id),
+      name: String(row.name),
+      ip: String(row.ip),
+      managementPort: String(row.management_port),
+      state: String(row.state),
+      detectResult: String(row.detect_result),
+      sourceInputPort: String(row.source_input_port),
+      listedBy: String(row.listed_by),
+      firstSeenAt: String(row.first_seen_at),
+      lastCheckedAt: row.last_checked_at ?? null,
+    }));
+  }
+
   /** Probe one camera host and return its channels. Never throws for device errors. */
   async probe(deviceId: string): Promise<CameraProbePayload> {
     const source = this.listSources().find((item) => item.deviceId === deviceId);
@@ -146,7 +247,7 @@ export class CamerasService {
       channels: [],
       checkedAt,
       latencyMs: null,
-      discovery: { source: '', attempted: [] },
+      discovery: { source: '', authoritative: false, attempted: [] },
     };
     if (!source.host) return { ...base, error: 'No management IP is recorded for this device.', errorKind: 'network' };
     if (!credential?.username || !credential.password_ciphertext) {
@@ -164,16 +265,30 @@ export class CamerasService {
     try {
       const info = await fetchDeviceInfo(source.host, source.secure, credential.username, password);
       const listed = await fetchChannels(source.host, source.secure, credential.username, password);
-      return {
+      const payload: CameraProbePayload = {
         ...base,
         reachable: true,
         deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware },
-        channels: listed.channels.map((channel) => ({ id: channel.id, name: channel.name, online: channel.online, streaming: Boolean(channel.streaming) })),
+        channels: listed.channels.map((channel) => ({
+          id: channel.id,
+          name: channel.name,
+          // Coerce once, here: an unpublishable state is Unknown, never Offline.
+          state: channel.online === true ? 'online' : channel.online === false ? 'offline' : 'unknown',
+          ip: channel.ip,
+          managementPort: channel.managementPort,
+          detectResult: channel.detectResult,
+          streaming: Boolean(channel.streaming),
+          sourceInputPort: channel.sourceInputPort,
+        })),
         discovery: listed.discovery,
-        error: listed.channels.length ? '' : 'The device answered but listed no channels on any known ISAPI endpoint.',
+        error: listed.channels.length
+          ? ''
+          : 'The device answered but listed no cameras on any known ISAPI document. Open Diagnose for the exact replies.',
         errorKind: listed.channels.length ? '' : 'unsupported',
         latencyMs: Date.now() - started,
       };
+      if (listed.channels.length) this.persistChannels(deviceId, payload.channels, payload.checkedAt, listed.discovery.source);
+      return payload;
     } catch (error) {
       const failure = error instanceof HikvisionError ? error : new HikvisionError('Camera request failed.', 'network');
       return { ...base, error: failure.message, errorKind: failure.kind, latencyMs: Date.now() - started };

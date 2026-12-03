@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
@@ -12,6 +12,12 @@ export class CamerasController {
   @Get('sources')
   sources() {
     return this.cameras.listSources();
+  }
+
+  /** Cameras remembered from the last successful probe (survives restarts). */
+  @Get('stored')
+  stored(@Query('deviceId') deviceId?: string) {
+    return this.cameras.listStored(deviceId);
   }
 
   @Get('sources/:deviceId/probe')
