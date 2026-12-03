@@ -60,7 +60,20 @@ jobs:
             throw 'Theme build did not produce theme/dist-single/index.html'
           }
       - name: Run backend unit tests (including SYSTEM Task Scheduler updater regression)
-        run: npm run test:unit
+        shell: pwsh
+        run: |
+          # Capture the output and echo it as an annotation: the raw step log is
+          # not always retrievable, and a bare exit code hides which test failed.
+          $log = New-Object System.Collections.Generic.List[string]
+          npm run test:unit 2>&1 | ForEach-Object { $line = [string]$_; $log.Add($line); Write-Host $line }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $failing = $log | Select-String -Pattern '^not ok|^# fail|AssertionError|Error:' | Select-Object -First 10
+            $text = ($failing | ForEach-Object { $_.Line }) -join ' | '
+            $safe = $text -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Unit tests failed::$safe"
+            exit $code
+          }
       - name: Publish production Node dependencies
         shell: pwsh
         run: npm prune --omit=dev
