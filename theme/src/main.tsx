@@ -7,6 +7,7 @@ import { api, isFilePreview, isUnauthorized, setUnauthorizedHandler } from '@/li
 
 function Boot() {
   const [session, setSession] = useState<'checking' | 'in' | 'out'>('checking');
+  const [reason, setReason] = useState<'expired' | 'signed-out' | ''>('');
   const [user, setUser] = useState('admin');
 
   useEffect(() => {
@@ -16,7 +17,10 @@ function Boot() {
     }
 
     // Any 401 from any page (expired or revoked session) returns to sign-in.
-    setUnauthorizedHandler(() => setSession('out'));
+    setUnauthorizedHandler(() => {
+      setReason((current) => current || 'expired');
+      setSession('out');
+    });
     return () => setUnauthorizedHandler(null);
   }, []);
 
@@ -30,9 +34,11 @@ function Boot() {
         setUser(me.username);
         setSession('in');
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         // 401, revoked cookie or a stopped service all land on the sign-in card.
-        if (!cancelled) setSession('out');
+        if (cancelled) return;
+        setReason(isUnauthorized(error) ? '' : '');
+        setSession('out');
       });
     return () => {
       cancelled = true;
@@ -67,12 +73,13 @@ function Boot() {
     return <div className="grid min-h-screen place-items-center bg-background text-xs text-muted-foreground">Checking session…</div>;
   }
   if (session === 'out') {
-    return <LoginView onSignedIn={() => window.location.reload()} />;
+    return <LoginView reason={reason} onSignedIn={() => window.location.reload()} />;
   }
   return (
     <App
       user={user}
       onSignOut={() => {
+        setReason('signed-out');
         void api.auth.logout().finally(() => window.location.reload());
       }}
     />

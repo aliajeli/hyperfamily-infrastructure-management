@@ -329,6 +329,37 @@ desktop, Help centre.
   handshake and XML shapes are verified against fixtures, not hardware. The user
   must confirm against their NVR.
 
+## 6g. Sign-in root cause and settings restructure (0.7.2)
+
+### Root cause of "stays on the page and shows Unauthorized"
+`theme/scripts/inline.mjs` injected `window.__THEME_PREVIEW_FILE__ = true` into the
+single-file build. That same file ships as `wwwroot/index.html`, so the deployed
+application evaluated `isFilePreview === true`, the Boot component returned early
+before installing the 401 handler, and the shell kept rendering demo data while
+requests failed with 401. The legacy app has no such flag, which is why it
+behaved correctly.
+
+Fix: the flag injection is removed and `isFilePreview` is now
+`window.location.protocol === 'file:'` only. Verified that the built artifact
+contains zero references to the flag and that `protocol==="file:"` survives
+minification.
+
+### Settings restructure
+- `theme/src/views/settings-view.tsx` is now tabbed: Monitoring, Camera accounts,
+  Updates, Backups, Service.
+- `theme/src/views/settings/monitoring-settings.tsx` owns both probe cadences and
+  retention (1-60 s per device class, 1-30 days), unchanged contract.
+- `theme/src/views/settings/camera-credentials.tsx` owns NVR username/password
+  and tests the device right after saving.
+- `Monitoring` now only shows the latest probe results and the manual check.
+
+### Verified in-sandbox
+- Deployed rehearsal (`HYPERFAMILY_WEB_ROOT` -> single-file at `/`, old build at
+  `/legacy`): login 201, `/auth/me`, `/branches`, `/cameras/sources` and
+  `/monitoring/schedule` all 200; after expiring `auth_sessions`, the same cookie
+  returned 401 for every endpoint, which is the condition that now renders the
+  sign-in card.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

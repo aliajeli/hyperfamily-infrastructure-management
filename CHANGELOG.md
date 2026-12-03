@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.2 — Sign-in finally works in the shipped build; settings restructured
+
+### Fixed
+- **Sign-in returned no error but never appeared.** The single-file build used
+  for `/` injected a `window.__THEME_PREVIEW_FILE__ = true` flag, so the shipped
+  application believed it was a local file preview, skipped its 401 handler and
+  showed an `Unauthorized` banner instead of the sign-in card. The flag is gone;
+  a local file is now detected from `window.location.protocol` alone, so the
+  deployed build talks to the service and returns to sign-in on any 401.
+- Signing out and session expiry both land on the sign-in card, with a message
+  saying whether the session expired or the operator signed out.
+
+### Changed
+- Monitoring policies (router checks, other devices, history retention) moved
+  from Monitoring to **Settings → Monitoring**.
+- Settings is split into sub-pages: Monitoring, Camera accounts, Updates,
+  Backups, Service.
+- **Settings → Camera accounts** now holds the NVR username and password. Saving
+  a password immediately tests the device and reports the result, because the
+  Cameras page needs credentials that are configured here.
+- The Cameras page links to Settings for password entry instead of collecting it
+  itself.
+
 ## 0.7.1 — Cameras page, Remote desktop in the menu, reliable sign-in
 
 ### Added

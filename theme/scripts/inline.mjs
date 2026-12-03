@@ -19,8 +19,9 @@ for (const file of files) {
   }
 }
 
-// file:// cannot fetch the API, so state the origin limitation up front.
-html = html.replace('<div id="root"></div>', '<div id="root"></div>\n    <script>window.__THEME_PREVIEW_FILE__ = true;</script>');
+// Nothing is injected here on purpose: the built file is also shipped as the
+// real application at "/", where it must talk to the service. The file:// case
+// is detected from window.location.protocol instead of a build flag.
 await writeFile(join(outDir, 'index.html'), html);
 await rm(assetsDir, { recursive: true, force: true });
 

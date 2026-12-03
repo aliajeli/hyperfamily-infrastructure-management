@@ -69,10 +69,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 
 /** True when opened as a local file: no origin, so the API cannot be called. */
-export const isFilePreview =
-  typeof window !== 'undefined' &&
-  (window.location.protocol === 'file:' ||
-    Boolean((window as unknown as { __THEME_PREVIEW_FILE__?: boolean }).__THEME_PREVIEW_FILE__));
+export const isFilePreview = typeof window !== 'undefined' && window.location.protocol === 'file:';
 
 /* ------------------------------------------------------------- domain types */
 

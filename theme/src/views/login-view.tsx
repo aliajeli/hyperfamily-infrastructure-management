@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { api, ApiError } from '@/lib/api';
 
 /** Sign-in gate. Supports both the first-run bootstrap and the normal login. */
-export function LoginView({ onSignedIn }: { onSignedIn: () => void }) {
+export function LoginView({ onSignedIn, reason }: { onSignedIn: () => void; reason?: 'expired' | 'signed-out' | '' }) {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -61,9 +61,13 @@ export function LoginView({ onSignedIn }: { onSignedIn: () => void }) {
 
           <div className="flex items-start gap-2 rounded-md border border-primary/25 bg-primary/10 p-2.5 text-[11px] leading-relaxed text-muted-foreground">
             <IconLock className="mt-0.5 size-3.5 shrink-0 text-primary" />
-            {initialized === false
-              ? 'First run: create the administrator account for this machine.'
-              : 'Sign in with the administrator account for this machine.'}
+            {reason === 'expired'
+              ? 'Your session expired. Sign in again to continue.'
+              : reason === 'signed-out'
+                ? 'You have been signed out.'
+                : initialized === false
+                  ? 'First run: create the administrator account for this machine.'
+                  : 'Sign in with the administrator account for this machine.'}
           </div>
 
           <form className="space-y-3" onSubmit={submit}>
