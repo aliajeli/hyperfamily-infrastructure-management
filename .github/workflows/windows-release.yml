@@ -60,7 +60,11 @@ jobs:
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item dist/* staging/wwwroot/ -Recurse
-          Copy-Item node_modules staging/node_modules -Recurse
+          # robocopy copes with npm's deep trees and junctions that Copy-Item fails on.
+          $copy = Start-Process -FilePath robocopy.exe -Wait -PassThru -NoNewWindow `
+            -ArgumentList @('node_modules', 'staging/node_modules', '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/R:2', '/W:2')
+          if ($copy.ExitCode -ge 8) { throw "robocopy failed copying node_modules with exit code $($copy.ExitCode)." }
+          if (-not (Test-Path -LiteralPath 'staging/node_modules/@nestjs/core/package.json' -PathType Leaf)) { throw 'Production node_modules are incomplete.' }
           $required = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
           foreach ($file in $required) {
             if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Release payload is missing $file" }

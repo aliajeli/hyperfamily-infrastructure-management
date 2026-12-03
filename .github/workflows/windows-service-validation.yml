@@ -39,21 +39,62 @@ jobs:
       - name: Stage browser, backend and Node runtime
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
-          Copy-Item (Get-Command node.exe).Source staging/runtime/node.exe
-          Copy-Item backend-dist/* staging/backend-dist/ -Recurse
-          Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
-          # The new console is the application at /; the previous interface stays
-          # available at /legacy for one release so a rollback needs no reinstall.
-          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
-          Copy-Item theme/dist-single/index.html staging/wwwroot/index.html
-          New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
-          Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html
-          New-Item -ItemType Directory -Force staging/wwwroot/legacy | Out-Null
-          Copy-Item dist/* staging/wwwroot/legacy/ -Recurse
-          New-Item -ItemType Directory -Force staging/scripts | Out-Null
-          Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs staging/scripts/
-          Copy-Item node_modules staging/node_modules -Recurse
+          $ErrorActionPreference = 'Stop'
+          # Every copy is named so a failure reports which artefact broke, and the
+          # step surfaces errors as annotations instead of only in the log.
+          function Step([string]$Name, [scriptblock]$Body) {
+            Write-Host "::group::stage: $Name"
+            try { & $Body } catch {
+              Write-Host "::error title=Stage failed: $Name::$($_.Exception.Message)"
+              Write-Host $_.ScriptStackTrace
+              throw
+            } finally { Write-Host '::endgroup::' }
+          }
+          Step 'directories' {
+            New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
+          }
+          Step 'node runtime' {
+            $node = (Get-Command node.exe -ErrorAction Stop).Source
+            if (-not $node) { throw 'node.exe was not found on PATH.' }
+            Write-Host "Using $node"
+            Copy-Item -LiteralPath $node -Destination staging/runtime/node.exe -Force
+          }
+          Step 'backend and migrations' {
+            Copy-Item backend-dist/* staging/backend-dist/ -Recurse -Force
+            Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse -Force
+          }
+          Step 'web assets' {
+            # The new console is the application at /; the previous interface stays
+            # available at /legacy for one release so a rollback needs no reinstall.
+            if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
+            Copy-Item theme/dist-single/index.html staging/wwwroot/index.html -Force
+            New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
+            Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html -Force
+            New-Item -ItemType Directory -Force staging/wwwroot/legacy | Out-Null
+            Copy-Item dist/* staging/wwwroot/legacy/ -Recurse -Force
+          }
+          Step 'scripts' {
+            New-Item -ItemType Directory -Force staging/scripts | Out-Null
+            Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs staging/scripts/ -Force
+          }
+          Step 'production node_modules' {
+            # robocopy handles npm's deep trees, long paths and junctions that
+            # Copy-Item trips over; 0-7 are success codes, 8 and above are errors.
+            $result = Start-Process -FilePath robocopy.exe -Wait -PassThru -NoNewWindow `
+              -ArgumentList @('node_modules', 'staging/node_modules', '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/R:2', '/W:2')
+            if ($result.ExitCode -ge 8) {
+              throw "robocopy failed copying node_modules with exit code $($result.ExitCode)."
+            }
+            if (-not (Test-Path -LiteralPath 'staging/node_modules/@nestjs/core/package.json' -PathType Leaf)) {
+              throw 'Production node_modules were copied but @nestjs/core is missing.'
+            }
+          }
+          Step 'verify payload' {
+            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','wwwroot\legacy\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')) {
+              if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Staged payload is missing $file" }
+            }
+            Write-Host 'Staged payload verified.'
+          }
       - name: Install immutable release, reject broken upgrade and verify rollback
         shell: pwsh
         run: |
