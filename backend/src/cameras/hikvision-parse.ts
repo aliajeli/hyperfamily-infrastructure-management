@@ -6,6 +6,9 @@
 export type ParsedDeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
 export type ParsedChannel = { id: string; name: string; sourceInputPort: string; online: boolean | null };
 
+/** Where a device's channel list was found, so the UI can explain a model family. */
+export type ChannelSource = 'InputProxy' | 'DVR' | 'Camera' | '';
+
 const field = (xml: string, name: string): string => {
   const match = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i').exec(xml);
   return match ? match[1].trim() : '';
@@ -20,18 +23,89 @@ export function parseDeviceInfoXml(xml: string): ParsedDeviceInfo {
   };
 }
 
-export function parseChannelsXml(xml: string): ParsedChannel[] {
-  const blocks = xml.match(/<InputProxyChannel>[\s\S]*?<\/InputProxyChannel>/g) ?? [];
+/**
+ * Channel listing for any of the three ISAPI families.
+ *
+ * An NVR answers `<InputProxyChannel>` elements, a DVR answers
+ * `<DVRChannel>`/`<DVRChannelEntry>` and an IP camera answers `<Camera>` or a
+ * bare `<ChannelEntry>`. Reading only the InputProxy shape made every DVR and
+ * every standalone camera look like a device with no cameras at all.
+ */
+export function parseChannelsXml(xml: string, family: Exclude<ChannelSource, ''> = 'InputProxy'): ParsedChannel[] {
+  // Each family is a set of element names because firmware revisions disagree:
+  // a DVR may answer <StreamingProxyChannel>, <DVRChannel> or <DVRChannelEntry>.
+  const blockNames = family === 'DVR'
+    ? ['StreamingProxyChannel', 'DVRChannel', 'DVRChannelEntry', 'ChannelEntry']
+    : family === 'Camera'
+      ? ['StreamingChannel', 'Camera', 'VideoInputChannel', 'ChannelEntry']
+      : ['InputProxyChannel', 'ChannelEntry'];
+  let blocks: string[] = [];
+  for (const blockName of blockNames) {
+    blocks = xml.match(new RegExp(`<${blockName}>[\\s\\S]*?<\\/${blockName}>`, 'g')) ?? [];
+    if (blocks.length) break;
+  }
+  if (!blocks.length) {
+    // <Channels> works for the InputProxy family on some firmware revisions.
+    blocks = xml.match(/<Channels>[\s\S]*?<\/Channels>/g) ?? [];
+  }
+  return blocks.map((block, index) => {
+    // A DVR names the field <dvrChannelID>; an IP camera uses <videoInputChannelID>.
+    const id = field(block, 'id') || field(block, 'dvrChannelID') || field(block, 'videoInputChannelID') || String(index + 1);
+    const name = field(block, 'name')
+      || field(block, 'channelName')
+      || field(block, 'dvrChannelName')
+      || field(block, 'videoInputChannelName')
+      || `Channel ${id}`;
+    const sourceInputPort = field(block, 'srcInputPort') || field(block, 'videoInputPortNo') || field(block, 'srcInputPortNo');
+    // `null` (not `false`) when the firmware omits the element, so the caller
+    // can tell "known to be offline" from "state not published here".
+    const onlineElement = /<online>\s*(true|false)\s*<\/online>/i.exec(block);
+    const enabledElement = /<enabled>\s*(true|false)\s*<\/enabled>/i.exec(block);
+    const state = onlineElement ?? enabledElement;
+    return {
+      id,
+      name,
+      sourceInputPort,
+      online: state ? /true/i.test(state[1]) : null,
+    };
+  });
+}
+
+/**
+ * Candidate endpoints for the channel list, in the order they are tried.
+ *
+ * Hikvision families do not share one path: NVRs answer the InputProxy proxy
+ * channel list, DVRs and many standalone cameras answer only
+ * `ContentMgmt/StreamingProxy/channels`, and the legacy `Streaming/channels`
+ * document is the last resort. The first answer with at least one channel wins.
+ */
+export const CHANNEL_CANDIDATES: {
+  family: Exclude<ChannelSource, ''>;
+  path: string;
+  statusPath: string;
+}[] = [
+  { family: 'InputProxy', path: '/ISAPI/ContentMgmt/InputProxy/channels', statusPath: '/ISAPI/ContentMgmt/InputProxy/channels/status' },
+  { family: 'DVR', path: '/ISAPI/ContentMgmt/StreamingProxy/channels', statusPath: '/ISAPI/ContentMgmt/StreamingProxy/channels/status' },
+  { family: 'Camera', path: '/ISAPI/Streaming/channels', statusPath: '/ISAPI/Streaming/channels' },
+];
+
+/**
+ * Per-channel stream URLs.
+ *
+ * Not every recorder answers the proxy channel list, but every Hikvision device
+ * that has analogue or IP inputs answers this one. It is the reliable fallback
+ * for "the model is reported but no cameras appear".
+ */
+export function parseStreamingChannelsXml(xml: string): ParsedChannel[] {
+  const blocks = xml.match(/<StreamingChannel>[\s\S]*?<\/StreamingChannel>/g) ?? [];
   return blocks.map((block, index) => {
     const id = field(block, 'id') || String(index + 1);
     return {
       id,
-      name: field(block, 'name') || `Channel ${id}`,
-      sourceInputPort: field(block, 'srcInputPort'),
-      // `null` (not `false`) when the firmware omits the element, so the caller
-      // can tell "known to be offline" from "state not published here".
-      online: /<online>\s*(true|false)\s*<\/online>/i.test(block)
-        ? /<online>\s*true\s*<\/online>/i.test(block)
+      name: field(block, 'channelName') || field(block, 'name') || `Channel ${id}`,
+      sourceInputPort: '',
+      online: /<enabled>\s*(true|false)\s*<\/enabled>/i.test(block)
+        ? /<enabled>\s*true\s*<\/enabled>/i.test(block)
         : null,
     };
   });

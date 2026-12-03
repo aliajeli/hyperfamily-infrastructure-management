@@ -10,6 +10,8 @@ import {
   IconVideo,
   IconWifiOff,
   IconX,
+  IconStethoscope,
+  IconInfoCircle,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -17,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { api, isUnauthorized, type CameraProbe, type CameraSource } from '@/lib/api';
+import { api, isUnauthorized, type CameraDiagnosis, type CameraProbe, type CameraSource } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -39,6 +41,8 @@ export function CamerasView() {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+  const [diagnosis, setDiagnosis] = useState<Record<string, CameraDiagnosis>>({});
+  const [diagnosing, setDiagnosing] = useState<string | null>(null);
 
   const loadSources = useCallback(async () => {
     setLoading(true);
@@ -79,6 +83,23 @@ export function CamerasView() {
       if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The camera request failed.');
     } finally {
       setProbing(null);
+    }
+  };
+
+  /**
+   * Ask the device what it actually offers. This is the answer to "the model is
+   * detected but no cameras are listed": one row per ISAPI document with the
+   * device's own reply.
+   */
+  const runDiagnosis = async (deviceId: string) => {
+    setDiagnosing(deviceId);
+    try {
+      const result = await api.cameras.diagnose(deviceId);
+      setDiagnosis((current) => ({ ...current, [deviceId]: result }));
+    } catch (cause) {
+      if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The device could not be queried.');
+    } finally {
+      setDiagnosing(null);
     }
   };
 
@@ -209,6 +230,26 @@ export function CamerasView() {
                   </div>
                 )}
 
+                {result?.reachable && result.channels.length === 0 && (
+                  <div className="space-y-1.5 rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
+                    <p className="flex items-start gap-1.5 font-semibold">
+                      <IconInfoCircle className="mt-0.5 size-3.5 shrink-0" />
+                      The device answered but reported no cameras.
+                    </p>
+                    <ul className="ml-5 list-disc space-y-0.5">
+                      {result.discovery.attempted.map((attempt) => (
+                        <li key={attempt.path}>
+                          <code className="text-[10px]">{attempt.path}</code> — {attempt.result}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-amber-200/80">
+                      If every path is rejected, the account needs the <b>Remote: Configure</b> and <b>Camera
+                      Management</b> permissions on the device, and the recorder must have its inputs enabled.
+                    </p>
+                  </div>
+                )}
+
                 {result && !result.reachable && (
                   <div className="flex items-start gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
                     <IconWifiOff className="mt-0.5 size-3.5 shrink-0" /> {result.error || 'Camera host unreachable.'}
@@ -266,6 +307,14 @@ export function CamerasView() {
                   <Button
                     variant="outline"
                     size="xs"
+                    onClick={() => void runDiagnosis(source.deviceId)}
+                    disabled={diagnosing === source.deviceId || !source.hasCredentials}
+                  >
+                    {diagnosing === source.deviceId ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconStethoscope className="size-3.5" />} Diagnose
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
                     onClick={() => {
                       setEditing(source);
                       setUsername('admin');
@@ -284,6 +333,30 @@ export function CamerasView() {
                     <span className="ml-auto self-center text-[10px] text-muted-foreground">{result.latencyMs} ms</span>
                   )}
                 </div>
+
+                {diagnosis[source.deviceId] && (
+                  <div className="space-y-1 rounded-md border border-border/70 bg-secondary/30 p-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      ISAPI answers from {source.host}
+                    </p>
+                    {diagnosis[source.deviceId].results.map((item) => (
+                      <div key={item.path} className="flex items-start gap-1.5 text-[10px]">
+                        <span className={cn('mt-0.5 shrink-0 font-bold', item.ok ? 'text-success' : 'text-error')}>
+                          {item.ok ? 'OK' : item.status || 'ERR'}
+                        </span>
+                        <div className="min-w-0">
+                          <code className="block truncate">{item.path}</code>
+                          <span className="block truncate text-muted-foreground">
+                            {item.ok ? item.excerpt || '(empty body)' : item.error}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                    {diagnosis[source.deviceId].results.length === 0 && (
+                      <p className="text-[10px] text-amber-200">{diagnosis[source.deviceId].error}</p>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           );

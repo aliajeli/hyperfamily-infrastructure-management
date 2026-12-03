@@ -1,5 +1,14 @@
 import { Logger } from '@nestjs/common';
-import { buildDigestHeader, parseChannelStatusXml, parseChannelsXml, parseDeviceInfoXml, parseDigestChallenge } from './hikvision-parse';
+import {
+  buildDigestHeader,
+  CHANNEL_CANDIDATES,
+  parseChannelStatusXml,
+  parseChannelsXml,
+  parseDeviceInfoXml,
+  parseDigestChallenge,
+  parseStreamingChannelsXml,
+  type ChannelSource,
+} from './hikvision-parse';
 
 /**
  * Minimal Hikvision ISAPI client.
@@ -28,6 +37,11 @@ export type CameraChannel = {
 };
 
 export type DeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
+
+/** Which endpoint produced the channel list, and what the others answered. */
+export type ChannelDiscovery = { source: ChannelSource; attempted: { path: string; result: string }[] };
+
+export type ChannelResult = { channels: CameraChannel[]; discovery: ChannelDiscovery };
 
 export class HikvisionError extends Error {
   constructor(message: string, readonly kind: 'auth' | 'network' | 'protocol' | 'unsupported') {
@@ -83,23 +97,71 @@ export async function fetchDeviceInfo(host: string, secure: boolean, user: strin
   }
 }
 
-export async function fetchChannels(host: string, secure: boolean, user: string, password: string): Promise<CameraChannel[]> {
-  try {
-    const xml = await isapiGet(host, secure, '/ISAPI/ContentMgmt/InputProxy/channels', user, password);
-    const channels = parseChannelsXml(xml);
-    // Older firmware embeds <online> directly in the listing; keep that signal.
+/**
+ * Read the channel list from whichever ISAPI endpoint this device family answers.
+ *
+ * Credentials are proven separately by `fetchDeviceInfo`, so a 401 here would be
+ * a real error; anything else (404, 403 on an endpoint the model does not offer,
+ * an empty list) means "try the next family". The attempts are returned so the
+ * Cameras page can explain exactly what the device answered instead of showing
+ * an empty card with no reason.
+ */
+export async function fetchChannels(host: string, secure: boolean, user: string, password: string): Promise<ChannelResult> {
+  const attempted: { path: string; result: string }[] = [];
+  let permissionError: HikvisionError | null = null;
+
+  for (const candidate of CHANNEL_CANDIDATES) {
+    let xml: string;
+    try {
+      xml = await isapiGet(host, secure, candidate.path, user, password);
+    } catch (error) {
+      const failure = classify(error);
+      if (failure.kind === 'network') throw failure;
+      if (failure.kind === 'auth') { permissionError = failure; attempted.push({ path: candidate.path, result: 'rejected (auth)' }); continue; }
+      attempted.push({ path: candidate.path, result: failure.message });
+      continue;
+    }
+
+    const channels = candidate.family === 'Camera'
+      ? parseStreamingChannelsXml(xml)
+      : parseChannelsXml(xml, candidate.family);
+    if (!channels.length) {
+      attempted.push({ path: candidate.path, result: 'answered, but listed no channels' });
+      continue;
+    }
+
+    attempted.push({ path: candidate.path, result: `${channels.length} channels` });
     const embedded = channels.some((channel) => channel.online !== null);
-    if (embedded) return channels;
-    const status = await isapiGet(host, secure, '/ISAPI/ContentMgmt/InputProxy/channels/status', user, password)
+    if (embedded || candidate.statusPath === candidate.path) {
+      return { channels, discovery: { source: candidate.family, attempted } };
+    }
+    const status = await isapiGet(host, secure, candidate.statusPath, user, password)
       .then((body) => parseChannelStatusXml(body))
       .catch(() => null);
-    if (!status) return channels.map((channel) => ({ ...channel, online: null }));
-    return channels.map((channel) => {
-      const live = status[channel.id];
-      return { ...channel, online: live ? live.online : null, streaming: live?.streaming };
-    });
+    const withState = status
+      ? channels.map((channel) => {
+          const live = status[channel.id];
+          return { ...channel, online: live ? live.online : null, streaming: live?.streaming };
+        })
+      : channels.map((channel) => ({ ...channel, online: null }));
+    return { channels: withState, discovery: { source: candidate.family, attempted } };
+  }
+
+  if (permissionError) throw permissionError;
+  return { channels: [], discovery: { source: '', attempted } };
+}
+
+/**
+ * Raw ISAPI GET for the diagnostics panel. Returns the status code and a short
+ * excerpt so an unsupported path can be told apart from a wrong password.
+ */
+export async function isapiDiagnose(host: string, secure: boolean, path: string, user: string, password: string) {
+  try {
+    const text = await isapiGet(host, secure, path, user, password);
+    return { path, ok: true, status: 200, excerpt: text.replace(/\s+/g, ' ').slice(0, 240) };
   } catch (error) {
-    throw classify(error);
+    const failure = classify(error);
+    return { path, ok: false, status: failure.kind === 'auth' ? 401 : failure.kind === 'protocol' ? 404 : 0, excerpt: '', error: failure.message };
   }
 }
 

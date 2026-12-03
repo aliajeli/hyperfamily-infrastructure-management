@@ -54,7 +54,20 @@ const CHANNEL_STATUS = `<?xml version="1.0" encoding="UTF-8"?>
   <InputProxyChannelStatus><id>3</id><online>false</online><isStreaming>false</isStreaming></InputProxyChannelStatus>
 </InputProxyChannelStatusList>`;
 
-function startFakeNvr({ withStatus = true } = {}) {
+const DVR_CHANNELS = `<?xml version="1.0" encoding="UTF-8"?>
+<StreamingProxyChannelList version="1.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+  <StreamingProxyChannel><id>1</id><channelName>Loading dock</channelName><enabled>true</enabled></StreamingProxyChannel>
+  <StreamingProxyChannel><id>2</id><channelName>Gate</channelName><enabled>false</enabled></StreamingProxyChannel>
+</StreamingProxyChannelList>`;
+
+const CAMERA_CHANNELS = `<?xml version="1.0" encoding="UTF-8"?>
+<StreamingChannelList version="1.0">
+  <StreamingChannel><id>101</id><channelName>Entrance</channelName><enabled>true</enabled></StreamingChannel>
+  <StreamingChannel><id>102</id><channelName>Entrance sub</channelName><enabled>true</enabled></StreamingChannel>
+</StreamingChannelList>`;
+
+/** family: 'nvr' answers InputProxy, 'dvr' answers StreamingProxy, 'camera' only Streaming. */
+function startFakeNvr({ withStatus = true, family = 'nvr' } = {}) {
   const seen = [];
   const server = http.createServer((request, response) => {
     const uri = request.url.split('?')[0];
@@ -69,11 +82,15 @@ function startFakeNvr({ withStatus = true } = {}) {
     const body =
       uri === '/ISAPI/System/deviceInfo'
         ? DEVICE_INFO
-        : uri === '/ISAPI/ContentMgmt/InputProxy/channels'
+        : family === 'nvr' && uri === '/ISAPI/ContentMgmt/InputProxy/channels'
           ? CHANNELS
-          : uri === '/ISAPI/ContentMgmt/InputProxy/channels/status' && withStatus
+          : family === 'nvr' && uri === '/ISAPI/ContentMgmt/InputProxy/channels/status' && withStatus
             ? CHANNEL_STATUS
-            : null;
+            : family === 'dvr' && uri === '/ISAPI/ContentMgmt/StreamingProxy/channels'
+              ? DVR_CHANNELS
+              : family === 'camera' && uri === '/ISAPI/Streaming/channels'
+                ? CAMERA_CHANNELS
+                : null;
     if (body === null) {
       response.writeHead(404, { 'content-type': 'application/xml' });
       response.end('<ResponseStatus><statusCode>4</statusCode></ResponseStatus>');
@@ -115,7 +132,8 @@ test('ISAPI: a wrong password is reported as an authentication failure', async (
 test('ISAPI: channels take their online state from the status collection', async () => {
   const { server, port, seen } = await startFakeNvr();
   try {
-    const channels = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    const { channels, discovery } = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    assert.equal(discovery.source, 'InputProxy');
     assert.deepEqual(channels.map((channel) => channel.name), ['Front door', 'Warehouse', 'Checkout']);
     assert.deepEqual(channels.map((channel) => channel.online), [true, true, false]);
     assert.deepEqual(channels.map((channel) => channel.streaming), [true, false, false]);
@@ -128,7 +146,7 @@ test('ISAPI: channels take their online state from the status collection', async
 test('ISAPI: firmware without a status collection reports an unknown state, not offline', async () => {
   const { server, port } = await startFakeNvr({ withStatus: false });
   try {
-    const channels = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    const { channels } = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
     assert.equal(channels.length, 3);
     assert.deepEqual(channels.map((channel) => channel.online), [null, null, null]);
   } finally {
@@ -143,4 +161,45 @@ test('ISAPI: a closed port is reported as a network failure, not a credential er
     () => fetchDeviceInfo(`127.0.0.1:${port}`, false, USER, PASSWORD),
     (error) => error.kind === 'network',
   );
+});
+
+// The reported field symptom: the model is detected but no cameras appear.
+// A DVR and a standalone camera answer different documents than an NVR.
+test('ISAPI: a DVR that offers no proxy channel list is read from StreamingProxy', async () => {
+  const { server, port } = await startFakeNvr({ family: 'dvr' });
+  try {
+    const { channels, discovery } = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    assert.equal(discovery.source, 'DVR');
+    assert.deepEqual(channels.map((channel) => channel.name), ['Loading dock', 'Gate']);
+    assert.deepEqual(channels.map((channel) => channel.online), [true, false]);
+    assert.ok(discovery.attempted[0].path.includes('InputProxy'));
+    assert.match(discovery.attempted[0].result, /HTTP 404|no channels/i);
+  } finally {
+    server.close();
+  }
+});
+
+test('ISAPI: a standalone camera is read from the legacy Streaming document', async () => {
+  const { server, port } = await startFakeNvr({ family: 'camera' });
+  try {
+    const { channels, discovery } = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    assert.equal(discovery.source, 'Camera');
+    assert.deepEqual(channels.map((channel) => channel.id), ['101', '102']);
+    assert.equal(channels[0].name, 'Entrance');
+  } finally {
+    server.close();
+  }
+});
+
+test('ISAPI: a device with no channel documents at all reports why, not an empty card', async () => {
+  const { server, port } = await startFakeNvr({ family: 'none' });
+  try {
+    const { channels, discovery } = await fetchChannels(`127.0.0.1:${port}`, false, USER, PASSWORD);
+    assert.equal(channels.length, 0);
+    assert.equal(discovery.source, '');
+    assert.equal(discovery.attempted.length, 3);
+    assert.ok(discovery.attempted.every((item) => item.result.length > 0));
+  } finally {
+    server.close();
+  }
 });

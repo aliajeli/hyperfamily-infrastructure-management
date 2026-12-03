@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from './camera-crypto';
-import { fetchChannels, fetchDeviceInfo, HikvisionError, probeCredentials, type CameraChannel } from './hikvision.client';
+import { fetchChannels, fetchDeviceInfo, HikvisionError, isapiDiagnose, probeCredentials } from './hikvision.client';
 
 type Input = Record<string, unknown>;
 
@@ -26,7 +26,18 @@ export type CameraProbePayload = {
   channels: { id: string; name: string; online: boolean | null; streaming: boolean }[];
   checkedAt: string;
   latencyMs: number | null;
+  /** Which endpoint listed the channels, plus what every other path answered. */
+  discovery: { source: string; attempted: { path: string; result: string }[] };
 };
+
+/** Read-only ISAPI paths shown in the diagnostics panel, in probe order. */
+const DIAGNOSTIC_PATHS = [
+  '/ISAPI/System/deviceInfo',
+  '/ISAPI/ContentMgmt/InputProxy/channels',
+  '/ISAPI/ContentMgmt/InputProxy/channels/status',
+  '/ISAPI/ContentMgmt/StreamingProxy/channels',
+  '/ISAPI/Streaming/channels',
+];
 
 @Injectable()
 export class CamerasService {
@@ -135,6 +146,7 @@ export class CamerasService {
       channels: [],
       checkedAt,
       latencyMs: null,
+      discovery: { source: '', attempted: [] },
     };
     if (!source.host) return { ...base, error: 'No management IP is recorded for this device.', errorKind: 'network' };
     if (!credential?.username || !credential.password_ciphertext) {
@@ -150,21 +162,51 @@ export class CamerasService {
 
     const started = Date.now();
     try {
-      const [info, channels] = await Promise.all([
-        fetchDeviceInfo(source.host, source.secure, credential.username, password),
-        fetchChannels(source.host, source.secure, credential.username, password).catch(() => [] as CameraChannel[]),
-      ]);
+      const info = await fetchDeviceInfo(source.host, source.secure, credential.username, password);
+      const listed = await fetchChannels(source.host, source.secure, credential.username, password);
       return {
         ...base,
         reachable: true,
         deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware },
-        channels: channels.map((channel) => ({ id: channel.id, name: channel.name, online: channel.online, streaming: Boolean(channel.streaming) })),
+        channels: listed.channels.map((channel) => ({ id: channel.id, name: channel.name, online: channel.online, streaming: Boolean(channel.streaming) })),
+        discovery: listed.discovery,
+        error: listed.channels.length ? '' : 'The device answered but listed no channels on any known ISAPI endpoint.',
+        errorKind: listed.channels.length ? '' : 'unsupported',
         latencyMs: Date.now() - started,
       };
     } catch (error) {
       const failure = error instanceof HikvisionError ? error : new HikvisionError('Camera request failed.', 'network');
       return { ...base, error: failure.message, errorKind: failure.kind, latencyMs: Date.now() - started };
     }
+  }
+
+  /**
+   * Ask the device for each known ISAPI document and report what it answered.
+   *
+   * This exists because "the model is detected but no cameras appear" can mean
+   * four different things: the endpoint is not offered, the account lacks the
+   * remote permission, the recorder has no inputs configured, or a newer
+   * firmware moved the document. The raw answers tell them apart immediately.
+   */
+  async diagnose(deviceId: string) {
+    const source = this.listSources().find((item) => item.deviceId === deviceId);
+    if (!source) throw new NotFoundException('Camera host not found.');
+    const credential = this.credentialRow(deviceId);
+    if (!source.host) return { ok: false, error: 'No management IP is recorded for this device.', results: [] };
+    if (!credential?.username || !credential.password_ciphertext) {
+      return { ok: false, error: 'Camera credentials are not configured for this device.', results: [] };
+    }
+    let password: string;
+    try {
+      password = openSecret({ ciphertext: credential.password_ciphertext, iv: credential.password_iv, tag: credential.password_tag });
+    } catch {
+      return { ok: false, error: 'The stored password could not be decrypted. Re-enter the credentials.', results: [] };
+    }
+    const results = [];
+    for (const path of DIAGNOSTIC_PATHS) {
+      results.push(await isapiDiagnose(source.host, source.secure, path, credential.username, password));
+    }
+    return { ok: results.some((item) => item.ok), error: '', results };
   }
 
   /** Probe every camera host in parallel, capped so a slow NVR cannot stall the page. */

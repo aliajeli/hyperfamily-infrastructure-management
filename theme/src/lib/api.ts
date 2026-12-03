@@ -239,7 +239,18 @@ export type CameraProbe = {
   channels: CameraChannel[];
   checkedAt: string;
   latencyMs: number | null;
+  discovery: { source: string; attempted: { path: string; result: string }[] };
 };
+
+export type CameraDiagnostic = {
+  path: string;
+  ok: boolean;
+  status: number;
+  excerpt: string;
+  error?: string;
+};
+
+export type CameraDiagnosis = { ok: boolean; error: string; results: CameraDiagnostic[] };
 
 export type BackupList = {
   items: BackupRecord[];
@@ -358,6 +369,8 @@ export const api = {
     sources: () => request<CameraSource[]>('/api/v1/cameras/sources'),
     probe: (deviceId: string) => request<CameraProbe>(`/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/probe`),
     probeAll: () => request<CameraProbe[]>('/api/v1/cameras/probe', json('POST', {})),
+    diagnose: (deviceId: string) =>
+      request<CameraDiagnosis>(`/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/diagnose`),
     testCredentials: (deviceId: string, username?: string, password?: string) =>
       request<CameraCredentialTest>(
         `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/test`,

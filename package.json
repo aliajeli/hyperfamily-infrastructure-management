@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "description": "HyperFamily LAN infrastructure management platform",
   "scripts": {

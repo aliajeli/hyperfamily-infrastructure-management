@@ -32,6 +32,12 @@ export class CamerasController {
       input.password === undefined ? undefined : String(input.password));
   }
 
+  /** Read-only ISAPI document probe, for when channels do not appear. */
+  @Get('sources/:deviceId/diagnose')
+  diagnose(@Param('deviceId') deviceId: string) {
+    return this.cameras.diagnose(deviceId);
+  }
+
   @Put('sources/:deviceId/credentials')
   saveCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() _req: Request) {
     const input = parseInputObject(body, ['username', 'password']);

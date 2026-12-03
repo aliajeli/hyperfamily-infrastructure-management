@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.4 — Cameras found on DVRs and standalone cameras, plus device diagnostics
+
+### Fixed — "the NVR model is detected but no cameras appear"
+The console only ever asked for `/ISAPI/ContentMgmt/InputProxy/channels`. That
+document belongs to NVRs. A **DVR** answers
+`/ISAPI/ContentMgmt/StreamingProxy/channels` and a **standalone camera** answers
+the legacy `/ISAPI/Streaming/channels`, both of which the device rejected as
+unknown — so a recorder that reported its model perfectly still listed zero
+cameras.
+
+- The channel list is now read from whichever endpoint the device family
+  answers, in order: InputProxy (NVR) → StreamingProxy (DVR) →
+  Streaming/channels (camera). The first answer with at least one channel wins.
+- Each family is parsed with its own element names
+  (`<StreamingProxyChannel>`, `<DVRChannel>`, `<StreamingChannel>`, …) and its own
+  name/id fields (`channelName`, `dvrChannelID`, `videoInputChannelID`).
+- Channel state also understands `<enabled>`, which DVRs use instead of
+  `<online>`.
+- A device that answers but lists nothing now says so, with the reply from every
+  endpoint it tried, instead of rendering an empty card.
+
+### Added — device diagnostics
+- `GET /api/v1/cameras/sources/:deviceId/diagnose` asks the device for
+  `deviceInfo`, `InputProxy/channels`, `InputProxy/channels/status`,
+  `StreamingProxy/channels` and `Streaming/channels` and returns the status and
+  a short excerpt of each reply.
+- The Cameras page gains a **Diagnose** button per device that shows those rows,
+  so an unsupported document, a missing permission and a device with no inputs
+  enabled can be told apart at a glance.
+- `tests/isapi.test.cjs` now runs the client against loopback recorders that
+  behave like an NVR, a DVR and a standalone camera (8 end-to-end tests).
+
 ## 0.7.3 — Working update/install console, fuller ISAPI reads, dependency refresh
 
 ### Fixed — updates and installation
