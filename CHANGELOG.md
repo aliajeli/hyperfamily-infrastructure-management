@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.7.3 — Working update/install console, fuller ISAPI reads, dependency refresh
+
+### Fixed — updates and installation
+- **The Updates page never moved.** It read the status once when Settings opened
+  and then stopped, so pressing Download or Install looked like nothing happened.
+  The page is now its own sub-page (`views/settings/updates.tsx`) that polls while
+  an operation runs, shows a real progress bar with bytes and rate, and reloads
+  itself once when the service returns with the new build.
+- **"Install and restart" was offered at the wrong time.** It was enabled
+  whenever a check reported an available release, but the service refuses to
+  install before a verified download. It is now enabled only after a verified
+  download, and the reason is spelled out on the page.
+- **The `stable` channel was rejected.** Settings offered `develop`, `beta` and
+  `stable`; the service only accepted `main`, so choosing stable returned
+  "Channel must be main, beta or develop". `stable` is now mapped to `main` and
+  the accepted set is documented by `normalizeChannel`.
+- **A production workstation could be offered a prerelease.** Channel selection
+  is now a pure, tested predicate (`releaseMatchesChannel`) so `main` can never
+  match a `-develop.` tag.
+- **Every upstream failure was an opaque HTTP 500.** GitHub being unreachable,
+  a proxy failing, or a DNS error became "Internal server error". They are now
+  reported as 503 with the real, redacted reason.
+- **The update helper could abort on a diagnostic.** `Set-UpdateStatus` called
+  `Get-Process` outside a `try`, so a denied process query ended the installation
+  before it started. Diagnostics can no longer fail an update.
+- The helper script is now resolved from the active release when the service
+  working directory is not the package root.
+- New `GET /api/v1/updates/installed` reports the running build and the active
+  immutable release (version, path, activation time), shown on the page.
+
+### Added — Hikvision ISAPI
+- Channels now take their online state from
+  `GET /ISAPI/ContentMgmt/InputProxy/channels/status`, because the plain channel
+  listing on most firmware carries no `<online>` element. A channel whose state
+  is unknown is reported as unknown (`null`) instead of being shown as offline.
+- `isStreaming` is read as well, and shown as a "live" marker.
+- `POST /api/v1/cameras/sources/:deviceId/test` tests a username/password
+  against the device **before** it is stored. Settings → Camera accounts uses it,
+  so a rejected password is never silently saved; "Save anyway" is still offered
+  for a device that is temporarily offline.
+- New `tests/isapi.test.cjs` runs the real client against a loopback server that
+  performs genuine digest authentication (12 parser tests + 5 end-to-end tests).
+
+### Changed — dependencies
+- `argon2` 0.41.1 → 0.45.2 (the only safe in-major upgrade available; password
+  hashing verified after the change). Every other dependency is already on its
+  newest compatible release; the remaining published majors are held back
+  deliberately — see the dependency matrix in `guideline/PROJECT_HANDOFF.md`.
+
 ## 0.7.2 — Sign-in finally works in the shipped build; settings restructured
 
 ### Fixed

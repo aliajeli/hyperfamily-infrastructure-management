@@ -1,12 +1,17 @@
 import { Logger } from '@nestjs/common';
-import { buildDigestHeader, parseChannelsXml, parseDeviceInfoXml, parseDigestChallenge } from './hikvision-parse';
+import { buildDigestHeader, parseChannelStatusXml, parseChannelsXml, parseDeviceInfoXml, parseDigestChallenge } from './hikvision-parse';
 
 /**
  * Minimal Hikvision ISAPI client.
  *
- * Only two read-only endpoints are used:
+ * Only three read-only endpoints are used:
  *   GET /ISAPI/System/deviceInfo          -> model, serial, firmware
- *   GET /ISAPI/ContentMgmt/InputProxy/channels -> channels attached to an NVR
+ *   GET /ISAPI/ContentMgmt/InputProxy/channels        -> channels of an NVR
+ *   GET /ISAPI/ContentMgmt/InputProxy/channels/status -> live online state
+ *
+ * Firmware that does not publish the status collection simply reports every
+ * channel as `online: null`, which the console renders as "unknown" rather than
+ * inventing a state.
  *
  * Digest authentication is implemented here because the devices never enable
  * Basic auth by default. Requests are strictly limited in time and size, and
@@ -17,7 +22,9 @@ export type CameraChannel = {
   id: string;
   name: string;
   sourceInputPort: string;
-  online: boolean;
+  /** null when this firmware publishes no channel status collection. */
+  online: boolean | null;
+  streaming?: boolean;
 };
 
 export type DeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
@@ -78,10 +85,27 @@ export async function fetchDeviceInfo(host: string, secure: boolean, user: strin
 
 export async function fetchChannels(host: string, secure: boolean, user: string, password: string): Promise<CameraChannel[]> {
   try {
-    return parseChannelsXml(await isapiGet(host, secure, '/ISAPI/ContentMgmt/InputProxy/channels', user, password));
+    const xml = await isapiGet(host, secure, '/ISAPI/ContentMgmt/InputProxy/channels', user, password);
+    const channels = parseChannelsXml(xml);
+    // Older firmware embeds <online> directly in the listing; keep that signal.
+    const embedded = channels.some((channel) => channel.online !== null);
+    if (embedded) return channels;
+    const status = await isapiGet(host, secure, '/ISAPI/ContentMgmt/InputProxy/channels/status', user, password)
+      .then((body) => parseChannelStatusXml(body))
+      .catch(() => null);
+    if (!status) return channels.map((channel) => ({ ...channel, online: null }));
+    return channels.map((channel) => {
+      const live = status[channel.id];
+      return { ...channel, online: live ? live.online : null, streaming: live?.streaming };
+    });
   } catch (error) {
     throw classify(error);
   }
+}
+
+/** Read-only ISAPI request used by the connectivity test in Settings. */
+export async function probeCredentials(host: string, secure: boolean, user: string, password: string): Promise<DeviceInfo> {
+  return fetchDeviceInfo(host, secure, user, password);
 }
 
 function classify(error: unknown): HikvisionError {

@@ -1,6 +1,6 @@
 {
   "name": "hyperfamily-infrastructure-management",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "description": "HyperFamily LAN infrastructure management platform",
   "scripts": {
@@ -10,7 +10,7 @@
     "test": "npm run backend:build && npm run test:unit && npm run test:integration",
     "backend:build": "tsc -p tsconfig.backend.json",
     "backend:start": "node backend-dist/main.js",
-    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs tests/backups.test.cjs tests/restore-verification.test.cjs tests/monitoring.test.cjs tests/dashboard-data.test.cjs tests/dashboard-charts.test.cjs tests/cameras.test.cjs",
+    "test:unit": "node --test --test-concurrency=1 tests/auth.test.cjs tests/database.test.cjs tests/inventory-mutations.test.cjs tests/inventory.test.cjs tests/legacy-database-import.test.cjs tests/updates.test.cjs tests/backups.test.cjs tests/restore-verification.test.cjs tests/monitoring.test.cjs tests/dashboard-data.test.cjs tests/dashboard-charts.test.cjs tests/cameras.test.cjs tests/isapi.test.cjs",
     "test:integration": "node --trace-uncaught --trace-exit --test --test-concurrency=1 tests/http.integration.test.cjs tests/dashboard-http.integration.test.cjs",
     "db:import-legacy": "node scripts/import-legacy-database.cjs",
     "db:verify-backup": "node scripts/verify-backup-recovery.cjs",
@@ -24,7 +24,7 @@
     "@nestjs/core": "^10.4.15",
     "@nestjs/platform-express": "^10.4.15",
     "@nestjs/throttler": "^6.4.0",
-    "argon2": "^0.41.1",
+    "argon2": "^0.45.2",
     "better-sqlite3": "^11.7.0",
     "cookie-parser": "^1.4.7",
     "lucide-react": "^0.468.0",

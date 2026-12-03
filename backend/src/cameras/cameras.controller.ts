@@ -24,6 +24,14 @@ export class CamerasController {
     return this.cameras.probeAll();
   }
 
+  /** Test a password before saving it, or re-test the stored one. */
+  @Post('sources/:deviceId/test')
+  testCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown) {
+    const input = parseInputObject(body, ['username', 'password']);
+    return this.cameras.testCredentials(deviceId, input.username ? String(input.username) : undefined,
+      input.password === undefined ? undefined : String(input.password));
+  }
+
   @Put('sources/:deviceId/credentials')
   saveCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() _req: Request) {
     const input = parseInputObject(body, ['username', 'password']);

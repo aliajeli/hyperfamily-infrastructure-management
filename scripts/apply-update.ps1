@@ -64,10 +64,16 @@ function Write-UpdateLog([string]$Event, [string]$Message, [string]$Detail = '')
 }
 
 function Set-UpdateStatus([string]$State, [string]$Phase, [int]$Percent, [string]$Message) {
+    # Process introspection can be denied even for SYSTEM in hardened setups. A
+    # failure here used to abort the whole installation, which looked like an
+    # installer that silently stopped. Diagnostics must never be fatal.
+    $startedAt = $null
+    $executable = $null
+    try { $process = Get-Process -Id $PID -ErrorAction Stop; $startedAt = $process.StartTime.ToUniversalTime().ToString('o'); $executable = $process.Path } catch { }
     $record = [ordered]@{
         state = $State; version = $ReleaseVersion; packageType = $PackageType
         baseVersion = $BaseVersion; phase = $Phase; percent = $Percent
-        helperPid = $PID; helperStartedAt = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); helperExecutable = (Get-Process -Id $PID).Path; helperLogPath = $LogPath; scheduledTaskName = $ScheduledTaskName; message = (Protect-LogText $Message); updatedAt = [DateTime]::UtcNow.ToString('o')
+        helperPid = $PID; helperStartedAt = $startedAt; helperExecutable = $executable; helperLogPath = $LogPath; scheduledTaskName = $ScheduledTaskName; message = (Protect-LogText $Message); updatedAt = [DateTime]::UtcNow.ToString('o')
     }
     $temporary = $StatusPath + '.tmp'
     [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))

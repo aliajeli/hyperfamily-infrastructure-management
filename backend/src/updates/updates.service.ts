@@ -73,6 +73,26 @@ export function resolveHelperExitState(state: State, exitCode: number | null): S
     updatedAt: new Date().toISOString(), helperPid: undefined };
 }
 
+/**
+ * The console offers `stable`, the updater talks to `main`. Anything else is a
+ * programming error and must be rejected rather than silently defaulted.
+ */
+export function normalizeChannel(value: unknown): Channel {
+  if (value === 'stable') return 'main';
+  if (value !== 'main' && value !== 'beta' && value !== 'develop') {
+    throw new BadRequestException('Channel must be stable, beta or develop.');
+  }
+  return value;
+}
+
+/** Which releases belong to a channel. Production must never see a prerelease. */
+export function releaseMatchesChannel(release: { tag_name: string; prerelease: boolean; draft: boolean }, channel: Channel): boolean {
+  if (release.draft) return false;
+  if (channel === 'main') return !release.prerelease;
+  if (channel === 'beta') return release.prerelease && /beta/i.test(release.tag_name);
+  return release.prerelease && /develop/i.test(release.tag_name);
+}
+
 export function selectUpdatePackage(release: Release, currentVersion: string, deltaInfo?: DeltaInfo): SelectedPackage {
   const full = release.assets.find(asset => asset.name === PAYLOAD);
   if (!full) throw new Error('Selected release has no full update payload.');
@@ -101,7 +121,7 @@ export class UpdatesService {
 
   async check(value: unknown) {
     const channel = this.channel(value);
-    const release = await this.latest(channel);
+    const release = await this.withUpstreamErrors(() => this.latest(channel));
     const currentVersion = this.buildInfo().version;
     if (currentVersion === release.tag_name) return { state: 'current', channel, currentVersion, version: release.tag_name, message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url };
     const selected = await this.packageFor(release, currentVersion);
@@ -114,8 +134,8 @@ export class UpdatesService {
     const channel = this.channel(value);
     this.refreshPersistedState();
     if (this.busy || this.state.state === 'installing') throw new ConflictException('An update operation is already in progress.');
-    const release = await this.latest(channel);
-    const selected = await this.packageFor(release, this.buildInfo().version);
+    const release = await this.withUpstreamErrors(() => this.latest(channel));
+    const selected = await this.withUpstreamErrors(() => this.packageFor(release, this.buildInfo().version));
     const manifestAsset = release.assets.find(asset => asset.name === SUMS);
     if (!manifestAsset) throw new ServiceUnavailableException('Release is missing the checksum manifest.');
     if (selected.totalSize < 1 || selected.totalSize > MAX) throw new ServiceUnavailableException('Update package exceeds the permitted size.');
@@ -142,8 +162,14 @@ export class UpdatesService {
     if (this.state.state !== 'downloaded' || !this.state.downloadedPath || !this.state.version || !this.state.packageType) {
       throw new ConflictException('Download and validate an update package before installing.');
     }
-    const script = join(process.cwd(), 'scripts', 'apply-update.ps1');
-    if (!existsSync(script)) throw new ServiceUnavailableException('Update helper is missing.');
+    // The helper must come from the active release, otherwise a running service
+    // could re-apply an older script than the one it was installed with.
+    const scriptCandidates = [
+      join(process.cwd(), 'scripts', 'apply-update.ps1'),
+      join(process.cwd(), '..', '..', 'releases', String(this.state.version), 'scripts', 'apply-update.ps1')
+    ];
+    const script = scriptCandidates.find((candidate) => existsSync(candidate));
+    if (!script) throw new ServiceUnavailableException('The update helper script is missing from this installation. Reinstall from the setup package.');
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const logDirectory = join(this.updateRoot, 'logs');
     mkdirSync(logDirectory, { recursive: true });
@@ -241,21 +267,59 @@ export class UpdatesService {
     } finally { this.busy = false; }
   }
 
+  /**
+   * Network and TLS failures must reach the operator as an explanation, not as
+   * an opaque 500. Nest turns anything that is not an HttpException into
+   * "Internal server error", which hid offline workstations and proxies.
+   */
+  private async withUpstreamErrors<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException || error instanceof ConflictException) throw error;
+      const message = redactSensitiveText(error instanceof Error ? error.message : String(error));
+      throw new ServiceUnavailableException('The update channel could not be reached: ' + message);
+    }
+  }
+
   private async latest(channel: Channel): Promise<Release> {
     const response = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=100', {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HyperFamily-Infrastructure-Updater' }
     });
     if (!response.ok) throw new ServiceUnavailableException('GitHub Releases returned HTTP ' + response.status + '.');
     const all = await response.json() as Release[];
-    const candidates = all.filter(release => !release.draft && (channel === 'main'
-      ? !release.prerelease
-      : channel === 'beta' ? release.prerelease && /beta/i.test(release.tag_name)
-      : release.prerelease && /develop/i.test(release.tag_name)));
+    // `main` must never be satisfied by a develop prerelease; ordering alone is
+    // enough to surface a develop build on a production workstation otherwise.
+    const candidates = all.filter((release) => releaseMatchesChannel(release, channel));
     candidates.sort((left, right) => Date.parse(right.published_at ?? right.created_at) - Date.parse(left.published_at ?? left.created_at));
     if (!candidates.length) throw new ServiceUnavailableException('No published ' + channel + ' release found.');
     const latest = candidates[0];
     if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(latest.tag_name) || latest.tag_name.includes('..')) throw new ServiceUnavailableException('The release tag is not a safe version identifier.');
     return latest;
+  }
+
+  /**
+   * The active release, read from the manifest the versioned installer writes.
+   * The backend runs inside `<installRoot>/releases/<version>`, so the manifest
+   * lives two levels above the working directory. Every candidate is validated
+   * before use; a missing manifest simply reports `null`.
+   */
+  installedReleases() {
+    const current = this.buildInfo();
+    const candidates = [
+      join(process.cwd(), 'active-release.json'),
+      join(process.cwd(), '..', '..', 'active-release.json'),
+      join(this.dataRoot, 'active-release.json')
+    ];
+    for (const manifestPath of candidates) {
+      if (!existsSync(manifestPath)) continue;
+      try {
+        const active = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: string; path?: string; activatedAtUtc?: string };
+        if (!active.version) continue;
+        return { current: current.version, active: { version: active.version, path: active.path ?? '', activatedAtUtc: active.activatedAtUtc ?? '' } };
+      } catch { /* try the next candidate */ }
+    }
+    return { current: current.version, active: null };
   }
 
   private async asset(url: string) {
@@ -267,8 +331,7 @@ export class UpdatesService {
   }
 
   private channel(value: unknown): Channel {
-    if (value !== 'main' && value !== 'beta' && value !== 'develop') throw new BadRequestException('Channel must be main, beta or develop.');
-    return value;
+    return normalizeChannel(value);
   }
 
   private buildInfo(): { version: string; commitSha: string } {

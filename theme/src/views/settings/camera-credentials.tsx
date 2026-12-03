@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { api, isUnauthorized, type CameraProbe, type CameraSource } from '@/lib/api';
+import { api, isUnauthorized, type CameraCredentialTest, type CameraProbe, type CameraSource } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -24,6 +24,7 @@ export function CameraCredentials() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [testResult, setTestResult] = useState<CameraCredentialTest | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -48,13 +49,29 @@ export function CameraCredentials() {
     setError('');
   };
 
-  const save = async (source: CameraSource) => {
+  /**
+   * A wrong NVR password is stored just as readily as a correct one, so it is
+   * tested against the device before saving. Only a password the device accepts
+   * (or a deliberate "save anyway") becomes the stored value.
+   */
+  const save = async (source: CameraSource, force = false) => {
     setBusy(source.deviceId);
     setError('');
+    setTestResult(null);
     try {
+      if (!force) {
+        const test = await api.cameras.testCredentials(source.deviceId, username.trim(), password);
+        if (!test.ok) {
+          setTestResult(test);
+          // A network failure is not a credential problem: saving cannot help.
+          if (test.errorKind === 'network') setError(`${source.deviceName}: ${test.error}`);
+          return;
+        }
+      }
       await api.cameras.saveCredentials(source.deviceId, username.trim(), password);
       setEditing(null);
       setPassword('');
+      setTestResult(null);
       await load();
       const probe = await api.cameras.probe(source.deviceId);
       setProbes((current) => ({ ...current, [source.deviceId]: probe }));
@@ -171,8 +188,22 @@ export function CameraCredentials() {
                       </Button>
                     </div>
                     <p className="text-[10px] text-muted-foreground sm:col-span-3">
-                      Saving immediately tests the device. The password is encrypted with the local service key and is never sent back to this page.
+                      Save tests the device first and only stores a password it accepts. The password is encrypted with the local service key and is never sent back to this page.
                     </p>
+                    {testResult && !testResult.ok && (
+                      <div className="rounded-md border border-amber-400/30 bg-amber-400/10 p-2 text-[10px] text-amber-200 sm:col-span-3">
+                        <p className="font-semibold">The device did not accept these credentials: {testResult.error}</p>
+                        <div className="mt-1.5 flex gap-2">
+                          <Button size="xs" variant="outline" onClick={() => void save(source, true)} disabled={rowBusy}>
+                            Save anyway
+                          </Button>
+                          <Button size="xs" variant="ghost" onClick={() => setTestResult(null)}>Keep editing</Button>
+                        </div>
+                        <p className="mt-1 text-amber-200/70">
+                          Saving a password the device rejects leaves the Cameras page reporting an authentication failure.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -360,6 +360,68 @@ minification.
   returned 401 for every endpoint, which is the condition that now renders the
   sign-in card.
 
+## 6h. Update console, ISAPI coverage and the dependency matrix (0.7.3)
+
+### Why "update / install" felt broken
+1. `views/settings-view.tsx` read `updates/status` once on mount and never again.
+   The themed shell has no update poller (the legacy `src/App.tsx` does), so after
+   Download or Install the screen stayed frozen on its first snapshot.
+   Fixed by `views/settings/updates.tsx`: polls every 2 s while
+   `downloading|installing|completed`, renders a progress bar with bytes and rate,
+   gives up with a clear message after 8 min, and reloads once on `completed`.
+2. The Install button was enabled from a *check* result, but `startInstall()`
+   requires `state === 'downloaded'`. It is now gated on the verified download.
+3. The channel list offered `stable` while the service only accepted
+   `main`; `normalizeChannel` maps it and rejects everything else.
+4. Channel matching was an inline filter with no test. It is now
+   `releaseMatchesChannel`, covered by unit tests, so `main` cannot match a
+   `-develop.` tag.
+5. Upstream failures (GitHub unreachable, DNS, proxy) surfaced as HTTP 500
+   "Internal server error" because Nest maps unknown errors that way.
+   `withUpstreamErrors` converts them to 503 with the redacted cause.
+6. `scripts/apply-update.ps1` called `Get-Process` inside `Set-UpdateStatus`
+   without a `try`. A denied process query would abort the helper before the
+   first phase. Diagnostics are now non-fatal.
+7. `apply-update.ps1` is resolved from `cwd` or the active release, so the helper
+   is found when the service does not run from the package root.
+
+### Hikvision ISAPI coverage
+| Endpoint | Purpose | Read-only |
+| --- | --- | --- |
+| `/ISAPI/System/deviceInfo` | model, serial, firmware | yes |
+| `/ISAPI/ContentMgmt/InputProxy/channels` | channel ids and names | yes |
+| `/ISAPI/ContentMgmt/InputProxy/channels/status` | online / isStreaming | yes |
+
+Digest auth only (the devices do not enable Basic), 6 s timeout, 512 KB body cap,
+`redirect: 'error'`, and TLS verification is skipped only for the device's own
+self-signed certificate. `online` is `boolean | null`; `null` means the firmware
+publishes no status collection and the UI shows `?` rather than a false alarm.
+`tests/isapi.test.cjs` exercises this against a loopback server that performs
+real digest authentication.
+
+### Dependency matrix (disclosure owed since 0.7.0)
+Both manifests are on the newest release that their peer ranges allow; the only
+available in-major upgrade was applied.
+
+| Package | Installed | Newest | Decision |
+| --- | --- | --- | --- |
+| argon2 | 0.45.2 | 0.45.2 | **upgraded** from 0.41.1; hash/verify re-tested |
+| better-sqlite3 | 11.10.0 | 13.2.0 | held: native rebuild, DB-gate risk |
+| @nestjs/{common,core,platform-express} | 10.4.22 | 12.6.3 | held: two majors |
+| react / react-dom (legacy app) | 18.3.1 | 19.3.1 | held: theme already runs React 19 |
+| vite (root) | 6.4.6 | 8.4.1 | held: theme builds on its own Vite 7 |
+| typescript | 5.7.3 | 7.0.2 | held |
+| recharts | 2.15.4 | 3.11.3 | held: chart API changed |
+| lucide-react | 0.468.0 | 1.87.0 | held: icon renames |
+| @types/{node,react,react-dom,better-sqlite3} | current | newer | held with their runtime |
+
+Theme workspace (`theme/`, React 19.2 + Vite 7.3.8 + Tailwind 4.1.13, 12
+`@radix-ui/*`, cva, clsx, tailwind-merge, `@tabler/icons-react`, recharts 2.15.4,
+lucide-react 0.544): every Radix package, tailwind, cva, clsx, tailwind-merge and
+tabler is already newest. Held: `vite` 8, `typescript` 7, `recharts` 3,
+`lucide-react` 1, `@vitejs/plugin-react` 6 — all breaking majors that would put
+the shared single-file build at risk for no functional gain.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

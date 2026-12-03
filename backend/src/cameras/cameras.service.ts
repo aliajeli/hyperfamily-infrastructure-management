@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from './camera-crypto';
-import { fetchChannels, fetchDeviceInfo, HikvisionError, type CameraChannel } from './hikvision.client';
+import { fetchChannels, fetchDeviceInfo, HikvisionError, probeCredentials, type CameraChannel } from './hikvision.client';
 
 type Input = Record<string, unknown>;
 
@@ -23,7 +23,7 @@ export type CameraProbePayload = {
   error: string;
   errorKind: '' | HikvisionError['kind'];
   deviceInfo: { model: string; serial: string; firmware: string } | null;
-  channels: { id: string; name: string; online: boolean }[];
+  channels: { id: string; name: string; online: boolean | null; streaming: boolean }[];
   checkedAt: string;
   latencyMs: number | null;
 };
@@ -85,6 +85,36 @@ export class CamerasService {
     return { deviceId, hasCredentials: Boolean(username && sealed.ciphertext) };
   }
 
+  /**
+   * Test a password against the device without storing it, so the operator can
+   * learn that it is wrong before it becomes the saved value. When `password`
+   * is omitted the currently stored password is tested instead.
+   */
+  async testCredentials(deviceId: string, username?: string, password?: string): Promise<{ ok: boolean; error: string; errorKind: '' | HikvisionError['kind']; deviceInfo: { model: string; serial: string; firmware: string } | null; latencyMs: number | null }> {
+    const source = this.listSources().find((item) => item.deviceId === deviceId);
+    if (!source) throw new NotFoundException('Camera host not found.');
+    const stored = this.credentialRow(deviceId);
+    const resolvedUser = username?.trim() || stored?.username || '';
+    let resolvedPassword = password;
+    if (resolvedPassword === undefined || resolvedPassword === '') {
+      if (!stored?.password_ciphertext) return { ok: false, error: 'Camera credentials are not configured for this device.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
+      try {
+        resolvedPassword = openSecret({ ciphertext: stored.password_ciphertext, iv: stored.password_iv, tag: stored.password_tag });
+      } catch {
+        return { ok: false, error: 'The stored password could not be decrypted. Re-enter the credentials.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
+      }
+    }
+    if (!source.host) return { ok: false, error: 'No management IP is recorded for this device.', errorKind: 'network', deviceInfo: null, latencyMs: null };
+    const started = Date.now();
+    try {
+      const info = await probeCredentials(source.host, source.secure, resolvedUser, resolvedPassword);
+      return { ok: true, error: '', errorKind: '', deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware }, latencyMs: Date.now() - started };
+    } catch (error) {
+      const failure = error instanceof HikvisionError ? error : new HikvisionError('Camera request failed.', 'network');
+      return { ok: false, error: failure.message, errorKind: failure.kind, deviceInfo: null, latencyMs: Date.now() - started };
+    }
+  }
+
   clearCredentials(deviceId: string) {
     this.db.connection.prepare('DELETE FROM camera_credentials WHERE device_id = ?').run(deviceId);
     return { deviceId, hasCredentials: false };
@@ -128,7 +158,7 @@ export class CamerasService {
         ...base,
         reachable: true,
         deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware },
-        channels: channels.map((channel) => ({ id: channel.id, name: channel.name, online: channel.online })),
+        channels: channels.map((channel) => ({ id: channel.id, name: channel.name, online: channel.online, streaming: Boolean(channel.streaming) })),
         latencyMs: Date.now() - started,
       };
     } catch (error) {

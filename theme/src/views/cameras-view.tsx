@@ -144,8 +144,9 @@ export function CamerasView() {
       )}
 
       <div className="rounded-lg border border-indigo-400/30 bg-indigo-400/10 px-3 py-2 text-[11px] text-indigo-200">
-        Channels are read live from each NVR with Hikvision ISAPI (read-only: device info and proxy channel list).
-        Nothing is recorded from the video stream and no snapshot is downloaded.
+        Channels and their online state are read live from each NVR with Hikvision ISAPI (read-only: device info, the
+        proxy channel list and the channel status collection). Nothing is recorded from the video stream and no snapshot
+        is downloaded. Passwords are entered in <b>Settings → Camera accounts</b>.
       </div>
 
       {loading && sources.length === 0 && (
@@ -218,15 +219,34 @@ export function CamerasView() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-muted-foreground">
                       <span>Channels</span>
-                      <span>{result.channels.filter((channel) => channel.online).length}/{result.channels.length} online</span>
+                      <span>
+                        {result.channels.filter((channel) => channel.online === true).length}/{result.channels.length} online
+                        {result.channels.some((channel) => channel.online === null) ? ' · status not published' : ''}
+                      </span>
                     </div>
                     <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
                       {result.channels.map((channel) => (
                         <div key={channel.id} className="flex items-center gap-2 rounded border border-border/60 px-2 py-1">
-                          <span className={cn('grid size-5 place-items-center rounded-full', channel.online ? 'bg-success/15 text-success' : 'bg-secondary text-muted-foreground')}>
-                            {channel.online ? <IconCheck className="size-3" /> : <IconX className="size-3" />}
+                          <span
+                            className={cn(
+                              'grid size-5 place-items-center rounded-full',
+                              channel.online === true
+                                ? 'bg-success/15 text-success'
+                                : channel.online === null
+                                  ? 'bg-secondary text-muted-foreground'
+                                  : 'bg-error/15 text-error',
+                            )}
+                          >
+                            {channel.online === true ? (
+                              <IconCheck className="size-3" />
+                            ) : channel.online === null ? (
+                              <span className="text-[10px] font-bold">?</span>
+                            ) : (
+                              <IconX className="size-3" />
+                            )}
                           </span>
                           <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{channel.name}</span>
+                          {channel.streaming && <span className="text-[9px] font-semibold uppercase text-success">live</span>}
                           <span className="text-[10px] text-muted-foreground">CH {channel.id}</span>
                         </div>
                       ))}

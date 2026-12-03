@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 
 // The source is TypeScript; the tests load the compiled backend output.
 const { sealSecret, openSecret } = require('../backend-dist/cameras/camera-crypto.js');
-const { parseChannelsXml, parseDeviceInfoXml, buildDigestHeader, parseDigestChallenge } = require('../backend-dist/cameras/hikvision-parse.js');
+const { parseChannelsXml, parseDeviceInfoXml, buildDigestHeader, parseDigestChallenge, parseChannelStatusXml } = require('../backend-dist/cameras/hikvision-parse.js');
 
 test('camera secrets round-trip and never store plaintext', () => {
   const sealed = sealSecret('Hik12345');
@@ -97,4 +97,37 @@ test('digest challenge is parsed and the response header is well formed', () => 
   assert.match(header, /uri="\/ISAPI\/System\/deviceInfo"/);
   assert.match(header, /response="[0-9a-f]{32}"/);
   assert.match(header, /qop=auth/);
+});
+
+test('the channel status collection reports live online state per channel', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<InputProxyChannelStatusList>
+  <InputProxyChannelStatus>
+    <id>1</id>
+    <online>true</online>
+    <isStreaming>true</isStreaming>
+  </InputProxyChannelStatus>
+  <InputProxyChannelStatus>
+    <id>2</id>
+    <online>false</online>
+    <isStreaming>false</isStreaming>
+  </InputProxyChannelStatus>
+</InputProxyChannelStatusList>`;
+  const status = parseChannelStatusXml(xml);
+  assert.deepEqual(status['1'], { online: true, streaming: true });
+  assert.deepEqual(status['2'], { online: false, streaming: false });
+});
+
+test('the plain channel listing never invents an online state', () => {
+  const xml = `<InputProxyChannelList>
+  <InputProxyChannel><id>1</id><name>Front door</name><srcInputPort>1</srcInputPort></InputProxyChannel>
+</InputProxyChannelList>`;
+  const channels = parseChannelsXml(xml);
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].name, 'Front door');
+  assert.equal(channels[0].online, null, 'absence of an online element is not an offline verdict');
+});
+
+test('a firmware without the status collection is parsed as an empty map', () => {
+  assert.deepEqual(parseChannelStatusXml('<ResponseStatus><statusCode>4</statusCode></ResponseStatus>'), {});
 });

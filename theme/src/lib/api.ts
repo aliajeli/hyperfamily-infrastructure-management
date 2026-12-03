@@ -180,6 +180,27 @@ export type UpdateStatus = {
   packageType?: 'delta' | 'full';
   baseVersion?: string;
   releaseUrl?: string;
+  transferredBytes?: number;
+  totalBytes?: number;
+  bytesPerSecond?: number;
+  downloadedPath?: string;
+};
+
+export type UpdateCheck = {
+  state: 'current' | 'available';
+  channel: string;
+  currentVersion: string;
+  version: string;
+  message: string;
+  size: number;
+  packageType: 'delta' | 'full' | null;
+  baseVersion?: string;
+  releaseUrl: string;
+};
+
+export type InstalledRelease = {
+  current: string;
+  active: { version: string; path: string; activatedAtUtc: string } | null;
 };
 
 export type BackupRecord = {
@@ -199,7 +220,15 @@ export type CameraSource = {
   hasCredentials: boolean;
 };
 
-export type CameraChannel = { id: string; name: string; online: boolean };
+export type CameraChannel = { id: string; name: string; online: boolean | null; streaming?: boolean };
+
+export type CameraCredentialTest = {
+  ok: boolean;
+  error: string;
+  errorKind: '' | 'auth' | 'network' | 'protocol' | 'unsupported';
+  deviceInfo: { model: string; serial: string; firmware: string } | null;
+  latencyMs: number | null;
+};
 
 export type CameraProbe = {
   source: CameraSource;
@@ -329,6 +358,11 @@ export const api = {
     sources: () => request<CameraSource[]>('/api/v1/cameras/sources'),
     probe: (deviceId: string) => request<CameraProbe>(`/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/probe`),
     probeAll: () => request<CameraProbe[]>('/api/v1/cameras/probe', json('POST', {})),
+    testCredentials: (deviceId: string, username?: string, password?: string) =>
+      request<CameraCredentialTest>(
+        `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/test`,
+        json('POST', { ...(username ? { username } : {}), ...(password !== undefined ? { password } : {}) }),
+      ),
     saveCredentials: (deviceId: string, username: string, password: string) =>
       request<{ deviceId: string; hasCredentials: boolean }>(
         `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/credentials`,
@@ -341,11 +375,9 @@ export const api = {
       ),
   },
   updates: {
-    check: (channel: string) =>
-      request<{ state: string; channel: string; currentVersion: string; version: string; message: string; size: number; packageType: 'delta' | 'full' | null; releaseUrl: string }>(
-        `/api/v1/updates/check?channel=${encodeURIComponent(channel)}`,
-      ),
+    check: (channel: string) => request<UpdateCheck>(`/api/v1/updates/check?channel=${encodeURIComponent(channel)}`),
     status: () => request<UpdateStatus>('/api/v1/updates/status'),
+    installed: () => request<InstalledRelease>('/api/v1/updates/installed'),
     download: (channel: string) => request<UpdateStatus>(`/api/v1/updates/download?channel=${encodeURIComponent(channel)}`, json('POST')),
     install: () => request<UpdateStatus>('/api/v1/updates/install', json('POST')),
   },

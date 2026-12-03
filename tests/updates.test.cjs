@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage } = require('../backend-dist/updates/updates.service');
+const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage, normalizeChannel, releaseMatchesChannel } = require('../backend-dist/updates/updates.service');
 const { createScheduledTaskXml, deleteWindowsScheduledTask, launchWindowsScheduledTask } = require('../backend-dist/updates/windows-update-task');
 const { existsSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -189,4 +189,22 @@ test('bounds updater logs and rotates the previous log before appending', () => 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('the console channel "stable" is the production channel "main"', () => {
+  assert.equal(normalizeChannel('stable'), 'main');
+  assert.equal(normalizeChannel('develop'), 'develop');
+  assert.throws(() => normalizeChannel('nightly'), /stable, beta or develop/);
+});
+
+test('a production workstation is never offered a prerelease', () => {
+  const developRelease = { tag_name: '0.7.2-develop.47080593031', prerelease: true, draft: false };
+  const productionRelease = { tag_name: '0.6.3', prerelease: false, draft: false };
+  const draftRelease = { tag_name: '0.6.4', prerelease: false, draft: true };
+  assert.equal(releaseMatchesChannel(developRelease, 'main'), false);
+  assert.equal(releaseMatchesChannel(productionRelease, 'main'), true);
+  assert.equal(releaseMatchesChannel(draftRelease, 'main'), false);
+  assert.equal(releaseMatchesChannel(developRelease, 'develop'), true);
+  assert.equal(releaseMatchesChannel(developRelease, 'beta'), false);
+  assert.equal(releaseMatchesChannel({ tag_name: '0.7.0-beta.1', prerelease: true, draft: false }, 'beta'), true);
 });
