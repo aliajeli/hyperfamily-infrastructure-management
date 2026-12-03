@@ -43,6 +43,19 @@
 - New `tests/isapi.test.cjs` runs the real client against a loopback server that
   performs genuine digest authentication (12 parser tests + 5 end-to-end tests).
 
+### Fixed — release pipeline
+- The Windows workflows had been failing at payload staging since the previous
+  interface was added to the payload: `src/` is tracked but `dist/` is
+  git-ignored, so CI never had the bundle to copy. CI now builds both the legacy
+  interface and the theme and asserts both outputs exist.
+- The committed lockfile was generated from a Linux-only install, so
+  `npm install` on Windows never fetched `@rollup/rollup-win32-x64-msvc` and the
+  theme build died with `MODULE_NOT_FOUND`. The lockfile is regenerated and every
+  workflow now installs with `npm ci`.
+- Staging copies production `node_modules` with `robocopy` (deep trees and
+  junctions) and verifies the payload before any installer step runs; build and
+  test failures surface a readable annotation instead of a bare exit code.
+
 ### Changed — dependencies
 - `argon2` 0.41.1 → 0.45.2 (the only safe in-major upgrade available; password
   hashing verified after the change). Every other dependency is already on its

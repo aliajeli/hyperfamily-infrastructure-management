@@ -422,6 +422,34 @@ tabler is already newest. Held: `vite` 8, `typescript` 7, `recharts` 3,
 `lucide-react` 1, `@vitejs/plugin-react` 6 — all breaking majors that would put
 the shared single-file build at risk for no functional gain.
 
+## 6i. Release pipeline defects found and fixed (0.7.3)
+
+Three independent faults had been failing `Windows Service Validation` on every
+`develop` push. All are fixed and the workflow is green end to end (fix commit
+`185e85d`, release `0.7.3-develop.47090524403`).
+
+1. **`dist/` does not exist on CI.** `.gitignore` excludes `dist/`, and the
+   legacy interface served at `/legacy` is built from `src/` into `dist/`. The
+   staging step copied `dist/*`, so it threw `Cannot find path ...\dist`. Both
+   Windows workflows now run `npm run build` and assert `dist/index.html`.
+2. **The lockfile was Linux-only.** It had been written by an install performed
+   in this sandbox, so it recorded only `@rollup/rollup-linux-*`. On Windows,
+   `npm install` therefore never fetched `@rollup/rollup-win32-x64-msvc` and
+   `npm run build` failed with `MODULE_NOT_FOUND` inside rollup. The lockfile is
+   regenerated (338 packages, all four rollup Windows packages present) and all
+   workflows use `npm ci`.
+3. **Diagnosis was impossible from here.** `gh run view --log` fails against
+   `results-receiver`, so a bare "exit code 1" was all the evidence available.
+   Every build and test step now echoes its output inside a group and emits a
+   `::error title=...` annotation containing the failing command or the last
+   lines of output. This is how the two faults above were found; keep the pattern
+   for new steps.
+
+Staging now copies `node_modules` with `robocopy` (`/E /R:2 /W:2`, exit < 8 is
+success) and verifies the payload (`HyperFamily.Service.exe`, `runtime/node.exe`,
+`backend-dist/main.js`, `wwwroot/index.html`, `wwwroot/legacy/index.html`,
+`0001_core.sql`, `scripts/apply-update.ps1`) before the installer runs.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
