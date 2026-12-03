@@ -1,0 +1,223 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  IconActivity,
+  IconArrowLeft,
+  IconBuildingWarehouse,
+  IconDeviceDesktop,
+  IconNetwork,
+  IconPencil,
+  IconPhone,
+  IconTrash,
+} from '@tabler/icons-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Chart } from '@/components/chart';
+import { api, type HistorySample } from '@/lib/api';
+import { useConsole } from '@/state/use-console';
+import { cn } from '@/lib/utils';
+
+const LATENCY_DAYS = 1;
+
+export function BranchView({ branchId, tab }: { branchId: string; tab?: string }) {
+  const { branches, devices, navigate, deleteBranch } = useConsole();
+  const [history, setHistory] = useState<HistorySample[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [activeTab, setActiveTab] = useState(tab ?? 'overview');
+
+  const branch = branches.find((item) => item.id === branchId);
+  const branchDevices = useMemo(() => devices.filter((device) => device.branch === branch?.name), [devices, branch]);
+  const router = branchDevices.find((device) => device.type.toLowerCase() === 'router');
+  const contacts = branchDevices.filter((device) => ['checkout', 'pos', 'client'].includes(device.type.toLowerCase()));
+
+  useEffect(() => {
+    if (!router) {
+      setHistory([]);
+      return;
+    }
+    let cancelled = false;
+    api.monitoring.history(router.id, LATENCY_DAYS)
+      .then((rows) => !cancelled && setHistory(rows))
+      .catch(() => !cancelled && setHistory([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  if (!branch) {
+    return (
+      <Card>
+        <CardContent className="space-y-2 p-6 text-center text-sm">
+          <p className="font-semibold">This branch is no longer registered.</p>
+          <Button size="sm" onClick={() => navigate({ page: 'Branches' })}>Back to branches</Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const latency = history.map((sample) => sample.latency_ms).filter((value): value is number => value !== null);
+  const latest = history.length ? history[history.length - 1]?.latency_ms ?? null : null;
+  const average = latency.length ? Math.round(latency.reduce((sum, value) => sum + value, 0) / latency.length) : null;
+  const peak = latency.length ? Math.max(...latency) : null;
+  const gaps = history.filter((sample) => sample.latency_ms === null).length;
+
+  const runCheck = async () => {
+    setChecking(true);
+    try {
+      const ids = branchDevices.filter((device) => device.ip.trim()).map((device) => device.id);
+      if (ids.length && router) {
+        await api.monitoring.check(ids);
+        setHistory(await api.monitoring.history(router.id, LATENCY_DAYS));
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="iconSm" onClick={() => navigate({ page: 'Branches' })} aria-label="Back"><IconArrowLeft className="size-4" /></Button>
+          <span className="grid size-9 place-items-center rounded-lg bg-primary/15 text-primary"><IconBuildingWarehouse className="size-5" /></span>
+          <div>
+            <h2 className="text-base font-semibold leading-tight">{branch.name}</h2>
+            <p className="text-[11px] text-muted-foreground">{branch.warehouseId || 'No warehouse id'} · {branchDevices.length} devices</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => void runCheck()} disabled={checking}>
+            <IconActivity className="size-4" /> {checking ? 'Checking…' : 'Run ICMP check'}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => navigate({ page: 'BranchEditor', branchId: branch.id })}><IconPencil className="size-4" /> Edit</Button>
+          <Button variant="destructive" size="sm" onClick={() => void deleteBranch(branch)}><IconTrash className="size-4" /> Delete</Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          { label: 'Ping', value: latest === null ? '—' : `${latest} ms` },
+          { label: 'Average', value: average === null ? '—' : `${average} ms` },
+          { label: 'Peak', value: peak === null ? '—' : `${peak} ms` },
+          { label: 'No reply', value: gaps },
+        ].map((kpi) => (
+          <Card key={kpi.label}>
+            <CardContent className="p-3">
+              <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{kpi.label}</p>
+              <p className="text-lg font-bold">{kpi.value}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="equipment">Equipment</TabsTrigger>
+          <TabsTrigger value="history">Ping history</TabsTrigger>
+          <TabsTrigger value="contacts">Contacts</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="mt-3">
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <div><CardTitle>Router latency</CardTitle><CardDescription>Measured ICMP round-trip, last {LATENCY_DAYS} day</CardDescription></div>
+                <Badge variant="secondary">{latency.length} samples</Badge>
+              </CardHeader>
+              <CardContent className="pt-2">
+                {latency.length > 1
+                  ? <div className="h-40"><Chart data={latency} /></div>
+                  : <p className="py-10 text-center text-xs text-muted-foreground">Not enough samples yet. Run a check to start the series.</p>}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><div><CardTitle>Contact details</CardTitle><CardDescription>Branch management and escalation</CardDescription></div></CardHeader>
+              <CardContent className="space-y-2 pt-3 text-xs">
+                {[
+                  { label: 'Manager', value: branch.manager, phone: branch.managerPhone },
+                  { label: 'Deputy', value: branch.deputy, phone: branch.deputyPhone },
+                ].map((row) => (
+                  <div key={row.label} className="flex items-center justify-between rounded-md border border-border/70 bg-secondary/40 px-2.5 py-2">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{row.label}</p>
+                      <p className="font-semibold">{row.value || '—'}</p>
+                    </div>
+                    <span className="flex items-center gap-1 text-[11px] text-muted-foreground"><IconPhone className="size-3.5" />{row.phone || '—'}</span>
+                  </div>
+                ))}
+                <div className="rounded-md border border-border/70 bg-secondary/40 px-2.5 py-2">
+                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Links</p>
+                  <div className="mt-1 space-y-1">
+                    {branch.links.filter(Boolean).length === 0 && <p className="text-[11px] text-muted-foreground">No links recorded.</p>}
+                    {branch.links.filter(Boolean).map((link) => (
+                      <p key={link} className="truncate text-[11px] text-primary underline">{link}</p>
+                    ))}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="equipment" className="mt-3">
+          <Card>
+            <CardHeader><div><CardTitle>Assigned equipment</CardTitle><CardDescription>Devices registered to this branch</CardDescription></div><Badge variant="secondary">{branchDevices.length}</Badge></CardHeader>
+            <CardContent className="grid gap-2 pt-3 sm:grid-cols-2 xl:grid-cols-3">
+              {branchDevices.map((device) => (
+                <div key={device.id} className="flex items-center gap-2 rounded-lg border border-border bg-secondary/30 p-2.5">
+                  <span className="grid size-7 place-items-center rounded-md bg-primary/15 text-primary"><IconDeviceDesktop className="size-4" /></span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold">{device.name}</p>
+                    <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
+                  </div>
+                  <Badge variant={device.status === 'Online' ? 'success' : device.status === 'Maintenance' ? 'info' : 'warning'}>{device.status}</Badge>
+                </div>
+              ))}
+              {branchDevices.length === 0 && <p className="col-span-full py-6 text-center text-xs text-muted-foreground">No devices assigned yet.</p>}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="history" className="mt-3">
+          <Card>
+            <CardHeader><div><CardTitle>Ping history</CardTitle><CardDescription>Every stored router sample, newest last</CardDescription></div><Badge variant="secondary">{history.length}</Badge></CardHeader>
+            <CardContent className="pt-3">
+              <div className="max-h-64 space-y-1 overflow-y-auto pr-1 text-[11px]">
+                {history.slice().reverse().map((sample, index) => (
+                  <div key={index} className="flex items-center justify-between rounded border border-border/60 px-2 py-1">
+                    <span className="text-muted-foreground">{new Date(sample.checked_at).toLocaleString()}</span>
+                    <span className={cn('font-semibold', sample.latency_ms === null ? 'text-amber-300' : 'text-emerald-300')}>
+                      {sample.latency_ms === null ? 'no reply' : `${sample.latency_ms} ms`}
+                    </span>
+                  </div>
+                ))}
+                {history.length === 0 && <p className="py-6 text-center text-muted-foreground">No samples stored for this router.</p>}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="contacts" className="mt-3">
+          <Card>
+            <CardHeader><div><CardTitle>Checkout and client endpoints</CardTitle><CardDescription>Devices used by branch staff</CardDescription></div><Badge variant="secondary">{contacts.length}</Badge></CardHeader>
+            <CardContent className="grid gap-2 pt-3 sm:grid-cols-2">
+              {contacts.map((device) => (
+                <div key={device.id} className="flex items-center gap-2 rounded-lg border border-border bg-secondary/30 p-2.5">
+                  <span className="grid size-7 place-items-center rounded-md bg-indigo-400/10 text-indigo-300"><IconNetwork className="size-4" /></span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold">{device.name}</p>
+                    <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
+                  </div>
+                  <Badge variant={device.status === 'Online' ? 'success' : 'warning'}>{device.status}</Badge>
+                </div>
+              ))}
+              {contacts.length === 0 && <p className="col-span-full py-6 text-center text-xs text-muted-foreground">No checkout, POS or client devices registered.</p>}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

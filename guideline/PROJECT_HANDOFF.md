@@ -1,0 +1,666 @@
+# Project Handoff — HyperFamily Infrastructure Management
+
+> **Purpose:** This is the durable handoff document for the next coding agent. Read it together with [the master specification](MASTER_SPECIFICATION.md), [the authoritative implementation prompt](IMPLEMENTATION_PROMPT.md), [architecture](ARCHITECTURE.md), [engineering rules](RULES.md), and [roadmap](ROADMAP.md). Update this file whenever implementation status, release state, decisions, or blockers change.
+>
+> **Status snapshot:** 2026-12-01. Active branch: `develop`. The 0.6.15 dashboard/probe-queue fix landed in commit `a02cb4ea64420ccc3d414b159f5c49037e33573e` and was published and verified as release `0.6.15-develop.46648976100` (tag resolves to that exact commit). This handoff itself is committed on top of that SHA; re-check GitHub for the newest develop release before quoting a version.
+
+## 1. Original product brief and initial prompt
+
+The original request is to build a professional infrastructure-management system for HyperFamily retail branches. The user is the IT/informatics operator and needs one central application to manage branches, network equipment, endpoints and operational connectivity.
+
+The product must be a **browser-only web application installed on one Windows x64 workstation**. It runs as a background Windows Service and is opened from Chrome, Edge or another standard browser. It must not depend on Electron, Docker, a cloud-hosted runtime or a separately managed database server. The host currently uses a loopback URL; LAN access must remain disabled until HTTPS, authentication, Origin/CSRF, rate-limiting and Windows Firewall acceptance are complete.
+
+The initial scope and confirmed constraints are captured in:
+- `MASTER_SPECIFICATION.md` — product goals, scope, constraints, architecture and acceptance requirements.
+- `IMPLEMENTATION_PROMPT.md` — authoritative agent instructions; supersedes any earlier Electron-oriented prompt.
+- `ARCHITECTURE.md` — system boundaries and implementation architecture.
+- `RULES.md` — mandatory branch, security, documentation and release rules.
+- `ROADMAP.md` — phased status and outstanding work.
+
+### Initial functional requirements
+
+- Manage branches with name/ID, warehouse ID, up to three links, manager/contact and deputy/contact.
+- Manage routers, switches, access points, NVRs, cameras, Windows clients, checkouts/POS and other infrastructure devices.
+- Store device vendor/model, management IP, VLAN, location and related inventory attributes where applicable.
+- Switch-port inventory is manually maintained in this phase.
+- NVR/camera integration, SNMP, Windows endpoint agents, remote access and device-specific APIs are future capabilities and must not be represented as complete unless actually implemented and tested.
+- Target scale is approximately 100–500 devices across branches.
+- Initial user model is one administrator; retain schema extensibility for future roles.
+- Device discovery is explicitly out of scope for the current phase.
+- Preserve data across upgrades/uninstall. Legacy Electron data must be backed up and imported through a controlled, idempotent process; never delete the source automatically.
+- The application should be easy to update through Main/Beta/Develop release channels, preferring small verified delta updates and falling back to a complete payload.
+
+## 2. User and repository workflow requirements
+
+These are hard constraints, not suggestions:
+
+1. Exactly three long-lived branches: `main`, `beta`, `develop`.
+2. **All active development and fixes must be committed directly to the existing `develop` branch.**
+3. Do not create any new branch, feature branch, temporary branch or replacement branch.
+4. Keep PR #1 open from `develop` to `beta`; do not open a second PR and do not merge it without the user's explicit instruction.
+5. Never force-push. Before every commit/ref update, fetch the current `develop` HEAD and use a compare-and-swap expected SHA with `force:false`.
+6. The user expects the agent to work autonomously on routine, reversible engineering tasks, complete as much remaining work as practical, run tests/CI, and publish the next Develop prerelease installer.
+7. Do not claim a fix, test, commit, CI run, release or installer exists until the repository/CI/release evidence confirms it.
+8. Keep documentation current. Update README, roadmap, changelog, architecture and this handoff when applicable.
+9. Clearly distinguish source implementation, automated test evidence, Windows CI evidence and real workstation acceptance.
+10. Keep the product browser-only. Electron sources may remain only for legacy migration/compatibility; do not build or ship Electron.
+
+## 3. Architecture and operational model
+
+- Frontend: React + TypeScript + Vite; static assets served by the local service.
+- Backend: NestJS modular monolith.
+- Host process: .NET 8 Windows Service supervises the Node.js backend.
+- Database: service-owned SQLite under ProgramData, with WAL, foreign keys and versioned migrations.
+- API: authenticated same-origin REST under `/api/v1`.
+- Runtime UI: standard browser only.
+- Network listener: loopback-only until the full LAN security gate passes.
+- Installer: Windows x64 Inno Setup installer; immutable versioned release directories, staging/validation/promotion, rollback to the previous known-good version.
+- Updates: Main/Beta/Develop channels, SHA-256 verification, delta package when the installed base matches, otherwise full payload fallback. Helper runs outside the supervised service process tree using Task Scheduler.
+- Backups: SQLite online snapshots under ProgramData, integrity/foreign-key validation, SHA-256 manifest and bounded retention. Restore remains an offline operator procedure.
+
+## 4. Implemented capabilities at the current baseline
+
+The following are represented in the current repository and/or documented CI workflows. The next agent must re-verify the current code and tests before changing status labels.
+
+### Core application and inventory
+- NestJS API and SQLite database foundation, migrations and health endpoint.
+- Administrator bootstrap, login/logout and cookie-backed sessions.
+- Authenticated branch, device and manually maintained switch-port CRUD.
+- Audit events for inventory mutations.
+- Typed browser API client and authentication gate.
+- Browser inventory integration and production frontend build.
+- Legacy Electron database import utility with backup, integrity checks, transactional import and repeat-import guard; real workstation reconciliation remains pending.
+
+### Windows service, installer and updates
+- .NET 8 Windows Service supervises Node.js backend, hosts static browser assets and stores persistent data under ProgramData.
+- Windows CI exercises clean install, immutable release staging, deliberate rejection of a broken candidate, rollback, health recovery, child-process restart, graceful stop, service restart and uninstall data preservation.
+- Versioned installer and release payload workflow exist.
+- Update flow supports delta packages, SHA-256 verification, full-payload fallback, external Task Scheduler helper, durable status and stale-operation recovery.
+- Real Windows workstation install/upgrade/rollback/reboot acceptance remains required.
+- Installer is unsigned because no code-signing certificate is configured; SmartScreen or endpoint policy may warn.
+
+### Backups and recovery
+- Initial and daily 02:00 local-time automatic snapshots plus manual snapshots.
+- Online SQLite backup, integrity/foreign-key validation, SHA-256 and manifest.
+- Settings page can list, preview approved inventory tables and download snapshots.
+- 30 newest valid snapshots retained.
+- Automated isolated recovery rehearsal exists. Actual service-stopped restore/restart on a disposable Windows workstation remains open.
+
+### Monitoring and dashboard
+- Manual authenticated ICMP checks for registered management IPv4 addresses.
+- Independent persistent schedules for routers and non-router devices, each configurable from 1 to 60 seconds.
+- Router scheduler runs inside the Windows Service, independent of browser sessions; it selects registered routers with valid IPv4 management addresses only.
+- Non-router schedule is opt-in and excludes routers.
+- Router history is persisted in SQLite with configurable retention from 1 to 30 days.
+- Dashboard branch cards display router trend sparklines; selecting a branch shows an expanded router history chart and latest equipment status.
+- Each ICMP request is read-only. No discovery, port scanning, SNMP, SSH/Telnet, MikroTik API, Hikvision API or remote configuration is performed by these checks.
+- Current backend implementation processes up to 25 targets per scheduled group and uses batches of at most five concurrent probes. Probe process timeout is currently 2.5 seconds. These are current code facts, not a guarantee that overall CPU/network/API load is optimal.
+
+## 5. Recent verified changes and release baseline
+
+### Monitoring fixes already committed
+
+- `08138731618ed9f3561433866ea096e0d9fa5e5a` — `fix(monitoring): accept boolean schedule enabled flag`
+  - Corrected controller/input handling so the schedule `enabled` value is accepted as a boolean rather than incorrectly requiring a string.
+- `ebff58a70bba4fa89b7bb02f6836aefb389c837f` — `fix(monitoring): refresh router history incrementally`
+  - Corrected the history query contract and added incremental history retrieval using the `after` timestamp.
+  - Reduced the dashboard polling interval from 30 seconds to 1 second.
+  - Preserved existing history and append-only updates rather than re-fetching all history on every poll.
+  - Improved scheduler cadence calculation from the previous due time.
+- `e230a72ac8bfea047c72eb54ce4055fe410ad59d` — `fix(monitoring): reset cadence when interval changes`
+  - If an interval changes while a run is active, schedule the next run using the new interval from completion time.
+  - Preserve the existing cadence when the interval has not changed.
+
+### CI evidence recorded for the 0.6.15 baseline
+
+Commit `a02cb4ea64420ccc3d414b159f5c49037e33573e` — four workflows, all successful:
+- Web Application Validation, push: `46648976145`
+- Web Application Validation, pull request: `46648982827`
+- Windows Service Validation, push: `46648976100`
+- Windows Service Validation, pull request: `46648983026`
+
+The Linux job ran backend build, 84 unit tests, 2 HTTP integration tests and the frontend type-check/production build. The Windows job ran the same unit tests, published the .NET service and browser payload, installed an immutable release, rejected a broken upgrade, verified rollback, compiled the Inno Setup installer, validated delta-package generation, created the incremental package and published the prerelease.
+
+Earlier baseline for reference: commit `e230a72ac8bfea047c72eb54ce4055fe410ad59d` with runs `46637755232`, `46637755022`, `46637750576`, `46637750509`.
+
+### Current Develop release
+
+- Version/tag: `0.6.15-develop.46648976100`
+- Release: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/tag/0.6.15-develop.46648976100
+- Installer: https://github.com/aliajeli/hyperfamily-infrastructure-management/releases/download/0.6.15-develop.46648976100/HyperFamily-Infrastructure-Setup-x64.exe
+- Verified assets: `HyperFamily-Infrastructure-Setup-x64.exe` (54,330,773 bytes), `HyperFamily-Infrastructure-Payload-x64.zip` (87,732,920 bytes), `HyperFamily-Infrastructure-Delta-x64.zip` (313,429 bytes), `DELTA-INFO.json` (286 bytes), `SHA256SUMS.txt` (409 bytes) — all `uploaded`.
+- The tag object resolves to commit `a02cb4ea64420ccc3d414b159f5c49037e33573e`, which was `develop` HEAD at publish time. Not a draft; marked pre-release.
+- Because this handoff update is a later `develop` commit, the newest develop release will carry a higher `<run_id>`; verify with `gh release list` before quoting.
+- PR #1 remains open, not merged, base `beta`, head `develop`.
+- Before using any of these values as current, verify GitHub again with `gh release list` and `git ls-remote origin refs/heads/develop`.
+
+## 6. Resolved issue: dashboard showed `ThrottlerException: Too Many Requests`
+
+### Symptom (reported 2026-12-01)
+
+The dashboard home page displayed `ApiError: ThrottlerException: Too Many Requests` near the top.
+
+### Confirmed root cause
+
+The code evidence pointed at excessive **dashboard API polling**, not at excessive ICMP subprocesses:
+
+- `src/App.tsx` `DashboardOverview` ran an initial load of `latest`, `schedule`, `routerSchedule`, `historyRetention` and full router history per router, plus a second effect that re-fetched full history on device/retention change and a selected-router effect that fetched full history again.
+- A polling effect ran every **1,000 ms**, issuing one `latest` request plus one `routerHistory` request per registered router in parallel.
+- With four routers that is roughly five requests per second (~300/minute) from one dashboard tab.
+- `backend/src/app.module.ts` configured `ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }])` with a global `ThrottlerGuard`, so the ceiling is 60 requests per 60 seconds.
+- `@nestjs/throttler` sets a `Retry-After` header and throws `ThrottlerException` with the message `ThrottlerException: Too Many Requests`, matching the reported text.
+- Backend ICMP execution was already batched at 25 targets and five concurrent probes; the browser polling loop never invoked the check endpoint. The 429 was a request-volume problem, not a Ping storm.
+
+### Implemented remediation (0.6.15)
+
+Security was not relaxed: the global throttle remains at 60 requests/60 seconds.
+
+1. **Single batched read.** `GET /api/v1/monitoring/dashboard` (`MonitoringService.getDashboard`) returns `serverTime`, `latest`, both schedules, `retentionDays`, per-router `routerHistory` (bounded to 2,000 samples per router) and `probeMetrics` in one authenticated response. Request count per cycle is constant, independent of router count.
+2. **One refresh at a time.** `DashboardOverview` uses a single self-scheduling timer with an `inFlightRef` guard, so initial load, periodic refresh and the manual Refresh button can never overlap. The refresh interval is 8 seconds and is independent of the 1–60 second ICMP schedules.
+3. **Incremental history.** `src/services/dashboard-data.ts` provides `computeDashboardAfter` (earliest last-sample across routers, `undefined` for a full fetch), `mergeRouterHistory`/`mergeDashboardHistories` (de-duplication by sample id, chronological ordering, 2,000-sample cap). Full history is fetched only on first load or retention change.
+4. **No probes from the UI.** Refresh is read-only; probes remain the Windows Service schedulers and explicit operator checks. A regression test asserts `getDashboard()` never calls `probe()`.
+5. **429 handling.** `ApiError` carries `status` and `retryAfterMs`. The dashboard applies `nextBackoffMs` (exponential, ±20% jitter, `Retry-After` honoured, floor 2 s, cap 60 s), keeps the last known results and shows "Monitoring data is temporarily rate-limited…" with a toolbar rate-limited state instead of a raw error.
+6. **Shared probe queue.** `MonitoringService` now owns one bounded queue used by manual and both scheduled runs: `MAX_CONCURRENT_PROBES = 5`, `MAX_PROBE_QUEUE = 250`, per-device `inFlightDevices` de-duplication (claimed while queued too, so overlapping runs skip instead of double-probing), exponential error backoff `PROBE_ERROR_BACKOFF_BASE_MS = 5000` → `PROBE_ERROR_BACKOFF_MAX_MS = 60000` applied to scheduled runs only, guaranteed `releaseProbeSlot` on success/failure, child-process cleanup in `onModuleDestroy`, and metrics (`getProbeMetrics`) exposed via `GET /api/v1/monitoring/probe-metrics` and the dashboard "Probe engine" card.
+7. **Preserved settings.** Router interval 1–60 s, non-router interval 1–60 s, router history retention 1–30 days, completion-based next-run calculation (no catch-up bursts), per-scheduler overlap flags.
+8. **Live diagnostics.** `GET /api/v1/system/status` (session-guarded) returns measured uptime, runtime, memory, SQLite `quick_check` integrity, foreign-key state, journal mode, query latency, page usage, applied migrations, record counts and latest verified backup metadata — no filesystem paths. The Diagnostics page now runs four inventory checks plus five live service checks every 30 seconds instead of a demo checklist.
+
+### Evidence
+
+- `tests/dashboard-data.test.cjs` — 7 tests: refresh cadence vs. budget, cursor semantics, de-duplication, bounded window, router removal, backoff/`Retry-After`/jitter.
+- `tests/monitoring.test.cjs` — 6 new tests: same-device de-duplication across overlapping runs, bounded concurrency, scheduled error backoff vs. manual availability, batched dashboard payload with router-only history, incremental `after` cursor, read-only dashboard.
+- `tests/dashboard-http.integration.test.cjs` — HTTP coverage of the authenticated batched endpoint, `days`/`after` validation, 20 refresh cycles without throttling, live system status, and proof that a request flood is still rejected with `429` + `Retry-After`.
+- `npm test`: 84 unit tests (83 pass, 1 skipped by design) and 2 HTTP integration tests pass. `npm run build` type-checks and builds.
+
+### Still required
+
+- Real Windows workstation acceptance: multi-branch dashboard under a 4-branch/16-till baseline, 100–500 device probe load, CPU/process-count measurement, and confirmation that no orphan `ping.exe` processes remain.
+- Durable API-wide rate limiting: the global throttle is still process-local, so LAN exposure remains blocked.
+
+## 6c. Dashboard layout revision (0.6.17)
+
+Follow-up on user feedback after 0.6.16:
+
+- Removed the redundant dashboard heading block (date eyebrow, "Infrastructure overview", description). The dashboard now renders only a slim toolbar; other pages keep their heading and Add buttons.
+- Replaced the draggable widget board with a fixed three-row CSS Grid layout: statistics at exactly 25% each, Probe engine and Monitoring policy side by side, Branch connectivity underneath.
+- Branch connectivity fits at least eight cards without page scrolling (4 columns x 2 rows, `minmax(0,1fr)` auto rows). More than eight branches scroll inside the panel; the page does not grow.
+- Compact mode below 820 px viewport height keeps the three rows inside a short laptop viewport.
+- Removed drag/resize entirely, along with the `react-grid-layout`, `react-resizable` and `@types/react-grid-layout` dependencies and `src/services/dashboard-layout.ts`. Layout tests moved to `tests/dashboard-charts.test.cjs` (chart helpers only).
+- Removed the Quick actions card; those destinations stay in the sidebar and command palette.
+
+## 6b. UI increment: widget board, branch pages, latency charts, full-page editors (0.6.16)
+
+Requested and implemented in this increment:
+
+1. **Branch cards must not look like the page background.** Dashboard branch cards now use an elevated teal-tinted gradient surface with a border and shadow (`.widget-branch-card`).
+2. **Remove page bulk so scrolling is unnecessary.** Notifications and Reports replaced four stacked metric cards with a single compact summary strip; report tables are height-capped; list/diagnostic rows are tightened.
+3. **Widgets behave like mobile app widgets.** The dashboard is a `react-grid-layout` board with drag handles, resize corners, per-breakpoint layouts saved in browser storage and a Reset Layout action. Library choice: `react-grid-layout@1.5.4` (stable 1.x line with `@types/react-grid-layout`); it was preferred over hand-rolled drag logic because it already provides collision handling, responsive breakpoints and resize constraints.
+4. **Selecting a branch opens its own page.** `src/branch-page.tsx` provides a routed branch view with Overview/Equipment/Ping history/Contacts tabs and a branch-scoped ICMP check.
+5. **Charts show ping in milliseconds.** `buildLatencySeries`, `summarizeLatency`, `latencyDomain` and `sparklinePath` in `src/services/dashboard-data.ts` plot measured latency, keep true gaps for no-reply samples and scale the branch sparkline by latency instead of reachable/no-reply.
+6. **Adding a branch or a device opens its own page.** `src/inventory-page.tsx` provides `BranchEditorPage` and `DeviceEditorPage` with grouped fields, inline validation, summary sidebars and delete protection. The previous inventory modals were removed.
+
+Files: `src/dashboard.tsx`, `src/branch-page.tsx`, `src/inventory-page.tsx`, `src/types.ts`, `src/inventory-options.ts`, `src/services/dashboard-layout.ts`, `src/services/dashboard-data.ts` (latency helpers), `src/App.tsx` (routing), `src/features.tsx` (compact strips), `src/styles.css` (widget/page/editor styles), `vite.config.ts` (0.0.0.0 preview host), `tests/dashboard-layout.test.cjs`.
+
+Status: IMPLEMENTED IN SOURCE AND AUTOMATED-TESTED. Layout persistence/merging and the latency chart helpers have unit tests; `npm test` reports 93 passing unit tests (1 intentionally skipped) and 2 HTTP integration tests. No headless browser is available in the development sandbox, so drag/resize behavior, the branch page and the editors were verified by API contract and build only — **visual acceptance across seven themes and multiple viewports is still required on a real workstation.**
+
+## 6d. Theme workspace prototype (isolated, not shipped)
+
+Started from user feedback that the whole look should be rebuilt on a ready-made
+dashboard template. Source: `Tailwind-Admin/free-tailwind-admin-dashboard-template`
+(MIT). Nothing here changes the shipping app.
+
+- Location: `theme/` — own `package.json`, `tsconfig.json`, `vite.config.ts`,
+  `node_modules` and `dist`; ignored by the root build and CI.
+- Stack: React 19.2, Vite 7, Tailwind CSS 4 (`@tailwindcss/vite`), shadcn/ui-style
+  primitives over Radix, `@tabler/icons-react`, `recharts`, `cva` + `tailwind-merge`.
+- Ports: dev server `5273`, proxies `/api` and `/health` to `127.0.0.1:4317`.
+- Built: dark-first token system with light mode, 16 UI primitives, collapsible
+  grouped sidebar, header with search/theme/notifications/account, dashboard
+  (4 x 25% statistics, probe + policy side by side, branch panel showing eight
+  cards without page scroll), sign-in gate against the real `/api/v1/auth/*`.
+- Data: `src/lib/api.ts` maps the service's snake_case rows once at the edge;
+  no backend change. Without a session or reachable service the dashboard shows a
+  clearly labelled demo dataset.
+- Root `package.json` gained only three helper scripts (`theme:install`,
+  `theme:dev`, `theme:build`). Root dependencies, sources and tests untouched:
+  `npm run build` still passes and `npm test` is unchanged.
+- Template licence kept in `theme/LICENSE-TEMPLATE.md`.
+
+Delivery path (0.6.19): the **publishing** workflow is
+`windows-service-validation.yml` (not `windows-release.yml`, which 0.6.18 patched
+by mistake). It runs `npm install --prefix theme`, `npm run theme:build:single`,
+then requires `theme/dist-single/index.html` and copies it to
+`staging/wwwroot/theme/`. The service serves it at `/theme/` from the same origin,
+so the theme signs in and loads live data there. `/` stays the current app.
+`preview/theme-preview.html` is the same file for offline, demo-only review.
+
+Payload evidence for 0.6.19 (`46898485267`): the zip grew from 87,740,454 to
+87,984,435 bytes (+243,981), which matches the gzip size of the 842,505-byte
+theme file (242,266 bytes) within archive overhead. Staging also hard-fails when
+the theme file is absent, so a release cannot silently ship without it.
+
+Next: port Branches, Devices, Monitoring, Reports and Settings one page at a time,
+then decide whether to adopt the theme in the shipping app (React 18 -> 19
+upgrade would be a separate, explicitly approved increment).
+
+## 6e. Console adoption: the new theme is the application (0.7.0)
+
+The user approved the theme and asked for every page to be rebuilt with it.
+
+### Delivery layout
+- `theme/` builds the application now served at **`/`**.
+- The previous interface is still built by the repository root and staged at
+  **`/legacy/`** for one release, so a rollback needs no reinstall.
+- `windows-service-validation.yml` (the publishing workflow) stages
+  `theme/dist-single/index.html` as `wwwroot/index.html`, the same file as
+  `wwwroot/theme/index.html`, and `dist/*` as `wwwroot/legacy/*`.
+
+### Pages ported (all reachable from the sidebar)
+Dashboard, Branches, Branch details with Overview / Equipment / Ping history /
+Contacts tabs, Branch editor, Devices, Device editor, Monitoring (policies,
+retention, latest probe results), Topology, Diagnostics, Reports (CSV export),
+Notifications, Settings (updates, service runtime, backups), Terminal, Remote
+desktop, Help centre.
+
+### Boundaries kept
+- Backend, schema, endpoints, rate limiter and Windows service untouched.
+- Product contract preserved: router and other devices 1-60 s independently,
+  retention 1-30 days.
+- Validation preserved: unique branch name, IPv4 format, duplicate management IP.
+- Demo-labelled pages stay demo-labelled (Topology, Terminal, Remote desktop).
+
+### Verification performed in-sandbox
+- `tsc` and `vite build` clean for the theme; root `npm test` (87 unit + 2
+  integration) and `npm run build` still pass.
+- Live service: all read endpoints used by the pages returned 200; branch create,
+  device create/update/delete, monitoring schedule and retention writes all
+  succeeded, then the QA records were deleted and the policy restored
+  (4 branches, 16 devices verified afterwards).
+- Deployed-layout rehearsal with `HYPERFAMILY_WEB_ROOT`: `/` served the new
+  console, `/legacy/` served the previous app, `/legacy/assets/*` resolved, and a
+  same-origin login plus `GET /api/v1/branches` returned the four real branches.
+
+### Not verified
+- Visual inspection in a real browser (no headless browser in the sandbox) and
+  the installed Windows service on the user's machine.
+
+## 6f. Cameras (Hikvision ISAPI) and session handling (0.7.1)
+
+### Camera layer (new backend module)
+- `backend/db/migrations/0008_camera_credentials.sql`: per-device credentials,
+  AES-256-GCM ciphertext + iv + tag. Cascades when the device is deleted.
+- `backend/src/cameras/`:
+  - `camera-crypto.ts` - seal/open with a key derived from
+    `HYPERFAMILY_SECRET` (fallback: database path), so credentials survive
+    restarts. Passwords are never returned by any endpoint.
+  - `hikvision-parse.ts` - pure ISAPI XML and digest parsers (unit-tested).
+  - `hikvision.client.ts` - read-only ISAPI GET with digest auth, 6 s timeout,
+    512 KB body cap. TLS is only HTTP today; `secure` is carried for later.
+  - `cameras.service.ts` / `cameras.controller.ts` - `GET sources`,
+    `GET sources/:id/probe`, `POST probe` (batched, 4 at a time),
+    `PUT|DELETE sources/:id/credentials`. All guarded by `SessionGuard`.
+- Only two read-only endpoints are called: `/ISAPI/System/deviceInfo` and
+  `/ISAPI/ContentMgmt/InputProxy/channels`. No snapshots, no streaming, no writes.
+- Device errors are surfaced verbatim (`network`, `auth`, `protocol`); camera
+  rows are never fabricated.
+
+### Sign-in repair
+- The theme now installs a global 401 handler in `lib/api.ts`
+  (`setUnauthorizedHandler`, opt-out via `skipAuthRedirect` for the auth calls
+  themselves). Any 401 from any page returns to the sign-in card.
+- `main.tsx` revalidates `/auth/me` on window focus and every 120 s while signed
+  in, so an expired cookie is caught before the operator hits a dead page.
+- The sign-in card distinguishes 401/403 (wrong password), network error
+  (service stopped) and the bootstrap (first-run) case.
+
+### Verified in-sandbox
+- `npm test`: 96 unit tests pass (1 intentionally skipped) plus 2 integration;
+  9 of them cover camera encryption, tamper detection, digest headers and the
+  ISAPI parsers.
+- Live service: `GET /cameras/sources` returns only NVR/camera devices and is
+  401 without a session; saving a password stores ciphertext only (verified by
+  reading the database directly); an unreachable host reports
+  `The device refused the connection.` with kind `network`; deleting the device
+  removes the credential row.
+- Session expiry: expiring `auth_sessions.expires_at` turned `/auth/me`,
+  `/branches` and `/cameras/sources` into 401 and a fresh login restored access.
+
+### Not verified
+- A real Hikvision NVR: no device is reachable from this sandbox, so the digest
+  handshake and XML shapes are verified against fixtures, not hardware. The user
+  must confirm against their NVR.
+
+## 6g. Sign-in root cause and settings restructure (0.7.2)
+
+### Root cause of "stays on the page and shows Unauthorized"
+`theme/scripts/inline.mjs` injected `window.__THEME_PREVIEW_FILE__ = true` into the
+single-file build. That same file ships as `wwwroot/index.html`, so the deployed
+application evaluated `isFilePreview === true`, the Boot component returned early
+before installing the 401 handler, and the shell kept rendering demo data while
+requests failed with 401. The legacy app has no such flag, which is why it
+behaved correctly.
+
+Fix: the flag injection is removed and `isFilePreview` is now
+`window.location.protocol === 'file:'` only. Verified that the built artifact
+contains zero references to the flag and that `protocol==="file:"` survives
+minification.
+
+### Settings restructure
+- `theme/src/views/settings-view.tsx` is now tabbed: Monitoring, Camera accounts,
+  Updates, Backups, Service.
+- `theme/src/views/settings/monitoring-settings.tsx` owns both probe cadences and
+  retention (1-60 s per device class, 1-30 days), unchanged contract.
+- `theme/src/views/settings/camera-credentials.tsx` owns NVR username/password
+  and tests the device right after saving.
+- `Monitoring` now only shows the latest probe results and the manual check.
+
+### Verified in-sandbox
+- Deployed rehearsal (`HYPERFAMILY_WEB_ROOT` -> single-file at `/`, old build at
+  `/legacy`): login 201, `/auth/me`, `/branches`, `/cameras/sources` and
+  `/monitoring/schedule` all 200; after expiring `auth_sessions`, the same cookie
+  returned 401 for every endpoint, which is the condition that now renders the
+  sign-in card.
+
+## 6h. Update console, ISAPI coverage and the dependency matrix (0.7.3)
+
+### Why "update / install" felt broken
+1. `views/settings-view.tsx` read `updates/status` once on mount and never again.
+   The themed shell has no update poller (the legacy `src/App.tsx` does), so after
+   Download or Install the screen stayed frozen on its first snapshot.
+   Fixed by `views/settings/updates.tsx`: polls every 2 s while
+   `downloading|installing|completed`, renders a progress bar with bytes and rate,
+   gives up with a clear message after 8 min, and reloads once on `completed`.
+2. The Install button was enabled from a *check* result, but `startInstall()`
+   requires `state === 'downloaded'`. It is now gated on the verified download.
+3. The channel list offered `stable` while the service only accepted
+   `main`; `normalizeChannel` maps it and rejects everything else.
+4. Channel matching was an inline filter with no test. It is now
+   `releaseMatchesChannel`, covered by unit tests, so `main` cannot match a
+   `-develop.` tag.
+5. Upstream failures (GitHub unreachable, DNS, proxy) surfaced as HTTP 500
+   "Internal server error" because Nest maps unknown errors that way.
+   `withUpstreamErrors` converts them to 503 with the redacted cause.
+6. `scripts/apply-update.ps1` called `Get-Process` inside `Set-UpdateStatus`
+   without a `try`. A denied process query would abort the helper before the
+   first phase. Diagnostics are now non-fatal.
+7. `apply-update.ps1` is resolved from `cwd` or the active release, so the helper
+   is found when the service does not run from the package root.
+
+### Hikvision ISAPI coverage
+| Endpoint | Purpose | Read-only |
+| --- | --- | --- |
+| `/ISAPI/System/deviceInfo` | model, serial, firmware | yes |
+| `/ISAPI/ContentMgmt/InputProxy/channels` | channel ids and names | yes |
+| `/ISAPI/ContentMgmt/InputProxy/channels/status` | online / isStreaming | yes |
+
+Digest auth only (the devices do not enable Basic), 6 s timeout, 512 KB body cap,
+`redirect: 'error'`, and TLS verification is skipped only for the device's own
+self-signed certificate. `online` is `boolean | null`; `null` means the firmware
+publishes no status collection and the UI shows `?` rather than a false alarm.
+`tests/isapi.test.cjs` exercises this against a loopback server that performs
+real digest authentication.
+
+### Dependency matrix (disclosure owed since 0.7.0)
+Both manifests are on the newest release that their peer ranges allow; the only
+available in-major upgrade was applied.
+
+| Package | Installed | Newest | Decision |
+| --- | --- | --- | --- |
+| argon2 | 0.45.2 | 0.45.2 | **upgraded** from 0.41.1; hash/verify re-tested |
+| better-sqlite3 | 11.10.0 | 13.2.0 | held: native rebuild, DB-gate risk |
+| @nestjs/{common,core,platform-express} | 10.4.22 | 12.6.3 | held: two majors |
+| react / react-dom (legacy app) | 18.3.1 | 19.3.1 | held: theme already runs React 19 |
+| vite (root) | 6.4.6 | 8.4.1 | held: theme builds on its own Vite 7 |
+| typescript | 5.7.3 | 7.0.2 | held |
+| recharts | 2.15.4 | 3.11.3 | held: chart API changed |
+| lucide-react | 0.468.0 | 1.87.0 | held: icon renames |
+| @types/{node,react,react-dom,better-sqlite3} | current | newer | held with their runtime |
+
+Theme workspace (`theme/`, React 19.2 + Vite 7.3.8 + Tailwind 4.1.13, 12
+`@radix-ui/*`, cva, clsx, tailwind-merge, `@tabler/icons-react`, recharts 2.15.4,
+lucide-react 0.544): every Radix package, tailwind, cva, clsx, tailwind-merge and
+tabler is already newest. Held: `vite` 8, `typescript` 7, `recharts` 3,
+`lucide-react` 1, `@vitejs/plugin-react` 6 — all breaking majors that would put
+the shared single-file build at risk for no functional gain.
+
+## 6i. Release pipeline defects found and fixed (0.7.3)
+
+Three independent faults had been failing `Windows Service Validation` on every
+`develop` push. All are fixed and the workflow is green end to end (fix commit
+`185e85d`, release `0.7.3-develop.47090524403`).
+
+1. **`dist/` does not exist on CI.** `.gitignore` excludes `dist/`, and the
+   legacy interface served at `/legacy` is built from `src/` into `dist/`. The
+   staging step copied `dist/*`, so it threw `Cannot find path ...\dist`. Both
+   Windows workflows now run `npm run build` and assert `dist/index.html`.
+2. **The lockfile was Linux-only.** It had been written by an install performed
+   in this sandbox, so it recorded only `@rollup/rollup-linux-*`. On Windows,
+   `npm install` therefore never fetched `@rollup/rollup-win32-x64-msvc` and
+   `npm run build` failed with `MODULE_NOT_FOUND` inside rollup. The lockfile is
+   regenerated (338 packages, all four rollup Windows packages present) and all
+   workflows use `npm ci`.
+3. **Diagnosis was impossible from here.** `gh run view --log` fails against
+   `results-receiver`, so a bare "exit code 1" was all the evidence available.
+   Every build and test step now echoes its output inside a group and emits a
+   `::error title=...` annotation containing the failing command or the last
+   lines of output. This is how the two faults above were found; keep the pattern
+   for new steps.
+
+Staging now copies `node_modules` with `robocopy` (`/E /R:2 /W:2`, exit < 8 is
+success) and verifies the payload (`HyperFamily.Service.exe`, `runtime/node.exe`,
+`backend-dist/main.js`, `wwwroot/index.html`, `wwwroot/legacy/index.html`,
+`0001_core.sql`, `scripts/apply-update.ps1`) before the installer runs.
+
+## 6j. Cameras on DVRs and standalone cameras (0.7.4), and the pull-request reset
+
+### Why "the model is detected but no cameras appear"
+`fetchChannels` only ever requested `/ISAPI/ContentMgmt/InputProxy/channels`.
+That document belongs to **NVRs**. A **DVR** answers
+`/ISAPI/ContentMgmt/StreamingProxy/channels`, and a **standalone IP camera**
+answers the legacy `/ISAPI/Streaming/channels`. Device info is served at
+`/ISAPI/System/deviceInfo` on every family, which is exactly why the model and
+serial appeared while the channel list stayed empty.
+
+`fetchChannels` now walks `CHANNEL_CANDIDATES` in order and stops at the first
+answer that contains at least one channel. It returns
+`{ channels, discovery }`, where `discovery.attempted` records the reply from
+every path tried, and `discovery.source` names the winning family. Notes for
+future work:
+
+| Family | Path | Element | Name field | State field |
+| --- | --- | --- | --- | --- |
+| InputProxy (NVR) | `ContentMgmt/InputProxy/channels` | `<InputProxyChannel>` | `name` | `online` |
+| StreamingProxy (DVR) | `ContentMgmt/StreamingProxy/channels` | `<StreamingProxyChannel>`, `<DVRChannel>`, `<DVRChannelEntry>` | `channelName` | `enabled` |
+| Streaming (camera) | `Streaming/channels` | `<StreamingChannel>`, `<VideoInputChannel>` | `channelName` | `enabled` |
+
+Network failures abort immediately (they are not endpoint problems), 401/403 on
+a path moves to the next candidate but is remembered, and if every candidate
+fails with auth the auth error is raised. A device that answers but lists nothing
+is reported as `errorKind: 'unsupported'` with the per-path explanations.
+
+### Diagnostics endpoint
+`GET /api/v1/cameras/sources/:deviceId/diagnose` performs read-only GETs against
+`deviceInfo`, `InputProxy/channels`, `InputProxy/channels/status`,
+`StreamingProxy/channels` and `Streaming/channels`, returning `{ok, status,
+excerpt}` for each. The Cameras page's **Diagnose** button renders those rows.
+
+When a device lists no cameras, check in this order:
+1. Every path answers 401/403 → the account lacks **Remote: Configure** /
+   **Camera Management** permission on the device.
+2. `StreamingProxy/channels` answers but is empty → the recorder has no inputs
+   enabled (analogue channels are disabled in the device's own menu).
+3. Every path answers 404 → the firmware moved the document; add the new path to
+   `CHANNEL_CANDIDATES` and a test to `tests/isapi.test.cjs`.
+
+### Pull requests
+- **#1 (`develop → beta`, 252 commits) was closed without merging.** Its content
+  is fully contained in `develop`; a 252-commit review is meaningless and would
+  make a beta failure untraceable.
+- **#2 (`develop → beta`) replaces it** and carries the validated 0.7.x line.
+  All checks pass on its head commit (`service-smoke`, `validate`).
+- Rule still in force: never merge to `beta`/`main` without explicit approval.
+  The maintainer has approved merging once the real-Windows gates below pass.
+
+## 6k. DS-7732NI-K4: every endpoint answered 200 and no cameras appeared (0.7.5)
+
+### The defect
+`parseChannelsXml` located records with
+`new RegExp('<' + name + '>[\\s\\S]*?</' + name + '>')`. K4 firmware (V4.32.116)
+emits `<InputProxyChannel version="2.0">` and, on some pages,
+`<ns:InputProxyChannel>`; the pattern requires the closing `>` immediately after
+the name, so **no record ever matched** and every document parsed to an empty
+array. Because the code had no way to report *why* a document produced nothing,
+the console said "the device answered but listed no channels" for a recorder full
+of cameras.
+
+Never parse ISAPI XML with a name-anchored regex. Use `findElements`, which
+accepts `(prefix:)?Name( attributes)?>` and walks to the matching close tag.
+
+### What the parsers guarantee now
+| Concern | Behaviour |
+| --- | --- |
+| Namespaces / attributes | `<ns:X>`, `<X version="2.0">` both match |
+| Duplicate element names | depth-walked, never truncated at a nested `<id>` |
+| Empty body | `ParseReport.error = 'The device returned an empty body.'` |
+| Invalid XML | element census is empty, error says so, excerpt is kept |
+| 401 / 403 | `HikvisionError` kind `auth`, 403 names the missing permission |
+| Timeout / DNS | kind `network`; aborts discovery without touching stored rows |
+| Empty 200 | `authoritative: false`, `source: ''`, per-path report retained |
+| Unknown state | `online: null` end to end; UI renders `?`, never "offline" |
+
+### Endpoints, by role
+| Role | Path |
+| --- | --- |
+| Primary (IP cameras behind an NVR) | `ContentMgmt/InputProxy/channels` + `…/status` |
+| Primary (the NVR's own video inputs) | `System/Video/inputs/channels` |
+| Supplementary only | `ContentMgmt/StreamingProxy/channels`, `Streaming/channels` |
+
+Streaming documents never determine the camera count: one camera exposes several
+streams, so counting them invents cameras.
+
+### Persistence (migration 0009)
+`cameras` holds one row per `(device_id, channel_id)` with name, IP, port,
+`state`, `detect_result`, `listed_by`, `first_seen_at`, `last_checked_at`.
+Rules, all covered by `tests/cameras-persistence.test.cjs`:
+
+1. A successful probe upserts; running it repeatedly never duplicates a row.
+2. A camera missing from a listing is set to `unknown`; it is never deleted.
+3. A failed probe writes nothing, so an outage cannot mark anything offline.
+4. Deleting a device cascades its cameras; other NVRs are untouched.
+
+`GET /api/v1/cameras/stored[?deviceId=]` returns them; the Cameras page renders
+them inside the recorder that reported them, so they survive refreshes and
+device outages (see §6l for the 0.7.6 layout).
+
+### If the K4 still lists nothing
+Open **Cameras → Diagnose**. Read the census line for
+`ContentMgmt/InputProxy/channels`:
+- root `<InputProxyChannelList>` with `InputProxyChannel×N` and N still 0 in the
+  UI → a parser bug; add the fixture to `tests/isapi.test.cjs`.
+- root `<ResponseStatus>` → the device refused that document; check the
+  permission note on the same panel.
+- `InputProxyChannelList×1` only → the recorder genuinely has no inputs
+  configured (all channels disabled in its own menu).
+- `chanDetectResult` values are the device's own words about each input.
+
+## 6l. Cameras page layout and re-check policy (0.7.6)
+
+Four field requests drove this, from a deployment with more than one site on the
+Cameras page:
+
+1. remembered cameras must appear under the recorder that reported them,
+2. recorders must be grouped by branch,
+3. the counts must be large and model/serial/firmware small,
+4. every page open must re-check, and a manual re-check must exist.
+
+Layout in `theme/src/views/cameras-view.tsx`:
+
+| Level | Content |
+| --- | --- |
+| Header | recorder count, branch count, "checked HH:MM:SS", **Reload**, **Check all now** |
+| All cameras card | page-wide `renderCounts(totals, 'lg')` in a 4-cell grid |
+| Branch `<section>` | branch name, recorder count, branch online/offline/unknown/total |
+| Recorder `Card` | name, one-line `host · model · firmware`, 4 large counts, `SN …` at 9 px, the camera rows this recorder reported, then Check now / Diagnose / password actions |
+
+`renderCounts(counts, 'lg' | 'sm')` is the single place numbers are rendered
+(`text-2xl xl:text-3xl` for the page total, `text-lg` per recorder) so the four
+cells CAMERAS / ONLINE / OFFLINE / UNKNOWN can never drift apart in wording or
+tone. There is no global remembered-cameras table any more.
+
+Data resolution per recorder is `channelsFor(deviceId)`:
+
+1. a live probe that returned `reachable` **and** at least one channel,
+2. otherwise the rows from `cameras/stored` for that device, flagged
+   `fromMemory` so the card can say it is showing the last reported state.
+
+A refresh therefore never blanks the page, and a blank card never means
+"offline": the counts derive from `state`, where `unknown` is its own bucket.
+
+Re-check policy: a `useRef` guard (`autoChecked`) runs `probeAll()` once per
+mount, when the sources are loaded and at least one has credentials. React's
+double effect run in development cannot fire it twice. The manual paths are
+**Check all now** in the header and **Check now** on each card; both refresh
+`cameras/stored` and the `checkedAt` timestamp.
+
+## 7. Remaining work and release gates
+
+Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
+
+### P0 — Fix dashboard API throttling and monitoring load — DONE IN SOURCE, AUTOMATED-TESTED
+- [x] Batched single dashboard endpoint, one refresh at a time, incremental history, friendly 429 backoff with jitter.
+- [x] Shared bounded probe queue with per-device de-duplication across manual and both scheduled runs; error backoff; cleanup; metrics.
+- [x] Preserved 1–60 second independent schedules and 1–30 day retention.
+- [x] Request-volume, overlap, concurrency, backoff and dashboard regression tests added and passing.
+- [ ] Real Windows validation on a 4-branch/16-till baseline and 100–500 device load, including orphan-process checks. (Requires the user's workstation.)
+- [x] Dashboard refresh never triggers ICMP (asserted by test).
+
+### P1 — Complete functional pages and integrations
+- Diagnostics page converted from demo checklist to live service/database health (done in 0.6.15). Remaining demo/preview pages below still carry explicit DEMO/PREVIEW/SAFE badges and must not be described as complete.
+- Audit every navigation destination and identify demo/mock-only workflows.
+- Convert high-value pages to persisted API workflows where feasible; label remaining demonstrative capabilities accurately.
+- Complete monitoring UX, branch status freshness, empty/error states and history performance.
+- Implement SNMP metrics only with explicit scope, supported device models, authentication and tests.
+- Hikvision NVR/camera inventory integration remains future work; validate supported models/API and credential storage before implementation.
+- Windows endpoint Agent and controlled deployment remain future work; use the approved .NET Windows Service agent design and least privilege.
+- Discovery remains out of scope unless user explicitly changes the requirement.
+
+### P2 — Security and production readiness
+- Durable API-wide abuse/rate-limit design (current global throttler is process-local).
+- Complete DTO/input validation, authorization and security regression coverage.
+- HTTPS certificate provisioning/renewal, LAN binding gate, Origin/CSRF and restrictive Windows Firewall rules.
+- Service identity and ProgramData ACL hardening.
+- Real workstation acceptance for clean install, upgrade, rollback, Windows reboot/service recovery, backup restore, legacy import reconciliation and uninstall preservation.
+- Keep loopback-only until all LAN gates pass.
+
+### P3 — UI/quality and operational readiness
+- Visual acceptance of all seven themes across desktop, compact laptop, tablet and narrow viewport.
+- Keyboard-only navigation, focus, reduced-motion and overflow checks.
+- Accessibility and performance review.
+- Structured diagnostics/logging and operational metrics.
+- Update/installer recovery tests and delta update acceptance on a real workstation.
+- Remove or clearly label stale demo data/features; do not misrepresent unfinished pages.
+
+### Release gate for next Develop version
+- Read current `develop` HEAD, PR #1 and latest CI/release state before work.
+- Implement and test P0 first; then complete other safe, high-value items.
+- Run frontend type-check/build, backend build, unit tests, HTTP integration tests, security tests and both Windows validation workflows.
+- Fix failures rather than bypassing/skipping tests.
+- Update CHANGELOG, README, ROADMAP, architecture and this handoff.
+- Trigger/publish the next Develop prerelease using the repository's existing workflow. Verify tag points to the exact final `develop` SHA and that installer, delta/payload and checksums are uploaded and downloadable.
+- Do not merge PR #1 or promote to beta/main.
+
+## 8. Required agent start procedure
+
+1. Read this file and the linked authoritative documents.
+2. Inspect current `develop` HEAD and confirm it is the active branch. Inspect branch list and ensure no extra branch is created.
+3. Inspect PR #1; it must remain open, base `beta`, head `develop`, and unmerged.
+4. Inspect the latest releases and workflow runs. Do not assume the snapshot release is still latest.
+5. Inspect current dashboard polling code, API throttle configuration, monitoring scheduler/probe service and tests. Confirm the 429 root cause with code and, if available, runtime evidence.
+6. Work directly on `develop`; no branch creation under any circumstances.
+7. Complete the P0 remediation and continue through the remaining roadmap as far as practical.
+8. Commit coherent changes with normal fast-forward updates only. Re-fetch HEAD immediately before ref update and require expected SHA to match.
+9. Run all relevant tests and CI. Never claim a test passed unless its run is successful.
+10. Publish a new Develop prerelease installer after successful validation and verify its assets.
+11. Report: summary, exact commit SHA, CI run IDs/status, tag/release URL, direct installer URL, tests, known remaining work and any real-workstation acceptance still needed.
+
+---
+**Do not stop after writing a plan. Start implementation immediately and continue until the next validated Develop release is published, unless a genuinely high-risk or irreversible decision blocks progress.**

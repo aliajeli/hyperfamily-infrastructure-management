@@ -1,0 +1,103 @@
+name: Windows Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to build and publish (for example v0.6.2)
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build-and-publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.release_tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag || github.ref_name }}"
+          if ($tag -match '^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$') {
+            $version = $Matches[1]
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -or $env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $tag = ''
+            $version = '0.0.0-dev'
+          } else {
+            throw "Invalid release tag: $tag"
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Install dependencies and build application
+        shell: pwsh
+        run: |
+          npm install
+          npm run backend:build
+          if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
+          # src/ is the previous interface served at /legacy; its dist/ is ignored
+          # by git, so it must be built here or the payload cannot be assembled.
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy browser build failed.' }
+          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'Legacy build did not produce dist/index.html' }
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
+            npm install --prefix theme --no-audit --no-fund
+            npm run theme:build:single
+            if ($LASTEXITCODE -ne 0) { throw 'Theme single-file build failed.' }
+          }
+          npm prune --omit=dev
+      - name: Publish Windows service host
+        run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
+      - name: Assemble browser-only payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
+          Copy-Item (Get-Command node.exe).Source staging/runtime/node.exe
+          Copy-Item backend-dist/* staging/backend-dist/ -Recurse
+          Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
+          Copy-Item dist/* staging/wwwroot/ -Recurse
+          # robocopy copes with npm's deep trees and junctions that Copy-Item fails on.
+          $copy = Start-Process -FilePath robocopy.exe -Wait -PassThru -NoNewWindow `
+            -ArgumentList @('node_modules', 'staging/node_modules', '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/R:2', '/W:2')
+          if ($copy.ExitCode -ge 8) { throw "robocopy failed copying node_modules with exit code $($copy.ExitCode)." }
+          if (-not (Test-Path -LiteralPath 'staging/node_modules/@nestjs/core/package.json' -PathType Leaf)) { throw 'Production node_modules are incomplete.' }
+          $required = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Release payload is missing $file" }
+          }
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Compile x64 installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging/HyperFamily.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
+          Get-FileHash output/HyperFamily-Infrastructure-Setup-x64.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  HyperFamily-Infrastructure-Setup-x64.exe" } |
+            Set-Content output/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: HyperFamily Infrastructure ${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            output/HyperFamily-Infrastructure-Setup-x64.exe
+            output/SHA256SUMS.txt

@@ -1,0 +1,647 @@
+# Changelog
+
+## 0.7.6 — A Cameras page an operator can read at a glance
+
+The 0.7.5 fix made the K4 answer. This release is about reading the answer:
+with one recorder it was fine, with several sites it was a wall of cards.
+
+### Changed
+- **Recorders are grouped by branch.** Each branch is its own section with a
+  heading, its recorder count and its own camera totals, so you read one site at
+  a time instead of scrolling a mixed list. An "All cameras" card on top gives
+  the overall numbers.
+- **The counts are large and the hardware strings are small.** Every recorder
+  shows **cameras / online / offline / unknown** as four big numbers; model,
+  firmware and serial are a small one-line caption under the name, because they
+  are what you quote when something breaks, not what you scan for. The numbers
+  are deliberately sized to be legible without dominating the card.
+- **Cameras appear under the recorder that reported them.** The separate
+  "Remembered cameras" table is gone; its rows now sit inside the matching
+  recorder card, below the branch list.
+- **Every visit to the Cameras page re-checks all recorders**, plus a
+  **Check all now** button for the whole page and **Check now** per recorder.
+  The header shows how long ago the check ran.
+
+### Kept from 0.7.5
+- A recorder that cannot be reached keeps showing the cameras it reported last
+  time, with a note saying so. A failed request never marks a camera Offline —
+  Unknown stays separate from Offline.
+- Credentials are stored encrypted, never returned to the browser and never
+  logged.
+
+## 0.7.5 — The NVR that answered everything and listed no cameras
+
+### Root cause
+Reported on a **DS-7732NI-K4** (firmware `V4.32.116`). The device answered
+HTTP 200 for `deviceInfo`, `InputProxy/channels`, `StreamingProxy/channels` and
+`Streaming/channels`, the console showed the model and firmware, and every
+channel list came back empty.
+
+The parsers located records with a regex that required the element to start
+immediately after `<`:
+
+```js
+new RegExp(`<${blockName}>[\s\S]*?</${blockName}>`, 'g')
+```
+
+K4 firmware writes the elements with attributes and namespace prefixes
+(`<InputProxyChannel version="2.0">`, `<ns:InputProxyChannel>`), so the pattern
+never matched, `parseChannelsXml` returned `[]`, and the console reported "no
+channels" for a recorder with cameras. The old code had no way to say *why* it
+found nothing, which is why this took a field report to surface.
+
+### Fixed
+- **Hand-written element scanner** (`findElements`) that accepts an optional
+  namespace prefix, an optional attribute list and arbitrary whitespace, and
+  finds records by depth rather than by regex. Nested `<id>` elements no longer
+  truncate a record.
+- **Camera IP, port and manufacturer are read** from
+  `sourceInputPortDescriptor`, which the old parser discarded. Analogue inputs
+  correctly report no IP instead of an empty-looking camera.
+- **`chanDetectResult` is captured** and shown next to each camera.
+- **Unknown is not Offline.** `state` is `'online' | 'offline' | 'unknown'`;
+  a missing status row, a failed request or an unparsable document leaves the
+  camera Unknown. `ChannelState` keeps `online` as `boolean | null` all the way
+  to the UI so nothing can silently coerce it to false.
+- **`System/Video/inputs/channels`** is now a primary source alongside
+  `InputProxy/channels`. Streaming documents are supplementary only: they are
+  used when nothing authoritative answers, never to count cameras, because one
+  camera exposes several streams.
+- **Empty 200 is not success.** The discovery result carries
+  `authoritative`, and every attempt records its path, HTTP status, content type,
+  byte count and parser verdict (`ParseReport`: root element, element census,
+  candidate elements, error, bounded excerpt).
+- **Permission errors are named.** A 403 reports "the account needs Remote:
+  Configure and Camera Management permission" instead of looking like an empty
+  device.
+- **Cameras are remembered** (migration `0009_cameras.sql`): one row per
+  device+channel, upserted on every successful probe. A camera that disappears
+  from a listing becomes Unknown and is never deleted; a failed probe writes
+  nothing at all. New `GET /api/v1/cameras/stored` returns them grouped by
+  branch and NVR, and the Cameras page renders a "Remembered cameras" table so a
+  refresh or an offline recorder cannot blank the page.
+
+### Diagnostics
+`GET /api/v1/cameras/sources/:deviceId/diagnose` now reads each document with
+the parser that applies to it and reports status, content type, bytes, root
+element, element census, parser error and a bounded excerpt. Passwords are never
+included. The Cameras page renders this per path.
+
+### Tests
+`tests/isapi.test.cjs` grew from 8 to 18 end-to-end tests against loopback
+recorders with real digest authentication, including the exact K4 payload shape,
+namespaced elements, empty bodies, invalid XML, 403, and cross-document merging
+by channel id. New `tests/cameras-persistence.test.cjs` covers the seven
+persistence rules (no duplicates, no deletion, no false offline, branch/NVR
+scoping, cascade on device delete). Suite total: 126 unit tests + 2 integration
+suites.
+
+### Also fixed
+- `tests/cameras.test.cjs` had a flaky assertion: it tampered with the last
+  base64 character, which can decode to identical bytes. It now flips a byte.
+
+## 0.7.4 — Cameras found on DVRs and standalone cameras, plus device diagnostics
+
+### Fixed — "the NVR model is detected but no cameras appear"
+The console only ever asked for `/ISAPI/ContentMgmt/InputProxy/channels`. That
+document belongs to NVRs. A **DVR** answers
+`/ISAPI/ContentMgmt/StreamingProxy/channels` and a **standalone camera** answers
+the legacy `/ISAPI/Streaming/channels`, both of which the device rejected as
+unknown — so a recorder that reported its model perfectly still listed zero
+cameras.
+
+- The channel list is now read from whichever endpoint the device family
+  answers, in order: InputProxy (NVR) → StreamingProxy (DVR) →
+  Streaming/channels (camera). The first answer with at least one channel wins.
+- Each family is parsed with its own element names
+  (`<StreamingProxyChannel>`, `<DVRChannel>`, `<StreamingChannel>`, …) and its own
+  name/id fields (`channelName`, `dvrChannelID`, `videoInputChannelID`).
+- Channel state also understands `<enabled>`, which DVRs use instead of
+  `<online>`.
+- A device that answers but lists nothing now says so, with the reply from every
+  endpoint it tried, instead of rendering an empty card.
+
+### Added — device diagnostics
+- `GET /api/v1/cameras/sources/:deviceId/diagnose` asks the device for
+  `deviceInfo`, `InputProxy/channels`, `InputProxy/channels/status`,
+  `StreamingProxy/channels` and `Streaming/channels` and returns the status and
+  a short excerpt of each reply.
+- The Cameras page gains a **Diagnose** button per device that shows those rows,
+  so an unsupported document, a missing permission and a device with no inputs
+  enabled can be told apart at a glance.
+- `tests/isapi.test.cjs` now runs the client against loopback recorders that
+  behave like an NVR, a DVR and a standalone camera (8 end-to-end tests).
+
+## 0.7.3 — Working update/install console, fuller ISAPI reads, dependency refresh
+
+### Fixed — updates and installation
+- **The Updates page never moved.** It read the status once when Settings opened
+  and then stopped, so pressing Download or Install looked like nothing happened.
+  The page is now its own sub-page (`views/settings/updates.tsx`) that polls while
+  an operation runs, shows a real progress bar with bytes and rate, and reloads
+  itself once when the service returns with the new build.
+- **"Install and restart" was offered at the wrong time.** It was enabled
+  whenever a check reported an available release, but the service refuses to
+  install before a verified download. It is now enabled only after a verified
+  download, and the reason is spelled out on the page.
+- **The `stable` channel was rejected.** Settings offered `develop`, `beta` and
+  `stable`; the service only accepted `main`, so choosing stable returned
+  "Channel must be main, beta or develop". `stable` is now mapped to `main` and
+  the accepted set is documented by `normalizeChannel`.
+- **A production workstation could be offered a prerelease.** Channel selection
+  is now a pure, tested predicate (`releaseMatchesChannel`) so `main` can never
+  match a `-develop.` tag.
+- **Every upstream failure was an opaque HTTP 500.** GitHub being unreachable,
+  a proxy failing, or a DNS error became "Internal server error". They are now
+  reported as 503 with the real, redacted reason.
+- **The update helper could abort on a diagnostic.** `Set-UpdateStatus` called
+  `Get-Process` outside a `try`, so a denied process query ended the installation
+  before it started. Diagnostics can no longer fail an update.
+- The helper script is now resolved from the active release when the service
+  working directory is not the package root.
+- New `GET /api/v1/updates/installed` reports the running build and the active
+  immutable release (version, path, activation time), shown on the page.
+
+### Added — Hikvision ISAPI
+- Channels now take their online state from
+  `GET /ISAPI/ContentMgmt/InputProxy/channels/status`, because the plain channel
+  listing on most firmware carries no `<online>` element. A channel whose state
+  is unknown is reported as unknown (`null`) instead of being shown as offline.
+- `isStreaming` is read as well, and shown as a "live" marker.
+- `POST /api/v1/cameras/sources/:deviceId/test` tests a username/password
+  against the device **before** it is stored. Settings → Camera accounts uses it,
+  so a rejected password is never silently saved; "Save anyway" is still offered
+  for a device that is temporarily offline.
+- New `tests/isapi.test.cjs` runs the real client against a loopback server that
+  performs genuine digest authentication (12 parser tests + 5 end-to-end tests).
+
+### Fixed — release pipeline
+- The Windows workflows had been failing at payload staging since the previous
+  interface was added to the payload: `src/` is tracked but `dist/` is
+  git-ignored, so CI never had the bundle to copy. CI now builds both the legacy
+  interface and the theme and asserts both outputs exist.
+- The committed lockfile was generated from a Linux-only install, so
+  `npm install` on Windows never fetched `@rollup/rollup-win32-x64-msvc` and the
+  theme build died with `MODULE_NOT_FOUND`. The lockfile is regenerated and every
+  workflow now installs with `npm ci`.
+- Staging copies production `node_modules` with `robocopy` (deep trees and
+  junctions) and verifies the payload before any installer step runs; build and
+  test failures surface a readable annotation instead of a bare exit code.
+
+### Changed — dependencies
+- `argon2` 0.41.1 → 0.45.2 (the only safe in-major upgrade available; password
+  hashing verified after the change). Every other dependency is already on its
+  newest compatible release; the remaining published majors are held back
+  deliberately — see the dependency matrix in `guideline/PROJECT_HANDOFF.md`.
+
+## 0.7.2 — Sign-in finally works in the shipped build; settings restructured
+
+### Fixed
+- **Sign-in returned no error but never appeared.** The single-file build used
+  for `/` injected a `window.__THEME_PREVIEW_FILE__ = true` flag, so the shipped
+  application believed it was a local file preview, skipped its 401 handler and
+  showed an `Unauthorized` banner instead of the sign-in card. The flag is gone;
+  a local file is now detected from `window.location.protocol` alone, so the
+  deployed build talks to the service and returns to sign-in on any 401.
+- Signing out and session expiry both land on the sign-in card, with a message
+  saying whether the session expired or the operator signed out.
+
+### Changed
+- Monitoring policies (router checks, other devices, history retention) moved
+  from Monitoring to **Settings → Monitoring**.
+- Settings is split into sub-pages: Monitoring, Camera accounts, Updates,
+  Backups, Service.
+- **Settings → Camera accounts** now holds the NVR username and password. Saving
+  a password immediately tests the device and reports the result, because the
+  Cameras page needs credentials that are configured here.
+- The Cameras page links to Settings for password entry instead of collecting it
+  itself.
+
+## 0.7.1 — Cameras page, Remote desktop in the menu, reliable sign-in
+
+### Added
+- **Cameras** page. It lists every device of type NVR or camera and reads the
+  attached channels live from the device with Hikvision ISAPI
+  (`/ISAPI/ContentMgmt/InputProxy/channels`, plus `/ISAPI/System/deviceInfo` for
+  model, serial and firmware).
+- Camera credentials per device, stored **encrypted** (AES-256-GCM) in a new
+  `camera_credentials` table. The password is never returned by the API, not even
+  to an administrator, and is wiped when the device is deleted.
+- Digest authentication against the devices; Basic auth is not required and no
+  write or streaming endpoint is used.
+- New endpoints under `/api/v1/cameras`: `GET sources`, `GET sources/:id/probe`,
+  `POST probe`, `PUT|DELETE sources/:id/credentials`. All require a session.
+- Remote desktop is reachable from the sidebar again, next to Terminal.
+
+### Fixed
+- **Sign-in screen.** A 401 from any request (missing session, expired token,
+  revoked cookie) now returns the operator to the sign-in card instead of leaving
+  a half-loaded page. The screen is re-checked when the tab regains focus and
+  every two minutes while signed in.
+- The sign-in card now distinguishes a wrong password (401/403) from a stopped
+  service (network error) instead of showing one generic message.
+
+### Notes
+- Camera failures are reported exactly as the device answered: unreachable host,
+  rejected password, unsupported response, or no channels attached. Camera rows
+  are never fabricated.
+- Unit tests cover the credential encryption round-trip, tamper detection,
+  digest header construction and the ISAPI XML parsers (9 tests).
+
+## 0.7.0 — The new console becomes the application
+
+### Changed
+- The rebuilt console now serves at `/` on the installed service. Every page is
+  ported: Dashboard, Branches, Branch details (Overview / Equipment / Ping
+  history / Contacts), Branch editor, Devices, Device editor, Monitoring,
+  Topology, Diagnostics, Reports, Notifications, Settings (updates, service
+  runtime, backups), Terminal, Remote desktop and Help centre.
+- The previous interface is still shipped, unchanged, at `/legacy`, so a
+  rollback to the old look needs no reinstall.
+- Dark mode is the default with a light mode toggle remembered per browser.
+- Branch and device editors keep the existing validation rules (unique branch
+  name, IPv4 format, duplicate management IP) and write through the same
+  endpoints as before.
+- Monitoring keeps the product contract: router and other devices 1-60 seconds
+  independently, router history retention 1-30 days.
+
+### Unchanged
+- The backend, database schema, endpoints, rate limiter and Windows service are
+  untouched. The theme maps the service's snake_case rows in one place.
+- Root dependencies and the backend test suite are unchanged; the theme keeps
+  its own package.json, tsconfig and node_modules.
+
+### Validation
+- Type-check and production build of the theme pass.
+- Verified against a live service: every read endpoint used by the pages returns
+  200, and branch create, device create/update/delete, monitoring policy and
+  retention writes all succeed. Test records were removed afterwards.
+
+## 0.6.19 — Theme preview actually included in the release
+
+Fixes 0.6.18, which patched the wrong workflow: the develop prerelease is
+published by `windows-service-validation.yml`, not `windows-release.yml`.
+
+- The publishing workflow now builds the single-file theme and copies it into
+  `staging/wwwroot/theme`, so `http://127.0.0.1:4317/theme/` exists after an update
+- The staging step fails loudly if the theme build is missing, so a release can
+  never silently ship without it
+- Reverted the incorrect patch in `windows-release.yml`, which is not the
+  publishing path for the develop channel
+
+## 0.6.18 — Review the new theme from the installed app
+
+### Added
+- The develop release now publishes the theme preview next to the application at
+  `http://127.0.0.1:4317/theme/`. It is built as one self-contained HTML file and
+  copied into `wwwroot/theme/`, which the service already serves statically.
+- The theme reads live data on that route because it shares the service origin;
+  sign in with the usual credentials.
+- `theme/scripts/inline.mjs` plus `theme:build:single` produce the single-file
+  preview; `preview/theme-preview.html` is a ready-to-open copy for machines with
+  no Node, and it states clearly that it shows demo data.
+
+### Unchanged
+- The shipping application at `/` and every existing dependency and test are
+  untouched. The theme keeps its own package.json, tsconfig and node_modules.
+
+## Unreleased — theme prototype (isolated)
+
+- Add an independent `theme/` workspace (React 19, Vite 7, Tailwind 4, shadcn/ui-style
+  components) rebuilding the console shell from the MIT-licensed Tailwind Admin
+  template. It builds and runs on its own; the shipping application, its
+  dependencies and its build are unchanged.
+
+## 0.6.17 — Fixed viewport-fitting dashboard layout
+
+### Changed
+- Remove the redundant page heading on the dashboard (date eyebrow, "Infrastructure overview" title and description). The dashboard keeps only a slim status/action toolbar; other pages keep their heading and Add buttons.
+- Lay the dashboard out as three fixed rows: four statistics cards at exactly 25% each, Probe engine and Monitoring policy side by side on one line, and Branch connectivity underneath.
+- Branch connectivity always shows at least eight branches without scrolling the page (four columns by two rows). Branches beyond eight scroll inside the panel, so the page itself stays fixed.
+- Add automatic compact mode below 820px viewport height so a short laptop still fits all three rows.
+- Show the branch count in the Branch connectivity header.
+- Remove the optional Quick actions card; those destinations remain in the sidebar and command palette.
+- Remove drag, drop and resize from the dashboard together with the `react-grid-layout`, `react-resizable` and `@types/react-grid-layout` dependencies and the browser-stored layout module.
+
+### Fixed
+- The dashboard no longer depends on a saved layout that could drift between browsers; the arrangement is identical for every operator.
+
+### Validation
+- `npm test`: 87 unit tests pass (1 intentionally skipped) plus 2 HTTP integration tests; the ping-latency chart helpers keep dedicated coverage in `tests/dashboard-charts.test.cjs`.
+- `npm run build` type-checks and builds the browser bundle with the two grid dependencies removed.
+- Visual acceptance of the three rows at 1366×768, 1440×900 and 1920×1080 remains required on a real workstation.
+
+## 0.6.16 — Widget dashboard, branch pages, ping-latency charts and full-page editors
+
+### Added
+- Dashboard is now a mobile-style widget board built on `react-grid-layout`: every panel (statistics, branch connectivity, probe engine, monitoring policy, quick actions) has a drag handle and a resize corner, and the arrangement is saved per breakpoint in browser storage with a "Reset layout" action.
+- Selecting a branch opens a dedicated full-page branch view instead of an inline expansion. It has Overview, Equipment, Ping history and Contacts tabs, router ping statistics (latest/average/min/max) and an explicit branch check.
+- Adding or editing a branch opens a full-page editor with grouped fields (identity, contacts, three link references), inline validation, a live summary sidebar, assigned-device list and delete protection.
+- Adding or editing a device opens a full-page editor with name/type/network/status sections, inline IPv4 and duplicate-address validation, branch selection and a live preview that shows whether the device is eligible for ICMP monitoring.
+- Router charts now plot **ping latency in milliseconds** instead of a reachable/no-reply step line, with padded Y-axis, real gaps for no-reply samples and a latency-scaled branch sparkline.
+
+### Changed
+- Branch cards on the dashboard have a distinct elevated surface (teal-tinted gradient, border and shadow) so they no longer blend into the page background.
+- Reduced page bulk so most views fit in one viewport: Notifications and Reports use a compact summary strip instead of four metric cards, report tables are height-capped, and list rows are tightened.
+- Removed the inline modal dialogs for branch and device creation; all inventory editing now happens on dedicated pages.
+
+### Fixed
+- The dashboard widget layout survives reloads and rejects corrupted, duplicated or out-of-range stored layouts, always falling back to a complete default arrangement.
+
+### Validation
+- `npm test`: 93 unit tests pass (1 intentionally skipped) plus 2 HTTP integration tests; new `tests/dashboard-layout.test.cjs` covers layout persistence/merging and the latency chart helpers.
+- `npm run build` type-checks and builds the browser bundle.
+- Visual acceptance of drag/resize across the seven themes and multiple viewport sizes remains required on a real workstation.
+
+## 0.6.15 — Dashboard request consolidation, shared probe queue and live diagnostics
+
+### Fixed
+- Remove the dashboard `ThrottlerException: Too Many Requests` failure. The overview previously polled the latest results every second and re-fetched full router history for every registered router, reaching roughly five requests per second against a global limit of 60 requests per minute.
+- Replace that polling with a single batched `GET /api/v1/monitoring/dashboard` request per refresh cycle (8 seconds), so request volume no longer grows with the number of routers. Display refresh never launches ICMP probes.
+- Keep the global NestJS throttler at 60 requests per 60 seconds; abuse protection is unchanged and a regression test asserts that a request flood is still rejected with `429` plus `Retry-After`.
+- Show a friendly rate-limited/stale status instead of a raw API error, with automatic retry and no lost last-known data.
+
+### Added
+- Batched dashboard payload with latest results, both schedules, retention, bounded per-router history and probe metrics in one authenticated response.
+- Incremental router-history refresh using an `after` cursor, client-side de-duplication by sample id and a bounded in-memory window (2,000 samples per router).
+- Exponential backoff with jitter for `429` responses, honoring the server `Retry-After` hint, capped at 60 seconds.
+- Shared backend probe queue for manual and both scheduled runs: at most five concurrent wins, a bounded 250-entry wait list, per-device in-flight de-duplication, exponential error backoff (5–60 seconds) for repeated probe failures, and guaranteed slot release with process cleanup on module destroy.
+- Probe metrics endpoint and dashboard "Probe engine" card exposing active/queued probes, concurrency, totals, skipped overlap/backoff/queue-full counts, errors and last probe duration.
+- Authenticated `GET /api/v1/system/status` operational status: service uptime, runtime, memory, SQLite integrity (`quick_check`), foreign keys, journal mode, query latency, page usage, applied migrations, record counts and latest verified backup.
+- Diagnostics page now runs 4 inventory checks plus 5 live service/database checks every 30 seconds instead of a demo checklist; demo labels removed from that page.
+- Tests: 7 dashboard data unit tests, 6 monitoring queue/dashboard unit tests and a dedicated HTTP integration test covering the batched endpoint, input validation, request volume, service status and preserved throttling.
+
+### Changed
+- Health/update status polling interval remains independent from probe scheduling; both remain bounded well inside the API throttle budget.
+
+### Validation
+- `npm test`: 84 unit tests (83 pass, 1 skipped by design) and 2 HTTP integration tests pass.
+- `npm run build` type-checks and builds the browser bundle.
+- Real Windows workstation acceptance for installer, upgrade, rollback, service restart and 100–500 device probe load remains required.
+
+## 0.6.14 — Independent 1–60 second monitoring schedules and 1–30 day retention
+
+### Changed
+- Configure router and non-router ICMP schedules independently from 1 to 60 seconds; apply changes at runtime without restarting the Windows Service.
+- Exclude routers from the non-router scheduler to prevent duplicate ICMP probes.
+- Configure router-history retention from 1 to 30 days and enforce the same limits in the API, database constraints and dashboard controls.
+- Preserve schedule state and history during migration; normalize legacy intervals outside the new range safely.
+- Retain bounded batches, five concurrent probes and per-scheduler overlap protection; use a 250 ms scheduler tick so a one-second interval is schedulable.
+
+### Validation
+- Add boundary, independent-scope, migration and retention regression coverage. Windows timing and real-network acceptance remain required.
+
+
+## 0.6.13 — Continuous router monitoring and branch trend cards
+
+### Added
+- Add a persistent router-only monitoring schedule, enabled by default at 60 seconds and configurable from 30 seconds to one hour in Settings.
+- Keep the existing opt-in all-device ICMP schedule independent; router polling never probes switches, clients, POS or other device types.
+- Run router checks from the Windows Service with overlap protection, batches of 25, at most five concurrent probes, durable last/next-run status and audit events.
+- Add real-data router sparklines to collapsed branch cards and retain the larger history chart in the expanded branch detail.
+- Keep non-router equipment limited to its latest reachability result and preserve configurable router-history retention.
+
+## 0.6.12 — Branch connectivity and router history
+
+### Added
+- Add selectable branch cards showing real router and checkout/POS ICMP reachability.
+- Add branch drill-down with a router connection timeline and latest status for every branch device.
+- Persist router-only ICMP history separately from latest per-device results; non-router devices remain latest-status-only.
+- Add authenticated history queries and configurable 7/30/90/180/365-day retention in SQLite.
+- Refresh dashboard results every 30 seconds without silently triggering probes; support an explicit branch-wide check in bounded batches.
+
+### Fixed
+- Retry cleanup of temporary Windows updater-test directories while Task Scheduler releases its working-directory handle.
+
+
+## 0.6.11 — Operational dashboard
+
+### Added
+- Replace the illustrative dashboard chart and sample activity with a data-backed overview sourced from the authenticated inventory and monitoring APIs.
+- Show registered devices, monitoring targets, latest ICMP reachability, branch-level check coverage, scheduled monitoring state and recent saved checks.
+- Add dashboard refresh, bounded manual ICMP check action and navigation shortcuts.
+
+### Fixed
+- Remove demo labels and claims that monitoring is only preview data from the dashboard; clearly distinguish unchecked targets and ICMP no-reply results from confirmed device outages.
+
+
+## 0.6.10 — Scheduled monitoring reliability
+
+### Tests
+- Strengthen scheduler concurrency regressions with a registered inventory target and an assertion that the in-flight device-check operation is actually entered before changing the schedule.
+
+### Fixed
+- Calculate the next scheduled check from the completion time rather than the start time, preventing immediate catch-up loops after long runs.
+- Apply interval changes made during an active run to the next execution.
+- Preserve a disabled schedule when an in-flight check completes, including its next-run state.
+- Record completion timestamps and bounded error details for failed scheduled attempts.
+
+
+## 0.6.9 — Scheduled ICMP monitoring
+
+### Added
+- Add an opt-in, persistent ICMP monitoring schedule with configurable intervals from 5 minutes to 24 hours.
+- Run scheduled checks only against registered devices with management IPv4 addresses; process targets in bounded groups of 25 and probes in batches of five.
+- Persist schedule state, next/last run timestamps and bounded error details in SQLite.
+- Audit schedule changes and distinguish system-triggered checks from administrator-triggered checks.
+- Keep scheduled monitoring disabled by default; no discovery, SNMP or remote configuration is enabled.
+
+# Changelog
+
+## 0.6.8 — Manual ICMP monitoring foundation
+
+### Added
+- Add authenticated, on-demand ICMP reachability checks for registered device management IPv4 addresses only.
+- Limit each run to 25 registered targets and execute bounded batches without shell invocation.
+- Persist the latest result, timestamp, latency and diagnostic detail per device; record each check in the audit ledger.
+- Replace the Monitoring page's simulated ICMP card with real results and explicit warnings about ICMP filtering.
+
+### Safety
+- No network discovery, port scanning, SNMP, SSH, Telnet, MikroTik API, NVR API or remote configuration is enabled.
+- A missing ICMP reply is reported as no reply, not definitive device-offline status.
+- The backend listener remains loopback-only; LAN access is still gated on security acceptance.
+
+
+
+## 0.6.7 — Offline backup recovery rehearsal
+
+### Added
+- Add a non-destructive recovery verification utility that validates a backup manifest, file size and SHA-256 before copying the snapshot into an isolated temporary workspace.
+- Reopen the recovered copy, run SQLite integrity and foreign-key checks, apply any pending application migrations to the copy only, and verify inventory counts remain unchanged.
+- Emit a machine-readable JSON report and optionally retain the isolated recovered copy for inspection.
+- Add regression coverage proving corrupt snapshots are rejected and the live database remains unchanged.
+
+### Safety
+- The utility never stops the Windows Service, replaces the live database or deletes/overwrites source backup files.
+- This is a recovery rehearsal, not an operator restore command; production recovery still requires a separate Windows workstation acceptance procedure.
+
+
+
+## 0.6.6 — Read-only backup inspection
+
+### Added
+- Inspect verified SQLite backup snapshots directly in the browser Settings page without installing a separate database viewer.
+- Display saved branches, devices and switch-port records with manifest counts and schema version.
+- Recheck SHA-256, SQLite integrity, foreign keys, schema version and row counts before showing snapshot contents.
+- Limit each preview table to the first 100 rows and explicitly indicate when a section is truncated; the downloaded database remains complete.
+- Add authenticated preview API coverage and regression tests for snapshot content and tamper rejection.
+
+### Safety
+- Preview uses a read-only SQLite connection and fixed SELECT queries only.
+- No backup import, overwrite, restore, SQL console or arbitrary table query is exposed.
+
+
+## 0.6.5 — Operational SQLite backups
+
+### Added
+- Create consistent SQLite online snapshots without stopping the application.
+- Generate an initial backup when no snapshot exists and automatically check for a daily 02:00 workstation-local backup.
+- Validate each snapshot with SQLite integrity and foreign-key checks before publishing its manifest.
+- Record SHA-256, file size, schema version, inventory counts and backup trigger in a manifest.
+- Retain the 30 newest valid snapshots outside immutable application release folders.
+- Add authenticated API endpoints and a Settings workflow to list, create and download backups.
+- Recheck file size and SHA-256 before every download.
+- Add unit and HTTP integration tests for snapshot contents, validation, authorization and download.
+
+### Safety
+- Browser-based restore is not exposed. Restore remains an offline operation requiring the Windows Service to be stopped and the current database to be preserved separately.
+- The Settings header now distinguishes the active local inventory service from the still-preview monitoring and operational modules.
+
+
+## 0.6.4 — Persistent authentication throttling
+
+### Security
+- Persist per-source-address login and first-administrator bootstrap attempt counters in SQLite.
+- Limit login to five attempts per 15-minute window and bootstrap to five attempts per one-hour window.
+- Store only a SHA-256 bucket key derived from the route scope and socket remote address; never store the raw source IP in the limiter table.
+- Keep the limits active across Windows Service restarts and expire old buckets safely.
+- Add an additive SQLite migration and regression tests for existing-database upgrades, restart persistence, source/scope isolation and window expiry.
+
+### Notes
+- The generic API-wide throttle remains process-local; loopback-only binding stays in place and LAN access is still gated on the remaining security acceptance work.
+
+
+## 0.6.3 — Updater end-to-end validation release
+
+### Validation scope
+- Publish a new Develop release after the LocalSystem Task Scheduler updater fix.
+- Exercise the real incremental-update selection, SHA-256 verification, Task Scheduler handoff, Windows Service stop/start, and post-update health check from an installed 0.6.2 Develop build.
+- Retain the previous immutable release so rollback remains available if the update fails.
+
+### Notes
+- This is a validation release. It does not introduce a new user-facing inventory or monitoring feature.
+- The release payload carries the new 0.6.3 build identity so the installed 0.6.2 client can discover and apply it through Settings.
+- The Windows Release and update channels remain separate; this is a Develop prerelease.
+
+## 0.6.3 — Persistent manual switch-port inventory
+
+### Added
+- Add SQLite-backed switch-port list/create/update/delete operations through Electron main-process IPC and the restricted preload API.
+- Reuse the existing `device_ports` schema with switch-only ownership, unique per-switch port numbers, VLAN and IPv4 validation, manual source attribution, and audit history.
+- Add a manual port editor inside the switch device editor, including port number, label, administrative state, VLAN, IP address and notes.
+- Keep port inventory strictly manual; no SNMP collection or remote switch configuration is performed.
+- Add repository tests for port persistence, validation, uniqueness, audit history, switch deletion cascade and inventory counts.
+
+
+## 0.6.2 — Persistent SQLite device inventory
+
+### Added
+- Move device inventory list, create, update and delete operations into the local SQLite database through the Electron main-process repository and restricted preload IPC.
+- Import the existing browser device inventory once using the `0003_legacy_device_import` marker after the branch registry has been migrated.
+- Enforce registered branch references, supported device types and statuses, IPv4 validation, unique management IP assignments, management VLAN bounds and same-branch parent-device relationships.
+- Persist vendor, model, hostname, MAC address, management VLAN, location, notes and optional parent-device references for future inventory form expansion.
+- Record device create, update, delete, legacy import and demo reset operations in the audit ledger.
+- Reset persistent device records together with the existing sample branch registry and keep browser preview behavior available.
+- Add repository tests for device CRUD, reopen persistence, validation, parent relationships, one-time import, audit history and reset behavior.
+
+### Notes
+- Device status values remain manually maintained demo/inventory values; this increment does not introduce monitoring, SNMP, discovery, ping, MikroTik API, NVR API or Agent communication.
+- The existing schema is reused; no destructive table rebuild or data migration is required.
+
+
+## 0.6.1 — Persistent SQLite branch registry
+
+### Added
+- Add a native SQLite database in the Electron main process using better-sqlite3, WAL journaling, foreign-key enforcement and the existing versioned core migration.
+- Move branch create, edit, list and delete operations from browser-only state into the workstation database, with a browser demo fallback for Vite preview.
+- Seed the initial six sample branches only when the branch table is empty; subsequent launches load persisted database records.
+- Import the existing browser branch registry once during the first database startup, then record a migration marker so stale browser storage cannot overwrite newer database changes.
+- Add server-side validation, case-insensitive duplicate-name protection, generated branch IDs and audit events for create/update/delete/reset.
+- Prevent branch deletion when a database device references it, using the existing foreign-key constraint.
+- Add a database status endpoint and automated repository tests for initialization, persistence, duplicate protection, referential integrity, audit history, legacy import and reset behavior.
+
+### Notes
+- Branch registry records are persistent local SQLite data in the packaged Electron app. Device records and monitoring states remain demo data in this increment.
+- No live network requests, discovery, SNMP, router changes, NVR operations or remote commands are enabled.
+- The database is stored under the application's per-user data directory and is not removed by the installer uninstall setting.
+
+## 0.6.0 — Phase 1 core schema and API/security contract
+
+### Added
+- Add the first versioned SQLite migration for the single-administrator account, revocable authentication sessions, branch registry, normalized device inventory, manually maintained device ports and audit events.
+- Add relational constraints and indexes for branch ownership, parent-device relationships, device types/statuses, unique port numbering, VLAN ranges and audit lookup.
+- Define the versioned REST API surface, one-time administrator bootstrap, Argon2id password hashing, hashed opaque session tokens, secure cookie requirements and server-side authorization boundaries.
+- Document the Phase 1 implementation sequence and acceptance criteria.
+
+### Notes
+- This is the Phase 1 foundation increment. The schema and API contract are not yet connected to the running app; the UI remains in explicitly disclosed demo mode.
+- No default credentials, device secrets, network discovery, SNMP, ICMP, remote commands or endpoint-agent operations were added.
+- Phase 0 UI/UX implementation is complete; manual Windows installation and visual acceptance remain in Phase 0.5 QA.
+
+## 0.5.22 — Dashboard and inventory UX accuracy
+
+### Improved
+- Replace hard-coded dashboard activity claims with a transparent summary derived from the current local inventory and demo job queue; remove misleading router-check and agent-heartbeat events.
+- Include every registered branch in the device branch filter, including branches with no assigned devices, while retaining legacy inventory branch values.
+- Add pressed-state semantics to inventory and notification filters and provide a clear, actionable empty state when inventory filters return no results.
+- Report the full registered branch count rather than only branches currently represented by devices.
+- Compact the sidebar further in very short desktop windows so all navigation destinations remain visible without an internal scrollbar.
+
+### Notes
+- UI/UX and local-data accuracy only; no backend, discovery or network operations were introduced.
+
+## 0.5.21 — Safer report exports
+
+### Improved
+- Keep generated CSV object URLs alive briefly after the browser receives the download click, then revoke them to avoid interrupting downloads.
+- Append the temporary download anchor to the document before clicking and remove it immediately afterward.
+- Neutralize spreadsheet formula prefixes in exported values to reduce CSV formula-injection risk when files are opened in spreadsheet software.
+
+### Notes
+- Report export UX and output safety only; no backend, discovery or network operations were introduced.
+
+## 0.5.20 — Dashboard sample-data clarity
+
+### Improved
+- Remove the inert dashboard period selector and present the chart window as a non-interactive sample label.
+- Calculate the displayed sample availability average from the chart series instead of showing an unrelated fixed percentage.
+- Identify the dashboard chart as illustrative data for assistive technology and clarify its time range.
+- Replace the misleading refresh action with a clear local-demo data indicator; no live refresh is implied.
+
+### Notes
+- UI/UX accuracy only; no live monitoring, discovery or network operations were introduced.
+
+## 0.5.19 — Interaction reliability and updater feedback
+
+### Improved
+- Prevent an earlier toast timeout from dismissing a newer notification.
+- Handle update check, download and install promise failures in the UI and surface actionable error state instead of unhandled rejections.
+- Revert the automatic update toggle when persisting the preference fails.
+- Prevent update actions from being triggered in incompatible updater states and improve busy-state feedback.
+
+### Notes
+- UI/UX reliability only; no live monitoring or remote network operations were added.
+
+## 0.5.18 — Data-driven dashboard and responsive interaction polish
+
+### Improved
+- Replace the fixed notification badge with an alert count derived from current device attention states and queued/running demo jobs.
+- Calculate online device percentage and operational branch ratio from the local inventory instead of presenting fixed percentages.
+- Clarify dashboard status labels so sample trends and attention states are not presented as live or critical telemetry.
+- Improve dense-width layouts, mobile page reflow, disabled-control feedback and keyboard focus visibility for scrollable content.
+
+### Notes
+- UI/UX and demo-data accuracy only. No live monitoring, discovery, backend or remote operations were added.
+
+## Earlier v0.5.x releases
+See the GitHub release history for the complete UI/UX increments.

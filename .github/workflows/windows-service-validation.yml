@@ -1,0 +1,417 @@
+name: Windows Service Validation
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [beta]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: windows-service-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  service-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Build backend and browser assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Run a command, stream its output, and surface a failed step as a
+          # readable annotation so the reason is visible without the raw log.
+          function Invoke-Build([string]$Label, [string]$File, [string[]]$Arguments) {
+            Write-Host "::group::$Label"
+            $log = New-Object System.Collections.Generic.List[string]
+            & $File @Arguments 2>&1 | ForEach-Object { $line = [string]$_; $log.Add($line); Write-Host $line }
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) {
+              # The raw log is not always retrievable, so the tail of the output
+              # is echoed as an annotation; that is the whole error message.
+              $tail = ($log | Select-Object -Last 12) -join ' | '
+              $safe = $tail -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+              Write-Host "::error title=Build failed: $Label::$safe"
+              throw "$Label failed with exit code $code."
+            }
+          }
+          Invoke-Build 'backend build' 'npm' @('run','backend:build')
+          # The previous interface at /legacy is built from src/. Its dist output
+          # is git-ignored, so this build is mandatory; without it the payload
+          # staging step fails on a missing dist directory.
+          Invoke-Build 'legacy browser build' 'npm' @('run','build')
+          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) {
+            Write-Host '::error title=Legacy build output missing::dist/index.html was not produced.'
+            throw 'Legacy build did not produce dist/index.html'
+          }
+          Invoke-Build 'theme dependency install' 'npm' @('install','--prefix','theme','--no-audit','--no-fund')
+          Invoke-Build 'theme single-file build' 'npm' @('run','theme:build:single')
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
+            Write-Host '::error title=Theme build output missing::theme/dist-single/index.html was not produced.'
+            throw 'Theme build did not produce theme/dist-single/index.html'
+          }
+      - name: Run backend unit tests (including SYSTEM Task Scheduler updater regression)
+        shell: pwsh
+        run: |
+          # Capture the output and echo it as an annotation: the raw step log is
+          # not always retrievable, and a bare exit code hides which test failed.
+          $log = New-Object System.Collections.Generic.List[string]
+          npm run test:unit 2>&1 | ForEach-Object { $line = [string]$_; $log.Add($line); Write-Host $line }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $failing = $log | Select-String -Pattern '^not ok|^# fail|AssertionError|Error:' | Select-Object -First 10
+            $text = ($failing | ForEach-Object { $_.Line }) -join ' | '
+            $safe = $text -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Unit tests failed::$safe"
+            exit $code
+          }
+      - name: Publish production Node dependencies
+        shell: pwsh
+        run: npm prune --omit=dev
+      - name: Publish Windows Service host
+        run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
+      - name: Stage browser, backend and Node runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Every copy is named so a failure reports which artefact broke, and the
+          # step surfaces errors as annotations instead of only in the log.
+          function Step([string]$Name, [scriptblock]$Body) {
+            Write-Host "::group::stage: $Name"
+            try { & $Body } catch {
+              Write-Host "::error title=Stage failed: $Name::$($_.Exception.Message)"
+              Write-Host $_.ScriptStackTrace
+              throw
+            } finally { Write-Host '::endgroup::' }
+          }
+          Step 'directories' {
+            New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
+          }
+          Step 'node runtime' {
+            $node = (Get-Command node.exe -ErrorAction Stop).Source
+            if (-not $node) { throw 'node.exe was not found on PATH.' }
+            Write-Host "Using $node"
+            Copy-Item -LiteralPath $node -Destination staging/runtime/node.exe -Force
+          }
+          Step 'backend and migrations' {
+            Copy-Item backend-dist/* staging/backend-dist/ -Recurse -Force
+            Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse -Force
+          }
+          Step 'web assets' {
+            # The new console is the application at /; the previous interface stays
+            # available at /legacy for one release so a rollback needs no reinstall.
+            if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
+            if (-not (Test-Path -LiteralPath 'dist' -PathType Container)) { throw 'The legacy browser build (dist/) is missing; run npm run build before staging.' }
+            if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'The legacy browser build has no index.html.' }
+            Copy-Item theme/dist-single/index.html staging/wwwroot/index.html -Force
+            New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
+            Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html -Force
+            New-Item -ItemType Directory -Force staging/wwwroot/legacy | Out-Null
+            Copy-Item dist/* staging/wwwroot/legacy/ -Recurse -Force
+          }
+          Step 'scripts' {
+            New-Item -ItemType Directory -Force staging/scripts | Out-Null
+            Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs staging/scripts/ -Force
+          }
+          Step 'production node_modules' {
+            # robocopy handles npm's deep trees, long paths and junctions that
+            # Copy-Item trips over; 0-7 are success codes, 8 and above are errors.
+            $result = Start-Process -FilePath robocopy.exe -Wait -PassThru -NoNewWindow `
+              -ArgumentList @('node_modules', 'staging/node_modules', '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/R:2', '/W:2')
+            if ($result.ExitCode -ge 8) {
+              throw "robocopy failed copying node_modules with exit code $($result.ExitCode)."
+            }
+            if (-not (Test-Path -LiteralPath 'staging/node_modules/@nestjs/core/package.json' -PathType Leaf)) {
+              throw 'Production node_modules were copied but @nestjs/core is missing.'
+            }
+          }
+          Step 'verify payload' {
+            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','wwwroot\legacy\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')) {
+              if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Staged payload is missing $file" }
+            }
+            Write-Host 'Staged payload verified.'
+          }
+      - name: Install immutable release, reject broken upgrade and verify rollback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sourcePath = (Resolve-Path staging).Path
+          $testRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-versioned-install-test'
+          $dataDirectory = Join-Path $env:ProgramData 'HyperFamily\Infrastructure'
+          $marker = Join-Path $dataDirectory 'ci-preservation-marker.txt'
+          New-Item -ItemType Directory -Force $testRoot, $dataDirectory | Out-Null
+          Set-Content -LiteralPath $marker -Value 'preserve-across-upgrade-and-uninstall'
+          try {
+            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
+            if ($LASTEXITCODE -ne 0) { throw "Initial v1 installation failed: $LASTEXITCODE" }
+            # Reinstall the same immutable version: byte-identical payload must be reused and service health restored.
+            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
+            if ($LASTEXITCODE -ne 0) { throw "Idempotent v1 reinstallation failed: $LASTEXITCODE" }
+            $releaseDirectories = @(Get-ChildItem -LiteralPath (Join-Path $testRoot 'releases') -Directory | Where-Object { $_.Name -eq 'ci-v1' })
+            if ($releaseDirectories.Count -ne 1) { throw 'Idempotent reinstallation created or removed an unexpected immutable release directory.' }
+            $v1Path = Join-Path $testRoot 'releases\ci-v1'
+            $v1Exe = Join-Path $v1Path 'HyperFamily.Service.exe'
+            $configuredV1 = (Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'").PathName
+            if ($configuredV1 -notlike "*$v1Exe*") { throw "Service is not configured to use v1: $configuredV1" }
+            $manifestV1 = Get-Content -LiteralPath (Join-Path $testRoot 'active-release.json') -Raw | ConvertFrom-Json
+            if ($manifestV1.version -ne 'ci-v1' -or $manifestV1.path -ne $v1Path) { throw 'Active release manifest does not describe v1.' }
+            $brokenSource = Join-Path $env:RUNNER_TEMP 'hyperfamily-broken-v2-source'
+            New-Item -ItemType Directory -Force $brokenSource | Out-Null
+            Copy-Item (Join-Path $sourcePath '*') $brokenSource -Recurse -Force
+            Set-Content -LiteralPath (Join-Path $brokenSource 'backend-dist\main.js') -Value 'this is deliberately invalid javascript !!!'
+            $upgradeFailed = $false
+            try {
+              & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $brokenSource -ReleaseVersion 'ci-v2' -InstallRoot $testRoot
+              if ($LASTEXITCODE -ne 0) { throw "v2 installer exited with code $LASTEXITCODE" }
+            } catch {
+              $upgradeFailed = $true
+              Write-Host "Expected v2 startup failure detected: $($_.Exception.Message)"
+            }
+            if (-not $upgradeFailed) { throw 'The intentionally broken v2 payload was unexpectedly accepted.' }
+            $service = Get-Service -Name 'HyperFamilyInfrastructure'
+            $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+            $configuredAfterRollback = (Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'").PathName
+            if ($configuredAfterRollback -notlike "*$v1Exe*") { throw "Rollback did not restore v1: $configuredAfterRollback" }
+            $manifestAfterRollback = Get-Content -LiteralPath (Join-Path $testRoot 'active-release.json') -Raw | ConvertFrom-Json
+            if ($manifestAfterRollback.version -ne 'ci-v1' -or $manifestAfterRollback.path -ne $v1Path) { throw 'Failed v2 upgrade changed the active release manifest.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $v1Path 'HyperFamily.Service.exe'))) { throw 'Previous immutable release was removed.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $testRoot 'releases\ci-v2\HyperFamily.Service.exe'))) { throw 'Failed candidate release was not retained for diagnostics.' }
+            $deadline = (Get-Date).AddSeconds(30)
+            $healthy = $false
+            $lastError = 'No health response received.'
+            while ((Get-Date) -lt $deadline) {
+              try {
+                $health = Invoke-RestMethod http://127.0.0.1:4317/health -TimeoutSec 2
+                if ($health.status -eq 'ok' -and $health.database -eq 'ready') { $healthy = $true; break }
+                $lastError = "Unexpected health response: $($health | ConvertTo-Json -Compress)"
+              } catch { $lastError = $_.Exception.Message; Start-Sleep -Seconds 2 }
+            }
+            if (-not $healthy) { throw "v1 backend did not recover after rollback: $lastError" }
+            $page = Invoke-WebRequest http://127.0.0.1:4317/ -TimeoutSec 10
+            if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<div id="root">') { throw 'Browser entry point was not served after rollback.' }
+
+            # Validate child-process supervision: killing Node must result in a new backend PID and healthy API.
+            $nodeExe = Join-Path $v1Path 'runtime\node.exe'
+            $backendProcess = Get-CimInstance Win32_Process | Where-Object {
+              $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+            } | Select-Object -First 1
+            if (-not $backendProcess) { throw 'Could not locate the supervised backend process.' }
+            $oldBackendPid = [int]$backendProcess.ProcessId
+            Stop-Process -Id $oldBackendPid -Force
+            $restartDeadline = (Get-Date).AddSeconds(50)
+            $newBackendPid = $null
+            $recovered = $false
+            while ((Get-Date) -lt $restartDeadline) {
+              Start-Sleep -Seconds 2
+              $candidate = Get-CimInstance Win32_Process | Where-Object {
+                $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+              } | Select-Object -First 1
+              if ($candidate -and [int]$candidate.ProcessId -ne $oldBackendPid) {
+                try {
+                  $health = Invoke-RestMethod http://127.0.0.1:4317/health -TimeoutSec 2
+                  if ($health.status -eq 'ok' -and $health.database -eq 'ready') {
+                    $newBackendPid = [int]$candidate.ProcessId
+                    $recovered = $true
+                    break
+                  }
+                } catch { }
+              }
+            }
+            if (-not $recovered) { throw 'Windows Service did not restart the terminated backend and restore health.' }
+            Write-Host "Backend supervision recovered: PID $oldBackendPid -> $newBackendPid."
+
+            # Validate graceful service stop and automatic startup configuration.
+            $serviceConfig = Get-CimInstance Win32_Service -Filter "Name='HyperFamilyInfrastructure'"
+            if ($serviceConfig.StartMode -ne 'Auto') { throw "Service startup mode is not Automatic: $($serviceConfig.StartMode)" }
+            Stop-Service -Name 'HyperFamilyInfrastructure'
+            (Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+            $stoppedChild = Get-CimInstance Win32_Process | Where-Object {
+              $_.ExecutablePath -eq $nodeExe -and $_.CommandLine -like '*backend-dist\main.js*'
+            } | Select-Object -First 1
+            if ($stoppedChild) { throw 'Backend child process remained after graceful service stop.' }
+            Start-Service -Name 'HyperFamilyInfrastructure'
+            (Get-Service -Name 'HyperFamilyInfrastructure').WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+            $startupDeadline = (Get-Date).AddSeconds(40)
+            $startupHealthy = $false
+            while ((Get-Date) -lt $startupDeadline) {
+              try {
+                $health = Invoke-RestMethod http://127.0.0.1:4317/health -TimeoutSec 2
+                if ($health.status -eq 'ok' -and $health.database -eq 'ready') { $startupHealthy = $true; break }
+              } catch { Start-Sleep -Seconds 2 }
+            }
+            if (-not $startupHealthy) { throw 'Backend did not become healthy after service restart.' }
+
+            & pwsh -NoProfile -File scripts/uninstall-service.ps1
+            if ($LASTEXITCODE -ne 0) { throw "Service uninstall failed: $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Uninstall unexpectedly removed application data from ProgramData.' }
+          }
+
+          finally {
+            $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
+            if ($service) {
+              if ($service.Status -ne 'Stopped') {
+                Stop-Service -Name 'HyperFamilyInfrastructure' -Force -ErrorAction SilentlyContinue
+                $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+              }
+              & sc.exe delete 'HyperFamilyInfrastructure' | Out-Null
+            }
+          }
+
+      - name: Assemble browser-only Windows test package
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-web-windows-x64'
+          $payload = Join-Path $packageRoot 'payload'
+          $packageScripts = Join-Path $packageRoot 'scripts'
+          New-Item -ItemType Directory -Force $payload, $packageScripts | Out-Null
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $payload -Recurse -Force
+          Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1 $packageScripts
+          @'
+          # HyperFamily Infrastructure — Windows x64 test build
+
+          This is a browser-based local test package. It does not install or launch Electron.
+          The Windows Service listens only on 127.0.0.1:4317. LAN access is intentionally disabled.
+
+          ## Requirements
+          - Windows 10/11 x64 or Windows Server 2019+ x64
+          - PowerShell 7 (pwsh) and an elevated Administrator session
+          - Keep this extracted folder in place until installation finishes; the installer copies payload into Program Files.
+
+          ## Install
+          Open PowerShell as Administrator in this extracted folder and run:
+
+          ~~~powershell
+          .\scripts\install-versioned-release.ps1 -SourceDirectory .\payload -ReleaseVersion "test-${{ github.run_number }}" -InstallRoot "$env:ProgramFiles\HyperFamily\Infrastructure"
+          ~~~
+
+          After the installer reports a healthy backend, open http://127.0.0.1:4317/ in a browser on the same PC. On first launch, create the initial administrator account.
+
+          ## Uninstall
+          From an elevated PowerShell session run:
+
+          ~~~powershell
+          .\scripts\uninstall-service.ps1
+          ~~~
+
+          Uninstall removes the Windows Service but deliberately preserves database and application data under %ProgramData%\HyperFamily\Infrastructure. It does not delete installed version folders; remove those manually only after confirming you no longer need rollback files.
+
+          ## Test-build limitations
+          - This is a CI test artifact, not a signed production installer.
+          - HTTPS and LAN binding are not enabled. Do not expose port 4317 to the network.
+          - Monitoring, topology, remote access, device discovery and live network integrations are not enabled.
+          - Back up any existing application data before testing. Do not point this build at a production database.
+          '@ | Set-Content -LiteralPath (Join-Path $packageRoot 'README-INSTALL.txt') -Encoding UTF8
+
+      - name: Upload Windows x64 browser test package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperfamily-web-windows-x64
+          path: ${{ runner.temp }}/hyperfamily-web-windows-x64/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install Inno Setup
+        if: success()
+        run: choco install innosetup --no-progress -y
+
+      - name: Compile release installer
+        id: version
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw "package.json version is not a stable semver: $($package.version)" }
+          $releaseVersion = "$($package.version)-develop.${{ github.run_id }}"
+          "release_version=$releaseVersion" >> $env:GITHUB_OUTPUT
+          @{ version=$releaseVersion; commitSha='${{ github.sha }}' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Compress-Archive -Path 'staging/*' -DestinationPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -CompressionLevel Optimal
+          $installer = 'output/HyperFamily-Infrastructure-Setup-x64.exe'
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The Windows setup executable was not produced.' }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          $payloadHash = (Get-FileHash -LiteralPath "output/HyperFamily-Infrastructure-Payload-x64.zip" -Algorithm SHA256).Hash
+          @("$hash  HyperFamily-Infrastructure-Setup-x64.exe", "$payloadHash  HyperFamily-Infrastructure-Payload-x64.zip") | Set-Content output/SHA256SUMS.txt -Encoding ASCII
+
+      - name: Validate incremental package generation
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'hyperfamily-delta-validation'
+          $old = Join-Path $root 'old'
+          $new = Join-Path $root 'new'
+          New-Item -ItemType Directory -Force $old, $new | Out-Null
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $old -Recurse -Force
+          Copy-Item (Join-Path (Resolve-Path staging).Path '*') $new -Recurse -Force
+          Set-Content -LiteralPath (Join-Path $new 'delta-test.txt') -Value 'changed in v2'
+          Set-Content -LiteralPath (Join-Path $old 'obsolete-test.txt') -Value 'remove this file'
+          Compress-Archive -Path (Join-Path $old '*') -DestinationPath (Join-Path $root 'old.zip') -CompressionLevel Optimal
+          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory $new -PreviousPayloadZip (Join-Path $root 'old.zip') -BaseVersion 'ci-v1' -TargetVersion 'ci-v2' -OutputZip (Join-Path $root 'delta.zip') -InfoPath (Join-Path $root 'DELTA-INFO.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Delta package generation failed.' }
+          Expand-Archive -LiteralPath (Join-Path $root 'delta.zip') -DestinationPath (Join-Path $root 'verify') -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $root 'verify\delta-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.baseVersion -ne 'ci-v1' -or $manifest.targetVersion -ne 'ci-v2') { throw 'Delta manifest version metadata is incorrect.' }
+          if (-not ($manifest.files | Where-Object { $_.path -eq 'delta-test.txt' })) { throw 'Changed file was omitted from the delta.' }
+          if (-not ($manifest.deletedFiles -contains 'obsolete-test.txt')) { throw 'Deleted file was omitted from the delta.' }
+          $info = Get-Content -LiteralPath (Join-Path $root 'DELTA-INFO.json') -Raw | ConvertFrom-Json
+          if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1) { throw 'Delta metadata is invalid.' }
+          Write-Host "Delta package generation validated. Archive size: $($info.size) bytes."
+
+      - name: Create incremental update package
+        id: delta
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/${{ github.repository }}/releases?per_page=100' -Headers $headers
+          $previous = @($releases | Where-Object {
+            $_.prerelease -and -not $_.draft -and $_.tag_name -match '-develop\.' -and
+            ($_.assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' }).Count -gt 0
+          } | Sort-Object { [DateTime]$_.published_at } -Descending | Select-Object -First 1)
+          if ($previous.Count -eq 0) { throw 'No previous develop payload exists; cannot create a safe incremental package.' }
+          $asset = $previous[0].assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' } | Select-Object -First 1
+          $previousZip = Join-Path $env:RUNNER_TEMP 'previous-develop-payload.zip'
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $previousZip
+          $targetVersion = '${{ steps.version.outputs.release_version }}'
+          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory staging -PreviousPayloadZip $previousZip -BaseVersion $previous[0].tag_name -TargetVersion $targetVersion -OutputZip 'output/HyperFamily-Infrastructure-Delta-x64.zip' -InfoPath 'output/DELTA-INFO.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the incremental update package.' }
+          $deltaHash = (Get-FileHash -LiteralPath 'output/HyperFamily-Infrastructure-Delta-x64.zip' -Algorithm SHA256).Hash
+          $infoHash = (Get-FileHash -LiteralPath 'output/DELTA-INFO.json' -Algorithm SHA256).Hash
+          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$deltaHash  HyperFamily-Infrastructure-Delta-x64.zip" -Encoding ASCII
+          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$infoHash  DELTA-INFO.json" -Encoding ASCII
+          "available=true" >> $env:GITHUB_OUTPUT
+
+      - name: Publish develop test release
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.release_version }}
+          target_commitish: ${{ github.sha }}
+          name: HyperFamily Infrastructure ${{ steps.version.outputs.release_version }}
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            output/HyperFamily-Infrastructure-Setup-x64.exe
+            output/HyperFamily-Infrastructure-Payload-x64.zip
+            output/HyperFamily-Infrastructure-Delta-x64.zip
+            output/DELTA-INFO.json
+            output/SHA256SUMS.txt
