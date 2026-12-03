@@ -31,11 +31,16 @@ jobs:
           # readable annotation so the reason is visible without the raw log.
           function Invoke-Build([string]$Label, [string]$File, [string[]]$Arguments) {
             Write-Host "::group::$Label"
-            & $File @Arguments 2>&1 | ForEach-Object { Write-Host $_ }
+            $log = New-Object System.Collections.Generic.List[string]
+            & $File @Arguments 2>&1 | ForEach-Object { $line = [string]$_; $log.Add($line); Write-Host $line }
             $code = $LASTEXITCODE
             Write-Host '::endgroup::'
             if ($code -ne 0) {
-              Write-Host "::error title=Build failed: $Label::$File $($Arguments -join ' ') exited with code $code"
+              # The raw log is not always retrievable, so the tail of the output
+              # is echoed as an annotation; that is the whole error message.
+              $tail = ($log | Select-Object -Last 12) -join ' | '
+              $safe = $tail -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+              Write-Host "::error title=Build failed: $Label::$safe"
               throw "$Label failed with exit code $code."
             }
           }
