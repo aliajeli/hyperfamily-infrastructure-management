@@ -24,11 +24,22 @@ jobs:
       - name: Install Node dependencies
         run: npm install
       - name: Build backend and browser assets
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           npm run backend:build
+          if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
+          # The previous interface at /legacy is built from src/. Its dist output
+          # is git-ignored, so this build is mandatory; without it the payload
+          # staging step fails on a missing dist directory.
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy browser build failed.' }
+          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'Legacy build did not produce dist/index.html' }
           npm install --prefix theme --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Theme dependency install failed.' }
           npm run theme:build:single
+          if ($LASTEXITCODE -ne 0) { throw 'Theme single-file build failed.' }
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme single-file build did not produce index.html' }
       - name: Run backend unit tests (including SYSTEM Task Scheduler updater regression)
         run: npm run test:unit
       - name: Publish production Node dependencies
@@ -67,6 +78,8 @@ jobs:
             # The new console is the application at /; the previous interface stays
             # available at /legacy for one release so a rollback needs no reinstall.
             if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
+            if (-not (Test-Path -LiteralPath 'dist' -PathType Container)) { throw 'The legacy browser build (dist/) is missing; run npm run build before staging.' }
+            if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'The legacy browser build has no index.html.' }
             Copy-Item theme/dist-single/index.html staging/wwwroot/index.html -Force
             New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
             Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html -Force

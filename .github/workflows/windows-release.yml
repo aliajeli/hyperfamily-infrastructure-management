@@ -47,7 +47,17 @@ jobs:
         run: |
           npm install
           npm run backend:build
+          if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
+          # src/ is the previous interface served at /legacy; its dist/ is ignored
+          # by git, so it must be built here or the payload cannot be assembled.
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy browser build failed.' }
+          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'Legacy build did not produce dist/index.html' }
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
+            npm install --prefix theme --no-audit --no-fund
+            npm run theme:build:single
+            if ($LASTEXITCODE -ne 0) { throw 'Theme single-file build failed.' }
+          }
           npm prune --omit=dev
       - name: Publish Windows service host
         run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
