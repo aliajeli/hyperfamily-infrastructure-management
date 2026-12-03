@@ -450,6 +450,56 @@ success) and verifies the payload (`HyperFamily.Service.exe`, `runtime/node.exe`
 `backend-dist/main.js`, `wwwroot/index.html`, `wwwroot/legacy/index.html`,
 `0001_core.sql`, `scripts/apply-update.ps1`) before the installer runs.
 
+## 6j. Cameras on DVRs and standalone cameras (0.7.4), and the pull-request reset
+
+### Why "the model is detected but no cameras appear"
+`fetchChannels` only ever requested `/ISAPI/ContentMgmt/InputProxy/channels`.
+That document belongs to **NVRs**. A **DVR** answers
+`/ISAPI/ContentMgmt/StreamingProxy/channels`, and a **standalone IP camera**
+answers the legacy `/ISAPI/Streaming/channels`. Device info is served at
+`/ISAPI/System/deviceInfo` on every family, which is exactly why the model and
+serial appeared while the channel list stayed empty.
+
+`fetchChannels` now walks `CHANNEL_CANDIDATES` in order and stops at the first
+answer that contains at least one channel. It returns
+`{ channels, discovery }`, where `discovery.attempted` records the reply from
+every path tried, and `discovery.source` names the winning family. Notes for
+future work:
+
+| Family | Path | Element | Name field | State field |
+| --- | --- | --- | --- | --- |
+| InputProxy (NVR) | `ContentMgmt/InputProxy/channels` | `<InputProxyChannel>` | `name` | `online` |
+| StreamingProxy (DVR) | `ContentMgmt/StreamingProxy/channels` | `<StreamingProxyChannel>`, `<DVRChannel>`, `<DVRChannelEntry>` | `channelName` | `enabled` |
+| Streaming (camera) | `Streaming/channels` | `<StreamingChannel>`, `<VideoInputChannel>` | `channelName` | `enabled` |
+
+Network failures abort immediately (they are not endpoint problems), 401/403 on
+a path moves to the next candidate but is remembered, and if every candidate
+fails with auth the auth error is raised. A device that answers but lists nothing
+is reported as `errorKind: 'unsupported'` with the per-path explanations.
+
+### Diagnostics endpoint
+`GET /api/v1/cameras/sources/:deviceId/diagnose` performs read-only GETs against
+`deviceInfo`, `InputProxy/channels`, `InputProxy/channels/status`,
+`StreamingProxy/channels` and `Streaming/channels`, returning `{ok, status,
+excerpt}` for each. The Cameras page's **Diagnose** button renders those rows.
+
+When a device lists no cameras, check in this order:
+1. Every path answers 401/403 → the account lacks **Remote: Configure** /
+   **Camera Management** permission on the device.
+2. `StreamingProxy/channels` answers but is empty → the recorder has no inputs
+   enabled (analogue channels are disabled in the device's own menu).
+3. Every path answers 404 → the firmware moved the document; add the new path to
+   `CHANNEL_CANDIDATES` and a test to `tests/isapi.test.cjs`.
+
+### Pull requests
+- **#1 (`develop → beta`, 252 commits) was closed without merging.** Its content
+  is fully contained in `develop`; a 252-commit review is meaningless and would
+  make a beta failure untraceable.
+- **#2 (`develop → beta`) replaces it** and carries the validated 0.7.x line.
+  All checks pass on its head commit (`service-smoke`, `validate`).
+- Rule still in force: never merge to `beta`/`main` without explicit approval.
+  The maintainer has approved merging once the real-Windows gates below pass.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
