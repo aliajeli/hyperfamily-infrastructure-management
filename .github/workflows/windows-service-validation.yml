@@ -27,19 +27,33 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npm run backend:build
-          if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
+          # Run a command, stream its output, and surface a failed step as a
+          # readable annotation so the reason is visible without the raw log.
+          function Invoke-Build([string]$Label, [string]$File, [string[]]$Arguments) {
+            Write-Host "::group::$Label"
+            & $File @Arguments 2>&1 | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) {
+              Write-Host "::error title=Build failed: $Label::$File $($Arguments -join ' ') exited with code $code"
+              throw "$Label failed with exit code $code."
+            }
+          }
+          Invoke-Build 'backend build' 'npm' @('run','backend:build')
           # The previous interface at /legacy is built from src/. Its dist output
           # is git-ignored, so this build is mandatory; without it the payload
           # staging step fails on a missing dist directory.
-          npm run build
-          if ($LASTEXITCODE -ne 0) { throw 'Legacy browser build failed.' }
-          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'Legacy build did not produce dist/index.html' }
-          npm install --prefix theme --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw 'Theme dependency install failed.' }
-          npm run theme:build:single
-          if ($LASTEXITCODE -ne 0) { throw 'Theme single-file build failed.' }
-          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme single-file build did not produce index.html' }
+          Invoke-Build 'legacy browser build' 'npm' @('run','build')
+          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) {
+            Write-Host '::error title=Legacy build output missing::dist/index.html was not produced.'
+            throw 'Legacy build did not produce dist/index.html'
+          }
+          Invoke-Build 'theme dependency install' 'npm' @('install','--prefix','theme','--no-audit','--no-fund')
+          Invoke-Build 'theme single-file build' 'npm' @('run','theme:build:single')
+          if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
+            Write-Host '::error title=Theme build output missing::theme/dist-single/index.html was not produced.'
+            throw 'Theme build did not produce theme/dist-single/index.html'
+          }
       - name: Run backend unit tests (including SYSTEM Task Scheduler updater regression)
         run: npm run test:unit
       - name: Publish production Node dependencies
