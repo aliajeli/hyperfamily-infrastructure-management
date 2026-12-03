@@ -8,6 +8,8 @@ import {
   IconSettings,
   IconShieldCheck,
   IconTerminal2,
+  IconDeviceCctv,
+  IconBroadcast,
 } from '@tabler/icons-react';
 import type { ComponentType } from 'react';
 
@@ -42,7 +44,9 @@ export const navGroups: NavGroup[] = [
   {
     title: 'System',
     items: [
+      { id: 'Cameras', label: 'Cameras', icon: IconDeviceCctv },
       { id: 'Terminal', label: 'Terminal', icon: IconTerminal2, badge: 'demo' },
+      { id: 'RemoteDesktop', label: 'Remote desktop', icon: IconBroadcast, badge: 'demo' },
       { id: 'Settings', label: 'Settings', icon: IconSettings },
     ],
   },

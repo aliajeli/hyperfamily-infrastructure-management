@@ -1,0 +1,37 @@
+import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
+import { SessionGuard } from '../auth/session.guard';
+import { parseInputObject } from '../common/input-validation';
+import { CamerasService } from './cameras.service';
+
+@Controller('api/v1/cameras')
+@UseGuards(SessionGuard)
+export class CamerasController {
+  constructor(private readonly cameras: CamerasService) {}
+
+  @Get('sources')
+  sources() {
+    return this.cameras.listSources();
+  }
+
+  @Get('sources/:deviceId/probe')
+  probe(@Param('deviceId') deviceId: string) {
+    return this.cameras.probe(deviceId);
+  }
+
+  @Post('probe')
+  probeAll() {
+    return this.cameras.probeAll();
+  }
+
+  @Put('sources/:deviceId/credentials')
+  saveCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() _req: Request) {
+    const input = parseInputObject(body, ['username', 'password']);
+    return this.cameras.saveCredentials(deviceId, String(input.username ?? ''), String(input.password ?? ''));
+  }
+
+  @Delete('sources/:deviceId/credentials')
+  clearCredentials(@Param('deviceId') deviceId: string) {
+    return this.cameras.clearCredentials(deviceId);
+  }
+}

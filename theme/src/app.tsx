@@ -12,6 +12,7 @@ import { BranchEditorView, DeviceEditorView } from '@/views/editors';
 import { DevicesView } from '@/views/devices-view';
 import { MonitoringView } from '@/views/monitoring-view';
 import { SettingsView } from '@/views/settings-view';
+import { CamerasView } from '@/views/cameras-view';
 import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, ReportsView, TerminalView, TopologyView } from '@/views/operations-views';
 import { cn } from '@/lib/utils';
 
@@ -59,6 +60,7 @@ function Shell() {
       case 'Devices': return <DevicesView />;
       case 'DeviceEditor': return <DeviceEditorView deviceId={route.deviceId} />;
       case 'Monitoring': return <MonitoringView />;
+      case 'Cameras': return <CamerasView />;
       case 'Topology': return <TopologyView />;
       case 'Diagnostics': return <DiagnosticsView />;
       case 'Reports': return <ReportsView />;

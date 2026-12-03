@@ -4,7 +4,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 /** Sign-in gate. Supports both the first-run bootstrap and the normal login. */
 export function LoginView({ onSignedIn }: { onSignedIn: () => void }) {
@@ -32,7 +32,15 @@ export function LoginView({ onSignedIn }: { onSignedIn: () => void }) {
       }
       onSignedIn();
     } catch (cause) {
-      setError(cause instanceof Error && cause.message === 'confirm' ? 'The two passwords do not match.' : 'Sign-in failed. Check your credentials and that the service is running.');
+      if (cause instanceof Error && cause.message === 'confirm') {
+        setError('The two passwords do not match.');
+      } else if (cause instanceof ApiError && cause.status === 0) {
+        setError('The local service is not reachable. Start the HyperFamily service and try again.');
+      } else if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+        setError('Wrong username or password.');
+      } else {
+        setError(cause instanceof Error && cause.message ? cause.message : 'Sign-in failed.');
+      }
     } finally {
       setBusy(false);
     }

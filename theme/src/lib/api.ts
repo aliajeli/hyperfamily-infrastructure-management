@@ -17,7 +17,23 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** True for any 401: missing session, expired token or revoked cookie. */
+export const isUnauthorized = (error: unknown): boolean => error instanceof ApiError && error.status === 401;
+
+/**
+ * Called whenever the service answers 401 so the shell can send the operator
+ * back to the sign-in card. Sign-in and bootstrap requests opt out, otherwise a
+ * wrong password would look like an expired session.
+ */
+let onUnauthorized: (() => void) | null = null;
+export const setUnauthorizedHandler = (handler: (() => void) | null) => {
+  onUnauthorized = handler;
+};
+
+type RequestInitWithAuth = RequestInit & { skipAuthRedirect?: boolean };
+
+async function request<T>(path: string, options: RequestInitWithAuth = {}): Promise<T> {
+  const { skipAuthRedirect, ...init } = options;
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
@@ -32,6 +48,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     ? await response.json().catch(() => null)
     : await response.text().catch(() => '');
   if (!response.ok) {
+    if (response.status === 401 && !skipAuthRedirect) onUnauthorized?.();
     if (response.status === 429) {
       const header = response.headers.get('retry-after');
       const retryAfterMs = header !== null && Number.isFinite(Number(header)) ? Number(header) * 1000 : undefined;
@@ -176,6 +193,28 @@ export type BackupRecord = {
   recordCounts: { branches: number; devices: number; switchPorts: number };
 };
 
+export type CameraSource = {
+  deviceId: string;
+  deviceName: string;
+  branchName: string;
+  host: string;
+  secure: boolean;
+  hasCredentials: boolean;
+};
+
+export type CameraChannel = { id: string; name: string; online: boolean };
+
+export type CameraProbe = {
+  source: CameraSource;
+  reachable: boolean;
+  error: string;
+  errorKind: '' | 'auth' | 'network' | 'protocol' | 'unsupported';
+  deviceInfo: { model: string; serial: string; firmware: string } | null;
+  channels: CameraChannel[];
+  checkedAt: string;
+  latencyMs: number | null;
+};
+
 export type BackupList = {
   items: BackupRecord[];
   schedule: { enabled: boolean; frequency: string; localTime: string; retentionCount: number; timeZone: string };
@@ -246,10 +285,10 @@ export const api = {
   auth: {
     bootstrapStatus: () => request<{ initialized: boolean }>('/api/v1/auth/bootstrap-status'),
     bootstrap: (username: string, password: string) =>
-      request<{ user: { id: string; username: string } }>('/api/v1/auth/bootstrap', json('POST', { username, password })),
+      request<{ user: { id: string; username: string } }>('/api/v1/auth/bootstrap', { ...json('POST', { username, password }), skipAuthRedirect: true }),
     login: (username: string, password: string) =>
-      request<{ user: { id: string; username: string } }>('/api/v1/auth/login', json('POST', { username, password })),
-    me: () => request<{ id: string; username: string }>('/api/v1/auth/me'),
+      request<{ user: { id: string; username: string } }>('/api/v1/auth/login', { ...json('POST', { username, password }), skipAuthRedirect: true }),
+    me: () => request<{ id: string; username: string }>('/api/v1/auth/me', { skipAuthRedirect: true }),
     logout: () => request<{ success: boolean }>('/api/v1/auth/logout', json('POST')),
   },
   branches: {
@@ -289,6 +328,21 @@ export const api = {
       ),
   },
   system: { status: () => request<SystemStatus>('/api/v1/system/status') },
+  cameras: {
+    sources: () => request<CameraSource[]>('/api/v1/cameras/sources'),
+    probe: (deviceId: string) => request<CameraProbe>(`/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/probe`),
+    probeAll: () => request<CameraProbe[]>('/api/v1/cameras/probe', json('POST', {})),
+    saveCredentials: (deviceId: string, username: string, password: string) =>
+      request<{ deviceId: string; hasCredentials: boolean }>(
+        `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/credentials`,
+        json('PUT', { username, password }),
+      ),
+    clearCredentials: (deviceId: string) =>
+      request<{ deviceId: string; hasCredentials: boolean }>(
+        `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/credentials`,
+        json('DELETE'),
+      ),
+  },
   updates: {
     check: (channel: string) =>
       request<{ state: string; channel: string; currentVersion: string; version: string; message: string; size: number; packageType: 'delta' | 'full' | null; releaseUrl: string }>(

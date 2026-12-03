@@ -283,6 +283,52 @@ desktop, Help centre.
 - Visual inspection in a real browser (no headless browser in the sandbox) and
   the installed Windows service on the user's machine.
 
+## 6f. Cameras (Hikvision ISAPI) and session handling (0.7.1)
+
+### Camera layer (new backend module)
+- `backend/db/migrations/0008_camera_credentials.sql`: per-device credentials,
+  AES-256-GCM ciphertext + iv + tag. Cascades when the device is deleted.
+- `backend/src/cameras/`:
+  - `camera-crypto.ts` - seal/open with a key derived from
+    `HYPERFAMILY_SECRET` (fallback: database path), so credentials survive
+    restarts. Passwords are never returned by any endpoint.
+  - `hikvision-parse.ts` - pure ISAPI XML and digest parsers (unit-tested).
+  - `hikvision.client.ts` - read-only ISAPI GET with digest auth, 6 s timeout,
+    512 KB body cap. TLS is only HTTP today; `secure` is carried for later.
+  - `cameras.service.ts` / `cameras.controller.ts` - `GET sources`,
+    `GET sources/:id/probe`, `POST probe` (batched, 4 at a time),
+    `PUT|DELETE sources/:id/credentials`. All guarded by `SessionGuard`.
+- Only two read-only endpoints are called: `/ISAPI/System/deviceInfo` and
+  `/ISAPI/ContentMgmt/InputProxy/channels`. No snapshots, no streaming, no writes.
+- Device errors are surfaced verbatim (`network`, `auth`, `protocol`); camera
+  rows are never fabricated.
+
+### Sign-in repair
+- The theme now installs a global 401 handler in `lib/api.ts`
+  (`setUnauthorizedHandler`, opt-out via `skipAuthRedirect` for the auth calls
+  themselves). Any 401 from any page returns to the sign-in card.
+- `main.tsx` revalidates `/auth/me` on window focus and every 120 s while signed
+  in, so an expired cookie is caught before the operator hits a dead page.
+- The sign-in card distinguishes 401/403 (wrong password), network error
+  (service stopped) and the bootstrap (first-run) case.
+
+### Verified in-sandbox
+- `npm test`: 96 unit tests pass (1 intentionally skipped) plus 2 integration;
+  9 of them cover camera encryption, tamper detection, digest headers and the
+  ISAPI parsers.
+- Live service: `GET /cameras/sources` returns only NVR/camera devices and is
+  401 without a session; saving a password stores ciphertext only (verified by
+  reading the database directly); an unreachable host reports
+  `The device refused the connection.` with kind `network`; deleting the device
+  removes the credential row.
+- Session expiry: expiring `auth_sessions.expires_at` turned `/auth/me`,
+  `/branches` and `/cameras/sources` into 401 and a fresh login restored access.
+
+### Not verified
+- A real Hikvision NVR: no device is reachable from this sandbox, so the digest
+  handshake and XML shapes are verified against fixtures, not hardware. The user
+  must confirm against their NVR.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

@@ -1,0 +1,100 @@
+'use strict';
+// Unit coverage for the camera layer: ISAPI parsing, digest authentication and
+// credential encryption. Real devices are never contacted from a test.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+// The source is TypeScript; the tests load the compiled backend output.
+const { sealSecret, openSecret } = require('../backend-dist/cameras/camera-crypto.js');
+const { parseChannelsXml, parseDeviceInfoXml, buildDigestHeader, parseDigestChallenge } = require('../backend-dist/cameras/hikvision-parse.js');
+
+test('camera secrets round-trip and never store plaintext', () => {
+  const sealed = sealSecret('Hik12345');
+  assert.notEqual(sealed.ciphertext, 'Hik12345');
+  assert.equal(sealed.ciphertext.includes('Hik12345'), false);
+  assert.ok(sealed.iv.length > 0);
+  assert.ok(sealed.tag.length > 0);
+  assert.equal(openSecret(sealed), 'Hik12345');
+});
+
+test('empty password stays empty and decrypts to an empty string', () => {
+  const sealed = sealSecret('');
+  assert.equal(sealed.ciphertext, '');
+  assert.equal(openSecret(sealed), '');
+});
+
+test('a tampered ciphertext fails authentication instead of returning garbage', () => {
+  const sealed = sealSecret('Hik12345');
+  const flipped = sealed.ciphertext.slice(0, -2) + (sealed.ciphertext.endsWith('A=') ? 'B=' : 'A=');
+  assert.throws(() => openSecret({ ...sealed, ciphertext: flipped }));
+});
+
+test('two seals of the same password differ (random IV)', () => {
+  const first = sealSecret('same-password');
+  const second = sealSecret('same-password');
+  assert.notEqual(first.ciphertext, second.ciphertext);
+  assert.notEqual(first.iv, second.iv);
+  assert.equal(openSecret(first), openSecret(second));
+});
+
+test('device info XML is parsed into model, serial and firmware', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+  <DeviceInfo version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+    <deviceName>NVR-01</deviceName>
+    <deviceID>c0a80001</deviceID>
+    <model>DS-7608NXI-K1</model>
+    <serialNumber>DS-7608NXI0120240901AAWR123456</serialNumber>
+    <firmwareVersion>V4.30.060</firmwareVersion>
+  </DeviceInfo>`;
+  const info = parseDeviceInfoXml(xml);
+  assert.equal(info.model, 'DS-7608NXI-K1');
+  assert.equal(info.serial, 'DS-7608NXI0120240901AAWR123456');
+  assert.equal(info.firmware, 'V4.30.060');
+  assert.equal(info.deviceName, 'NVR-01');
+});
+
+test('channels XML keeps ids, names and the online flag', () => {
+  const xml = `<InputProxyChannelList version="2.0">
+    <InputProxyChannel>
+      <id>1</id>
+      <name>Entrance</name>
+      <srcInputPort>1</srcInputPort>
+      <online>true</online>
+    </InputProxyChannel>
+    <InputProxyChannel>
+      <id>2</id>
+      <name>Checkout aisle</name>
+      <srcInputPort>2</srcInputPort>
+      <online>false</online>
+    </InputProxyChannel>
+  </InputProxyChannelList>`;
+  const channels = parseChannelsXml(xml);
+  assert.equal(channels.length, 2);
+  assert.deepEqual(channels[0], { id: '1', name: 'Entrance', sourceInputPort: '1', online: true });
+  assert.deepEqual(channels[1], { id: '2', name: 'Checkout aisle', sourceInputPort: '2', online: false });
+});
+
+test('channels XML without names falls back to the channel id', () => {
+  const channels = parseChannelsXml('<InputProxyChannelList><InputProxyChannel><id>7</id></InputProxyChannel></InputProxyChannelList>');
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].name, 'Channel 7');
+});
+
+test('an empty or unexpected payload yields no channels instead of throwing', () => {
+  assert.deepEqual(parseChannelsXml(''), []);
+  assert.deepEqual(parseChannelsXml('<ResponseStatus><statusCode>4</statusCode></ResponseStatus>'), []);
+});
+
+test('digest challenge is parsed and the response header is well formed', () => {
+  const challenge = parseDigestChallenge(
+    'Digest qop="auth", realm="IP Camera(C1234)", nonce="abc123", stale="FALSE"',
+  );
+  assert.equal(challenge.realm, 'IP Camera(C1234)');
+  assert.equal(challenge.nonce, 'abc123');
+  const header = buildDigestHeader(challenge, 'GET', '/ISAPI/System/deviceInfo', 'admin', 'Hik12345');
+  assert.match(header, /^Digest /);
+  assert.match(header, /username="admin"/);
+  assert.match(header, /uri="\/ISAPI\/System\/deviceInfo"/);
+  assert.match(header, /response="[0-9a-f]{32}"/);
+  assert.match(header, /qop=auth/);
+});

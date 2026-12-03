@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.7.1 — Cameras page, Remote desktop in the menu, reliable sign-in
+
+### Added
+- **Cameras** page. It lists every device of type NVR or camera and reads the
+  attached channels live from the device with Hikvision ISAPI
+  (`/ISAPI/ContentMgmt/InputProxy/channels`, plus `/ISAPI/System/deviceInfo` for
+  model, serial and firmware).
+- Camera credentials per device, stored **encrypted** (AES-256-GCM) in a new
+  `camera_credentials` table. The password is never returned by the API, not even
+  to an administrator, and is wiped when the device is deleted.
+- Digest authentication against the devices; Basic auth is not required and no
+  write or streaming endpoint is used.
+- New endpoints under `/api/v1/cameras`: `GET sources`, `GET sources/:id/probe`,
+  `POST probe`, `PUT|DELETE sources/:id/credentials`. All require a session.
+- Remote desktop is reachable from the sidebar again, next to Terminal.
+
+### Fixed
+- **Sign-in screen.** A 401 from any request (missing session, expired token,
+  revoked cookie) now returns the operator to the sign-in card instead of leaving
+  a half-loaded page. The screen is re-checked when the tab regains focus and
+  every two minutes while signed in.
+- The sign-in card now distinguishes a wrong password (401/403) from a stopped
+  service (network error) instead of showing one generic message.
+
+### Notes
+- Camera failures are reported exactly as the device answered: unreachable host,
+  rejected password, unsupported response, or no channels attached. Camera rows
+  are never fabricated.
+- Unit tests cover the credential encryption round-trip, tamper detection,
+  digest header construction and the ISAPI XML parsers (9 tests).
+
 ## 0.7.0 — The new console becomes the application
 
 ### Changed

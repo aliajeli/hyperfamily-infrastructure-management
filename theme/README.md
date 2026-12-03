@@ -49,7 +49,8 @@ never presented as live data.
 | shadcn/ui-style primitives (button, card, badge, table, tabs, dialog, dropdown, select, switch, tooltip, progress, avatar, input, label, skeleton, separator) | done |
 | Collapsible grouped sidebar + header (search, theme switch, notifications, account menu) | done |
 | Dashboard: 4 × 25% statistics, probe + policy side by side, branch panel showing 8 cards without page scroll | done |
-| Sign-in gate against the real `/api/v1/auth` endpoints | done |
+| Sign-in gate against the real `/api/v1/auth` endpoints, returns on any 401 | done |
+| Cameras page reading NVR channels over Hikvision ISAPI | done |
 | Branches, Devices, Monitoring, Reports, Settings pages | next |
 
 ## Mapping notes

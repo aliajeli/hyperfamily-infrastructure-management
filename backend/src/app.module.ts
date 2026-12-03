@@ -11,6 +11,7 @@ import { UpdatesModule } from './updates/updates.module';
 import { BackupsModule } from './backups/backups.module';
 import { MonitoringModule } from './monitoring/monitoring.module';
 import { SystemModule } from './system/system.module';
+import { CamerasModule } from './cameras/cameras.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { SystemModule } from './system/system.module';
     BackupsModule,
     MonitoringModule,
     SystemModule,
+    CamerasModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],
