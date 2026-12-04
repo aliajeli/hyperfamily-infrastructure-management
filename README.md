@@ -67,7 +67,7 @@ Three branches, three channels, one workflow (`.github/workflows/windows-service
 
 - `package.json` is the single source of the semantic version. `scripts/resolve-release-tag.ps1` turns it into the channel tag; the run id keeps two builds of the same commit distinguishable.
 - `scripts/publish-release.ps1` compiles the installer, zips the full payload, builds an incremental package against the previous release on the same channel, writes `SHA256SUMS.txt` and creates or updates the release. It is idempotent: re-running the job uploads with `--clobber` instead of failing.
-- The updater only selects releases from its own channel: `beta` accepts `-beta.` tags and never a develop build, `stable` accepts only untagged semver releases, and an incremental package is applied only to the exact payload it was built from — otherwise the full package is downloaded.
+- The updater only selects releases from its own channel: `beta` accepts `-beta.` tags and never a develop build, `stable` accepts only untagged semver releases, and an incremental package is applied only to the exact payload it was built from — otherwise the full package is downloaded. When a channel has no earlier release to diff against, the publisher builds the incremental package against the nearest older channel instead (`beta` against `develop`, `main` against `beta` or `develop`), because those payloads are the same sources promoted forward; the delta is still applied only to the exact base version it names.
 - Merging to `main` fails loudly when the `package.json` version is already published from another commit, so a production version can never be silently reused.
 
 ### Promotion path and pull requests

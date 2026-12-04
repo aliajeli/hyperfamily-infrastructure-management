@@ -96,9 +96,31 @@ switch ($Channel) {
     'stable' { $baseRelease = Get-ChannelPayload '^v?\d+\.\d+\.\d+$' }
 }
 
+# A channel with no predecessor yet is not a dead end. The *first* beta release,
+# for example, would otherwise be published full-only, and every workstation that
+# installed it could never receive an incremental package -- which is exactly how
+# "it downloads the whole installer instead of the changes" happens even though
+# nothing is wrong with the updater. Fall back to the nearest older release on a
+# lower channel: those payloads are the same sources promoted forward, so an
+# installed develop build of that commit is the tree the beta delta is built from.
+# The updater still requires the installed version to equal the delta's base
+# exactly, so this widening can never turn into a guess.
+if ($baseRelease.Count -eq 0) {
+    switch ($Channel) {
+        'beta' { $baseRelease = Get-ChannelPayload '-develop\.' }
+        'stable' {
+            $baseRelease = Get-ChannelPayload '-beta\.'
+            if ($baseRelease.Count -eq 0) { $baseRelease = Get-ChannelPayload '-develop\.' }
+        }
+    }
+    if ($baseRelease.Count -gt 0) {
+        Write-Host "No previous $Channel release; building the incremental package against $($baseRelease[0].tag_name) instead."
+    }
+}
+
 $deltaAvailable = 'false'
 if ($baseRelease.Count -eq 0) {
-    Write-Host 'No previous release payload on this channel; publishing a full package only.'
+    Write-Host 'No previous release payload on any channel; publishing a full package only.'
 } else {
     $asset = $baseRelease[0].assets | Where-Object { $_.name -eq $payloadName } | Select-Object -First 1
     $previousZip = Join-Path $env:RUNNER_TEMP "previous-$Channel-payload.zip"
