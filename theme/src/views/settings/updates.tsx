@@ -84,16 +84,62 @@ export function UpdatesSettings() {
     }
   }, []);
 
+  /**
+   * A finished installation is acknowledged *before* the service is asked to
+   * clear it, and the reload marker is written to localStorage first.
+   *
+   * The service used to keep `completed` in its status file for ever. Every visit
+   * to this page therefore read a finished installation, said "Installed —
+   * reloading" and reloaded, and the marker lived in a ref that the reload threw
+   * away, so the loop repeated indefinitely and the operator could never reach
+   * Check or Download. Three things now stop that: the service clears the notice
+   * when acknowledged, the marker survives the reload, and a reload is performed
+   * at most once per installed version.
+   */
+  const finishInstall = useCallback(async (version: string) => {
+    if (reloading.current) return;
+    reloading.current = true;
+    let alreadyReloaded = '';
+    try {
+      alreadyReloaded = localStorage.getItem('hf-update-reloaded-version') ?? '';
+    } catch {
+      /* storage can be blocked; the worst case is one extra reload */
+    }
+    try {
+      // Clearing first means that even if the page is closed now, the loop is
+      // already broken for the next visit.
+      await api.updates.acknowledge();
+    } catch {
+      /* the reload below is still worth attempting */
+    }
+    if (alreadyReloaded === version) {
+      // This version already triggered its one reload; stay on the page so the
+      // operator can actually check for the next update.
+      setStatus((current) => (current ? { ...current, state: 'idle' } : current));
+      return;
+    }
+    try {
+      localStorage.setItem('hf-update-reloaded-version', version);
+    } catch {
+      /* non-fatal */
+    }
+    window.setTimeout(() => window.location.reload(), 800);
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
-        setStatus(await api.updates.status());
+        const current = await api.updates.status();
+        setStatus(current);
+        // A stale "installed - reloading" from an earlier visit must not trap the
+        // page: acknowledge it and show the update controls instead.
+        if (current.state === 'completed') await finishInstall(current.version ?? '');
       } catch (cause) {
         if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The update service did not answer.');
       }
       await loadInstalled();
     })();
-  }, [loadInstalled]);
+  }, [loadInstalled, finishInstall]);
 
   useEffect(() => {
     try {
@@ -107,32 +153,32 @@ export function UpdatesSettings() {
   useEffect(() => {
     if (!status || !ACTIVE.includes(status.state)) return;
     let active = true;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const next = await api.updates.status();
-          if (!active) return;
-          setStatus(next);
-          if (next.state === 'completed' && !reloading.current) {
-            // One reload proves the new bundle is actually being served.
-            reloading.current = true;
-            window.setTimeout(() => window.location.reload(), 1200);
-          }
-        } catch {
-          if (!active) return;
-          // During a restart the API is legitimately unreachable for a while.
-          if (status.state === 'installing' && installStartedAt.current > 0 &&
-              Date.now() - installStartedAt.current > 8 * 60_000) {
-            setError('The service did not come back within 8 minutes. Check the Windows Service and the updater helper log; the previous release is still installed for rollback.');
-          }
+    const tick = async () => {
+      try {
+        const next = await api.updates.status();
+        if (!active) return;
+        setStatus(next);
+        if (next.state === 'completed') {
+          await finishInstall(next.version ?? '');
+        } else if (next.state === 'idle' || next.state === 'error') {
+          installStartedAt.current = 0;
         }
-      })();
-    }, 2000);
+      } catch {
+        if (!active) return;
+        // During a restart the API is legitimately unreachable for a while.
+        if (status.state === 'installing' && installStartedAt.current > 0 &&
+            Date.now() - installStartedAt.current > 8 * 60_000) {
+          setError('The service did not come back within 8 minutes. Check the Windows Service and the updater helper log; the previous release is still installed for rollback.');
+        }
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [status]);
+  }, [status, finishInstall]);
 
   const guard = async (action: () => Promise<void>) => {
     setError('');

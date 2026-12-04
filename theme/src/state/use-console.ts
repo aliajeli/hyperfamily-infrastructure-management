@@ -8,6 +8,7 @@ export type Route =
   | { page: 'BranchEditor'; branchId?: string }
   | { page: 'Devices' }
   | { page: 'DeviceEditor'; deviceId?: string }
+  | { page: 'SwitchPorts'; deviceId: string }
   | { page: 'Monitoring' }
   | { page: 'Cameras' }
   | { page: 'Topology' }

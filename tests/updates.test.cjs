@@ -321,3 +321,23 @@ test('a cross-channel base still applies when the installed build matches it exa
   assert.equal(selectUpdatePackage(release, '1.0.0', deltaInfo).type, 'full');
   assert.equal(deltaBaseAccepts('0.8.1-develop.99', '0.8.1-develop.99'), true);
 });
+
+test('a finished installation is acknowledged once instead of trapping the page', () => {
+  // The helper writes `completed`. Nothing cleared it, so every visit to the
+  // Updates page saw a finished install, said "Installed - reloading" and reloaded
+  // itself again, and Check/Download were unreachable.
+  const { acknowledgeCompleted } = require('../backend-dist/updates/updates.service');
+  const completed = {
+    state: 'completed', phase: 'completed', percent: 100, version: '0.9.0',
+    channel: 'beta', message: 'The new version is installed.', updatedAt: new Date().toISOString(),
+  };
+  const cleared = acknowledgeCompleted(completed);
+  assert.equal(cleared.state, 'idle');
+  assert.match(cleared.message, /installed/);
+  // Any other state is left exactly as it is: acknowledging must never hide a
+  // real error or cancel a running download.
+  for (const state of ['idle', 'downloading', 'downloaded', 'error', 'installing']) {
+    const unchanged = { ...completed, state };
+    assert.deepEqual(acknowledgeCompleted(unchanged), unchanged);
+  }
+});

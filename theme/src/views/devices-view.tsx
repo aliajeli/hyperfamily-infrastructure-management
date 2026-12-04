@@ -73,6 +73,9 @@ export function DevicesView() {
                   </TD>
                   <TD className="text-right">
                     <div className="flex justify-end gap-1">
+                      {device.type === 'Switch' && (
+                        <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchPorts', deviceId: device.id })}>Ports</Button>
+                      )}
                       <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'DeviceEditor', deviceId: device.id })}>Edit</Button>
                       <Button variant="ghost" size="xs" className="text-error" onClick={() => void deleteDevice(device)}><IconTrash className="size-3.5" /></Button>
                     </div>
