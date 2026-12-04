@@ -30,6 +30,7 @@ if (-not (Test-Path -LiteralPath $PayloadZip -PathType Leaf)) {
     Remove-UpdateScheduledTask
     throw 'Downloaded update package was not found.'
 }
+$script:updateCompleted = $false
 $installRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $dataRoot = Split-Path -Parent $StatusPath
 $workRoot = Join-Path $dataRoot ('updates\stage-' + [Guid]::NewGuid().ToString('N'))
@@ -110,7 +111,9 @@ try {
         $activeManifestPath = Join-Path $installRoot 'active-release.json'
         if (-not (Test-Path -LiteralPath $activeManifestPath -PathType Leaf)) { throw 'The active release manifest is missing; a full update is required.' }
         $active = Get-Content -LiteralPath $activeManifestPath -Raw | ConvertFrom-Json
-        if ($active.version -ne $BaseVersion) { throw "Incremental package requires base $BaseVersion but this workstation runs $($active.version). A full update is required." }
+        if ($active.version -ne $BaseVersion) {
+            throw "This incremental package applies to $BaseVersion but the workstation runs $($active.version). Download the update again and choose the full package; nothing was changed."
+        }
         $baseRoot = [IO.Path]::GetFullPath([string]$active.path)
         $releasesRoot = [IO.Path]::GetFullPath((Join-Path $installRoot 'releases')).TrimEnd('\') + '\'
         if (-not $baseRoot.StartsWith($releasesRoot, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $baseRoot -PathType Container)) { throw 'The active release path is outside the managed releases directory or is missing.' }
@@ -149,7 +152,10 @@ try {
         $sourceRoot = $expandedRoot
     }
 
-    Set-UpdateStatus 'installing' 'installing' 55 'Installing the new version and restarting the Windows Service.'
+    # The service is stopped and restarted from here on, so this page cannot be
+    # refreshed by the backend until the new one is up. Say that plainly instead
+    # of leaving the operator with a progress bar that looks frozen.
+    Set-UpdateStatus 'installing' 'installing' 55 'Installing the new version. The Windows Service restarts now, so this page goes offline for up to a minute.'
     $installer = Join-Path $sourceRoot 'scripts\install-versioned-release.ps1'
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Versioned installer is missing from the assembled update.' }
     foreach ($required in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','build-info.json')) {
@@ -158,6 +164,7 @@ try {
     & $installer -SourceDirectory $sourceRoot -ReleaseVersion $ReleaseVersion -InstallRoot $installRoot
     if ($LASTEXITCODE -ne 0) { throw "Versioned installer exited with code $LASTEXITCODE." }
     Set-UpdateStatus 'installing' 'health-check' 95 'The new service is running; waiting for its health check.'
+    $script:updateCompleted = $true
     Set-UpdateStatus 'completed' 'completed' 100 'The new version is installed and the Windows Service health check passed.'
 } catch {
     $message = Protect-LogText $_.Exception.Message
@@ -171,4 +178,12 @@ try {
     # This leaves no reusable SYSTEM task behind after the one-shot update completes.
     Remove-UpdateScheduledTask
     if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    # A verified package is only useful while it is being installed. Retaining it
+    # after a failure keeps the retry cheap, but retaining it after success left
+    # ~90 MB per update in ProgramData with nothing to ever remove it.
+    if ($script:updateCompleted -and (Test-Path -LiteralPath $PayloadZip -PathType Leaf)) {
+        try { Remove-Item -LiteralPath $PayloadZip -Force -ErrorAction Stop; Write-UpdateLog -Event 'cleanup' -Message 'Removed the installed update package.' } catch { }
+    }
+    $partial = $PayloadZip + '.part'
+    if ($script:updateCompleted -and (Test-Path -LiteralPath $partial -PathType Leaf)) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
 }

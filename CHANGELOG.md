@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.8.1 — Updates that download, resume, install and prefer the delta
+
+Three update failures were reported: *sometimes it does not download*,
+*sometimes it does not install*, and *sometimes it downloads the full installer
+instead of the changes*. Each had a separate cause, and all three are fixed.
+
+### The download survives a bad network
+
+A transfer was a single `fetch` piped to a file: no timeout, no retry, no
+resume. One dropped connection, one half-open socket, one CDN hiccup ended the
+download permanently, and the received bytes were thrown away. Downloads now go
+through a resumable transfer:
+
+- **Up to five attempts**, each resuming from the byte the previous one reached
+  with an HTTP `Range` request. A 90 MB package interrupted at 88 MB no longer
+  starts again from zero.
+- **A 45 second no-bytes timeout.** A stalled connection is detected and
+  retried instead of hanging the page for ever. The abort is wired into the
+  stream pipeline, not only into `fetch`, so a body that opens and then goes
+  silent is genuinely interrupted.
+- **Backoff** of 2, 4, 8, 16 seconds, capped at 30, with jitter.
+- **The partial file is kept** after a failure (`<package>.zip.part`), so the
+  retry — and a retry after a service restart — resumes rather than restarts.
+- **Truncation is caught before the bytes are trusted.** A body shorter than the
+  announced content length, or one whose SHA-256 does not match the release
+  manifest, is rejected and the corrupt partial is deleted so it is never
+  resumed.
+- **The asset URL is re-resolved per attempt**, because GitHub signs download
+  URLs for only a few minutes and a long retry would otherwise fail on an
+  expired token.
+- **The page can stop a download** and later resume it, and it shows the attempt
+  number, whether the transfer resumed, and the byte it resumed from.
+
+### The install actually registers and is not declared failed
+
+- **The Task Scheduler definition was invalid.** The task XML carried a
+  `<Principal>` with no `<UserId>` and no `<LogonType>`; `schtasks /Create /XML
+  /RU SYSTEM` does not fill those in, and Windows rejects the registration with
+  *“The parameter is incorrect. (14,8):UserId:”*. No helper ever ran, so the
+  update “did nothing”. The principal is now
+  `S-1-5-18` / `ServiceAccount`, matched by `/RU "NT AUTHORITY\SYSTEM"`.
+- **Task registration retries transient Task Scheduler conflicts** (sharing
+  violations, an RPC hiccup, a previous one-shot task still being cleaned up)
+  instead of failing the whole install once.
+- **A healthy install is no longer reported as failed.** The service restarts
+  *during* the install, so the first thing the new process sees is an
+  `installing` record written by the helper. Recovery was called with “helper is
+  not running” instead of checking the helper PID, which declared every live
+  install dead and turned a successful update into “the installation failed”.
+- **Progress during the offline window.** The status now says plainly that the
+  page goes offline while the service restarts, instead of a bar that appears
+  frozen.
+- **Disk space is checked first** (512 MB minimum, with a named error), abandoned
+  `.staging-*` directories are removed, and staging the new release retries
+  three times to survive antivirus file locks.
+- **The installed package is deleted on success.** The verified zip (about
+  90 MB) and its `.part` file used to stay in `ProgramData` for ever; they are
+  now removed after a completed install, and kept after a failure so the retry
+  is cheap.
+
+### The full package is a decision, not a surprise
+
+The incremental package was silently abandoned whenever its metadata or checksum
+could not be used, or when the installed version was not the delta's base — the
+operator just saw a much larger download. Every fallback now carries a reason
+shown in the Updates page (no incremental package, unusable metadata, checksum
+mismatch, base version mismatch), and **Download the full package instead** lets
+the operator choose it deliberately. The check also reports the delta and full
+sizes side by side, so the saving is visible before downloading.
+
 ## 0.8.0 — Status is measured, and every channel publishes itself
 
 ### Device status is no longer a dropdown

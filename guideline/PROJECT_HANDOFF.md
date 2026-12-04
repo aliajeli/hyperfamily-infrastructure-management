@@ -679,6 +679,91 @@ file-level diff; applying it to any other payload is undefined. Do not
 Version collisions are rejected: merging to `main` fails when the
 `package.json` version is already published from a different commit.
 
+## 6n. The three reported update failures and their real causes (0.8.1)
+
+The operator reported: *sometimes it does not download*, *sometimes it does not
+install*, *sometimes it downloads the full installer instead of the changes*.
+Each symptom had a distinct cause. Do not "simplify" any of the following back
+to the previous shape.
+
+### 1. "Sometimes it does not download"
+
+`download()` performed one `fetch`, piped the body to a file and returned. There
+was no timeout, no retry and no resume: a dropped TCP connection, a half-open
+socket or a CDN hiccup ended the transfer permanently, and the bytes already
+received were discarded.
+
+Replaced by `backend/src/updates/download.ts` (`downloadResumable`):
+
+- five attempts, each an HTTP `Range` request continuing from `<dest>.part`;
+- 45 s no-bytes stall timeout — the abort signal is passed to the **stream
+  pipeline**, not only to `fetch` (aborting `fetch` does not destroy a web
+  stream already handed to a pipe, so the stall timer did nothing until the
+  pipeline was given `{ signal }`);
+- **the stall timer must not be `unref()`d** — an unref'd timer does not keep
+  the event loop alive, so the stall was never detected in a quiet process;
+- backoff `min(30 s, 2 s · 2^(n-1))` with ±25 % jitter;
+- `416` means the partial file is already complete: hash and accept it;
+- `200` in answer to a `Range` request means the server ignored it: truncate and
+  restart rather than append;
+- content-length and SHA-256 are both verified before the file is renamed into
+  place; a rejected body deletes the partial so it is never resumed;
+- `resolveUrl()` is a callback called **per attempt**, because GitHub's signed
+  asset URL expires within minutes.
+
+If a resumed transfer then stalls, its partial file is deleted: the appended
+bytes cannot be distinguished from corruption.
+
+### 2. "Sometimes it does not install"
+
+Two independent defects, both silent:
+
+- **The Task Scheduler XML was invalid.** `<Principal id="Author">` carried only
+  `<RunLevel>`; `schtasks /Create /XML ... /RU SYSTEM` does **not** fill in
+  `UserId`/`LogonType`, and Windows refuses the registration with
+  *"The parameter is incorrect. (14,8):UserId:"*. The helper never started, so
+  the UI reported an install that did nothing. The principal is now
+  `S-1-5-18` + `ServiceAccount`, and `/RU` names `NT AUTHORITY\SYSTEM` to match.
+  Keep those three in agreement.
+- **Recovery declared every live install dead.** The service restarts *during*
+  the install, so the new process sees an `installing` record written by the
+  helper. `refreshPersistedState()` called
+  `recoverPersistedUpdate(state, false)` — hard-coding "the helper is not
+  running" — which turned a healthy install into *"the installation failed"*.
+  It now checks the helper PID with `isProcessRunning()`. Regression test:
+  *an install survives the service restart it causes* in `tests/updates.test.cjs`.
+
+Supporting hardening: transient Task Scheduler sharing violations are retried
+three times, staging retries to survive antivirus locks, free space is checked
+before staging (512 MB, named error), abandoned `.staging-*` directories are
+removed, and the verified package plus its `.part` file are deleted **only**
+after a completed install (they previously stayed in `ProgramData` for ever,
+about 90 MB per update).
+
+### 3. "Sometimes it downloads the full installer instead of the changes"
+
+`packageFor()` silently fell back to the full payload on any delta-info or
+checksum problem, and on an installed version that is not the delta's base
+version. The operator saw a large download with no explanation.
+
+Every fallback now records a human reason in `pendingDeltaFallback`, surfaced as
+`deltaFallback` on both the check and the status, and shown in the Updates page.
+`POST /api/v1/updates/download?full=1` ("Download the full package instead") is
+the explicit way to ask for the full payload. `DELTA-INFO.json` is parsed after
+stripping a UTF-8 BOM.
+
+### Verification
+
+`tests/update-download.test.cjs` (12 tests) covers resume after a drop, the
+partial file surviving a failure, stall abort and retry, a server ignoring the
+range request, checksum rejection, content-length mismatch, the 416 path,
+backoff bounds, exact manifest matching, progress messages, delta-to-full
+selection with its reason, and `discardPartial`. `tests/updates.test.cjs` covers
+the task XML principal and the restart recovery.
+
+**Still requires a real workstation:** an actual end-to-end upgrade through Task
+Scheduler, and the install acceptance gate in section 7.
+
 ### Pull request rules
 
 `arena/* or feature -> develop -> beta -> main`, pull request **into** the branch

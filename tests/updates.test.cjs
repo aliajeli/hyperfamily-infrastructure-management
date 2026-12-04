@@ -102,7 +102,11 @@ test('escapes Task Scheduler XML and Windows command-line arguments safely', () 
     workingDirectory: 'C:\\Program Files\\HyperFamily'
   });
   assert.match(xml, /<RunLevel>HighestAvailable<\/RunLevel>/);
-  assert.doesNotMatch(xml, /<LogonType>/);
+  // A principal without UserId/LogonType is rejected by schtasks with
+  // "The parameter is incorrect. (14,8):UserId:", which made an update refuse
+  // to install without any visible reason.
+  assert.match(xml, /<UserId>S-1-5-18<\/UserId>/);
+  assert.match(xml, /<LogonType>ServiceAccount<\/LogonType>/);
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;/);
   assert.match(xml, /&quot;/);
@@ -254,4 +258,38 @@ test('each channel only ever sees its own builds', () => {
   assert.equal(releaseMatchesChannel(stable, 'main'), true);
   assert.equal(releaseMatchesChannel(beta, 'main'), false);
   assert.equal(releaseMatchesChannel(stable, 'beta'), false, 'beta is for candidates, not the shipped version');
+});
+
+test('an install survives the service restart it causes, and is not declared failed', () => {
+  // Paths are derived from HYPERFAMILY_DATABASE_PATH at construction time.
+  const { mkdtempSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-recovery-'));
+  const previous = process.env.HYPERFAMILY_DATABASE_PATH;
+  process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'hyperfamily-web.sqlite');
+  const statusPath = join(directory, 'update-status.json');
+  const { UpdatesService } = require('../backend-dist/updates/updates.service');
+  try {
+    // The helper is mid-install and alive (it is this very process): exactly the
+    // situation after the helper restarted the Windows Service.
+    writeFileSync(statusPath, JSON.stringify({
+      state: 'installing', phase: 'health-check', percent: 95, version: '9.9.9',
+      helperPid: process.pid, updatedAt: new Date().toISOString(),
+      message: 'The new service is running; waiting for its health check.',
+    }));
+    assert.equal(new UpdatesService().publicStatus().state, 'installing',
+      'a live helper must not be reported as a failed install');
+
+    // A helper that really is gone must still be reported, otherwise a crashed
+    // install would leave the page spinning for ever.
+    writeFileSync(statusPath, JSON.stringify({
+      state: 'installing', phase: 'health-check', percent: 95, version: '9.9.9',
+      helperPid: 0x7ffffff, updatedAt: new Date().toISOString(), message: 'waiting',
+    }));
+    assert.equal(new UpdatesService().publicStatus().state, 'error');
+  } finally {
+    if (previous === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
+    else process.env.HYPERFAMILY_DATABASE_PATH = previous;
+  }
 });
