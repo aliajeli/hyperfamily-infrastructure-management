@@ -61,9 +61,9 @@ Three branches, three channels, one workflow (`.github/workflows/windows-service
 
 | Branch pushed | Tag | GitHub release | Updater channel |
 | --- | --- | --- | --- |
-| `develop` | `0.8.1-develop.<run_id>` | prerelease | `develop` |
-| `beta` | `0.8.1-beta.<run_id>` | prerelease | `beta` |
-| `main` | `v0.8.1` | full release | `stable` |
+| `develop` | `0.9.0-develop.<run_id>` | prerelease | `develop` |
+| `beta` | `0.9.0-beta.<run_id>` | prerelease | `beta` |
+| `main` | `v0.9.0` | full release | `stable` |
 
 - `package.json` is the single source of the semantic version. `scripts/resolve-release-tag.ps1` turns it into the channel tag; the run id keeps two builds of the same commit distinguishable.
 - `scripts/publish-release.ps1` compiles the installer, zips the full payload, builds an incremental package against the previous release on the same channel, writes `SHA256SUMS.txt` and creates or updates the release. It is idempotent: re-running the job uploads with `--clobber` instead of failing.
@@ -116,6 +116,24 @@ The installer configures the local Windows Service and opens the browser workspa
 
 The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
 
+
+## Switch ports: by hand or over SNMP
+
+A device of type **Switch** has a **Ports** page with two ways to fill it, and both write the same table.
+
+**By hand** — port number, label, VLAN, link status and a free-text note. Nothing is guessed and nothing is overwritten later.
+
+**From the switch** — one SNMPv2c query reads the interface table: name from `ifAlias` (falling back to `ifDescr`), link state from `ifOperStatus`, access VLAN from `dot1qPvid`, and speed from `ifHighSpeed`. Only physical Ethernet interfaces are listed (`ifType` 6); loopback, VLAN and tunnel pseudo-interfaces are excluded. Pseudo-interfaces such as `Vlan1` are not ports on a patch panel.
+
+The two sources coexist safely, which is the part that needed designing:
+
+- a port entered by hand keeps its label and note for ever; an SNMP query only refreshes its measured status and VLAN, because the manual row is where the patch-panel note lives and no switch knows it;
+- a port the switch stops reporting is removed only when an earlier query recorded it — a manual row is never deleted by a probe;
+- a failed query writes nothing at all, so a flaky network cannot empty the inventory. The failure says which of timeout, unreachable, rejected community string or missing OID actually happened.
+
+The SNMP community string is used for that request only. It is not stored in the database, not written to the log, and not kept in browser storage. The SNMP port defaults to 161 and is configurable per query.
+
+SNMP is implemented in `backend/src/snmp/` against Node's built-in `dgram`, with a hand-written BER codec — no extra dependency in the installer. The client is tested against real encoded packets and a real UDP agent, not only mocks.
 
 ## Browser-based update workflow
 

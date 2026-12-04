@@ -774,6 +774,56 @@ the task XML principal and the restart recovery.
 **Still requires a real workstation:** an actual end-to-end upgrade through Task
 Scheduler, and the install acceptance gate in section 7.
 
+## 6o. Switch ports and the reload loop (0.9.0)
+
+### Switch ports had a table, an endpoint and no way to reach either
+
+`device_ports` has existed since `0001_core.sql`, `POST /devices/:id/ports`
+worked, and the console had nothing. A switch's ports therefore could not be
+defined at all. `0.9.0` adds the **Ports** action and two paths into the same
+table.
+
+Both paths are required; do not "simplify" to SNMP only. The manual row is where
+the patch-panel label and note live, and no switch knows them.
+
+- **`backend/src/snmp/snmp.client.ts`** — hand-written SNMPv2c over `node:dgram`
+  with a BER encoder/decoder. Written rather than added as a dependency because
+  the installer is already 54 MB and needs one PDU type only. Tests build real
+  packets; the `int()` helper in the test file must encode full 4-byte request
+  ids or replies are rejected as "a different request" (that failure is correct
+  behaviour and cost an hour to find).
+- **`backend/src/snmp/switch-ports.service.ts`** — the coexistence rules:
+  - a `manual` row keeps its `name` and `details` for ever; a probe updates only
+    `status`, `vlan_id` and `updated_at`;
+  - a row is deleted only when `source='snmp'` and the switch no longer reports
+    it;
+  - a failed probe writes nothing, so a flaky network cannot empty the inventory;
+  - only `ifType` 6 (ethernetCsmacd) becomes a port — `Vlan1` and loopback are
+    not patch-panel ports.
+- **`ifAlias` wins over `ifDescr`** for the name, and the VLAN comes from
+  `dot1qPvid`, not from a guess that an unnamed port is VLAN 1.
+- **The community string is never stored** — per request only, absent from the
+  database, the log and browser storage.
+- `HYPERFAMILY_SNMP_PORT` (or `port` in the request) overrides 161, which is how
+  the test agent on an unprivileged port is queried.
+
+### The Updates page reloaded itself for ever
+
+The helper writes `state: completed` to `update-status.json`. Nothing cleared it,
+so each visit read a finished installation, showed *“Installed — reloading”* and
+reloaded; the "already reloaded" flag was a `useRef`, which the reload discards,
+so it looped and Check/Download were unreachable.
+
+Three independent guards now exist — keep all three:
+
+1. `POST /api/v1/updates/acknowledge` clears `completed` to `idle` and persists
+   it (`acknowledgeCompleted()` in `updates.service.ts`), so the loop is broken on
+   disk even if the tab closes;
+2. `localStorage['hf-update-reloaded-version']` survives the reload, so a reload
+   happens at most once per installed version;
+3. a stale `completed` found on first load is acknowledged immediately, so an
+   install that finished while the tab was closed does not trap the page.
+
 ### Pull request rules
 
 `arena/* or feature -> develop -> beta -> main`, pull request **into** the branch

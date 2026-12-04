@@ -100,6 +100,36 @@ export type Device = {
   updated: string;
 };
 
+export type SwitchPort = {
+  id: string;
+  device_id: string;
+  port_number: number;
+  name: string;
+  status: 'unknown' | 'up' | 'down';
+  vlan_id: number | null;
+  ip_address: string;
+  details: string;
+  source: 'manual' | 'snmp';
+  updated_at: string;
+};
+
+export type PortDiscovery = {
+  deviceId: string;
+  deviceName: string;
+  host: string;
+  sysName: string;
+  sysDescr: string;
+  discovered: {
+    portNumber: number;
+    name: string;
+    status: 'up' | 'down';
+    vlanId: number | null;
+    details: string;
+  }[];
+  keptManual: number;
+  checkedAt: string;
+};
+
 export type Schedule = {
   enabled: boolean;
   intervalSeconds: number;
@@ -404,6 +434,32 @@ export const api = {
       mapDevice(await request<Row>(`/api/v1/devices/${encodeURIComponent(id)}`, json('PATCH', input))),
     remove: (id: string) => request<{ success: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}`, json('DELETE')),
   },
+  /**
+   * Switch ports. Two ways to fill a switch: type the ports in, or let the
+   * switch answer over SNMP. The community string is sent per request and is
+   * never stored, so it cannot leak from the browser's storage.
+   */
+  ports: {
+    list: (deviceId: string) =>
+      request<SwitchPort[]>(`/api/v1/devices/${encodeURIComponent(deviceId)}/ports`),
+    create: (deviceId: string, input: Record<string, unknown>) =>
+      request<SwitchPort>(`/api/v1/devices/${encodeURIComponent(deviceId)}/ports`, json('POST', input)),
+    update: (deviceId: string, portId: string, input: Record<string, unknown>) =>
+      request<SwitchPort>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/${encodeURIComponent(portId)}`,
+        json('PATCH', input),
+      ),
+    remove: (deviceId: string, portId: string) =>
+      request<{ success: boolean }>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/${encodeURIComponent(portId)}`,
+        json('DELETE'),
+      ),
+    discover: (deviceId: string, community: string, port?: number) =>
+      request<PortDiscovery>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/discover`,
+        json('POST', { community, ...(port ? { port } : {}) }),
+      ),
+  },
   monitoring: {
     dashboard: (after?: string) =>
       request<DashboardPayload>('/api/v1/monitoring/dashboard' + (after ? `?after=${encodeURIComponent(after)}` : '')),
@@ -461,6 +517,8 @@ export const api = {
         json('POST'),
       ),
     cancel: () => request<UpdateStatus>('/api/v1/updates/cancel', json('POST')),
+    /** Clear a finished-install notice so the page stops offering to reload. */
+    acknowledge: () => request<UpdateStatus>('/api/v1/updates/acknowledge', json('POST')),
     install: () => request<UpdateStatus>('/api/v1/updates/install', json('POST')),
   },
   backups: {

@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.9.0 — Switch ports, by hand or from the switch, and an Updates page you can use
+
+### Switch ports can be defined
+
+The `device_ports` table has existed since the first schema, and the API could
+already create a port — but nothing in the console could reach it, so a switch's
+ports could not be defined at all. There is now a **Ports** action on every
+device of type *Switch*, and two ways to fill it in.
+
+**1. Enter them by hand.** Port number (1–4096), label, VLAN (1–4094), status
+and a free-text note. This is the path for a patch panel: the label and the note
+are facts about the building, not about the switch.
+
+**2. Read them from the switch over SNMP.** One request per switch reads the
+interface table with SNMPv2c and shows the port name, link state and access VLAN.
+Details that matter:
+
+- **`ifAlias` beats `ifDescr`.** On a real switch the operator's own description
+  is the useful name; `GigabitEthernet0/1/1` is what is left when nobody named it.
+- **Only physical interfaces.** `ifType` 6 (`ethernetCsmacd`) is kept; loopback,
+  VLAN and tunnel pseudo-interfaces are excluded, because listing `Vlan1` as a
+  patch-panel port is misleading.
+- **The VLAN is the real one.** `dot1qPvid` (Q-BRIDGE-MIB) is read, because an
+  unnamed interface is not necessarily untagged on VLAN 1.
+- **A manual port is never destroyed.** A port typed in by an operator keeps its
+  label and note; a query only refreshes its measured status and VLAN. A port the
+  switch no longer reports is removed only if a query recorded it in the first
+  place.
+- **A failed query writes nothing.** A timeout, a wrong community string or an
+  unreachable switch leaves the inventory exactly as it was, and the failure is
+  reported as the thing that actually went wrong — timeout, unreachable,
+  authorization error, or a `noSuchName` for a single OID.
+- **The community string is not stored.** It is used for that one request and is
+  not written to the database, the log or browser storage. The SNMP UDP port is
+  configurable for switches that do not use 161.
+
+The SNMP client is hand-written against `node:dgram` rather than added as a
+dependency: it needs one PDU type, and a second vendored module inside a 54 MB
+installer is not worth it. It is a real BER encoder and decoder, tested by
+building and parsing actual packets.
+
+### The Updates page no longer reloads in a loop
+
+After an installation the helper records `completed` in the status file, and
+nothing ever cleared it. Every visit to the Updates page therefore read a
+finished installation, showed **“Installed — reloading”**, and reloaded itself —
+and the “already reloaded” marker lived in memory, which the reload discarded. The
+loop repeated indefinitely and the operator could not reach Check or Download.
+
+Three changes break it: the service now clears the notice when the page
+acknowledges it (`POST /api/v1/updates/acknowledge`) and falls back to `idle`
+with the installed version as its message; the “already reloaded for this
+version” marker is kept in `localStorage`, so it survives the reload; and a
+reload happens at most once per installed version. A stale `completed` state
+found on first load is acknowledged immediately, so an installation that finished
+while the tab was closed no longer traps the page.
+
 ## 0.8.1 — Updates that download, resume, install and prefer the delta
 
 Three update failures were reported: *sometimes it does not download*,
