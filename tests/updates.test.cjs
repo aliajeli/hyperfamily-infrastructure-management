@@ -102,11 +102,11 @@ test('escapes Task Scheduler XML and Windows command-line arguments safely', () 
     workingDirectory: 'C:\\Program Files\\HyperFamily'
   });
   assert.match(xml, /<RunLevel>HighestAvailable<\/RunLevel>/);
-  // A principal without UserId/LogonType is rejected by schtasks with
-  // "The parameter is incorrect. (14,8):UserId:", which made an update refuse
-  // to install without any visible reason.
-  assert.match(xml, /<UserId>S-1-5-18<\/UserId>/);
-  assert.match(xml, /<LogonType>ServiceAccount<\/LogonType>/);
+  // The principal deliberately omits UserId/LogonType: /RU SYSTEM supplies them,
+  // and spelling them out fails real registration. Verified by the Windows CI
+  // job, which registers and runs this task.
+  assert.doesNotMatch(xml, /<LogonType>/);
+  assert.doesNotMatch(xml, /<UserId>/);
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;/);
   assert.match(xml, /&quot;/);

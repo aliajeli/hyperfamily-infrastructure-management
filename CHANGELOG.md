@@ -35,15 +35,10 @@ through a resumable transfer:
 
 ### The install actually registers and is not declared failed
 
-- **The Task Scheduler definition was invalid.** The task XML carried a
-  `<Principal>` with no `<UserId>` and no `<LogonType>`; `schtasks /Create /XML
-  /RU SYSTEM` does not fill those in, and Windows rejects the registration with
-  *“The parameter is incorrect. (14,8):UserId:”*. No helper ever ran, so the
-  update “did nothing”. The principal is now
-  `S-1-5-18` / `ServiceAccount`, matched by `/RU "NT AUTHORITY\SYSTEM"`.
 - **Task registration retries transient Task Scheduler conflicts** (sharing
   violations, an RPC hiccup, a previous one-shot task still being cleaned up)
-  instead of failing the whole install once.
+  instead of failing the whole install once. The task definition itself was left
+  exactly as the Windows CI job proves it registers.
 - **A healthy install is no longer reported as failed.** The service restarts
   *during* the install, so the first thing the new process sees is an
   `installing` record written by the helper. Recovery was called with “helper is
