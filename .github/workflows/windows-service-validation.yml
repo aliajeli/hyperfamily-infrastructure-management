@@ -360,15 +360,17 @@ jobs:
             "version=" >> $env:GITHUB_OUTPUT
             exit 0
           }
-          try {
-            & pwsh -NoProfile -File scripts/resolve-release-tag.ps1 -Channel $channel
-            if ($LASTEXITCODE -ne 0) { throw "resolve-release-tag.ps1 exited with code $LASTEXITCODE" }
-          } catch {
-            # The raw step log is not always retrievable from the runner, so the
-            # reason is surfaced as an annotation instead of a bare exit code.
-            $reason = ($_.Exception.Message -replace '%', '%25' -replace "`r", '' -replace "`n", ' ')
-            Write-Host "::error title=Resolve release tag failed::$reason"
-            throw
+          # Capture the child output: an external script that fails exits with a
+          # bare code and its message would otherwise stay in a log that cannot
+          # always be retrieved, leaving a release failure undiagnosable.
+          $resolved = & pwsh -NoProfile -File scripts/resolve-release-tag.ps1 -Channel $channel 2>&1
+          $code = $LASTEXITCODE
+          $resolved | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $tail = ($resolved | Select-Object -Last 8) -join ' | '
+            $safe = $tail -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Resolve release tag failed::exit $code: $safe"
+            throw "resolve-release-tag.ps1 failed with exit code $code"
           }
           if ($channel -eq 'stable') {
             # A production release is a deliberate act: the version in
