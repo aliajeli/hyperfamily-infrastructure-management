@@ -61,9 +61,9 @@ Three branches, three channels, one workflow (`.github/workflows/windows-service
 
 | Branch pushed | Tag | GitHub release | Updater channel |
 | --- | --- | --- | --- |
-| `develop` | `0.9.0-develop.<run_id>` | prerelease | `develop` |
-| `beta` | `0.9.0-beta.<run_id>` | prerelease | `beta` |
-| `main` | `v0.9.0` | full release | `stable` |
+| `develop` | `1.0.0-develop.<run_id>` | prerelease | `develop` |
+| `beta` | `1.0.0-beta.<run_id>` | prerelease | `beta` |
+| `main` | `v1.0.0` | full release | `stable` |
 
 - `package.json` is the single source of the semantic version. `scripts/resolve-release-tag.ps1` turns it into the channel tag; the run id keeps two builds of the same commit distinguishable.
 - `scripts/publish-release.ps1` compiles the installer, zips the full payload, builds an incremental package against the previous release on the same channel, writes `SHA256SUMS.txt` and creates or updates the release. It is idempotent: re-running the job uploads with `--clobber` instead of failing.
