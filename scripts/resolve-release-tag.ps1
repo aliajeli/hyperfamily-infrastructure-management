@@ -19,7 +19,9 @@
 #>
 param(
     [Parameter(Mandatory = $true)][ValidateSet('develop', 'beta', 'stable')][string]$Channel,
-    [Parameter(Mandatory = $true)][string]$PackageJson = 'package.json'
+    # Not Mandatory: a mandatory parameter is demanded from the caller even when
+    # it has a default, which made every invocation fail before the script ran.
+    [string]$PackageJson = 'package.json'
 )
 
 $ErrorActionPreference = 'Stop'
