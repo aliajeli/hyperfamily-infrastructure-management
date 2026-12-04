@@ -56,13 +56,11 @@ export function createScheduledTaskXml(request: Pick<ScheduledTaskRequest, 'exec
     '  <Triggers />',
     '  <Principals>',
     '    <Principal id="Author">',
-    // A <Principal> without <UserId> and <LogonType> is not a valid task
-    // definition, and schtasks does *not* fill them in from /RU SYSTEM: Windows
-    // answers "The parameter is incorrect. (14,8):UserId:" and no task is
-    // registered. That is one of the two reasons an update sometimes refused to
-    // install at all.
-    '      <UserId>S-1-5-18</UserId>',
-    '      <LogonType>ServiceAccount</LogonType>',
+    // Do NOT add <UserId>/<LogonType> here. `schtasks /Create /XML ... /RU SYSTEM`
+    // fills the principal from /RU, and spelling it out explicitly makes the
+    // registration fail on a real Windows host with "The task XML contains a
+    // value which is incorrectly formatted or out of range." The Windows CI job
+    // registers this task for real; keep that test green.
     '      <RunLevel>HighestAvailable</RunLevel>',
     '    </Principal>',
     '  </Principals>',

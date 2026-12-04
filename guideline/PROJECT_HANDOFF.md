@@ -716,15 +716,15 @@ bytes cannot be distinguished from corruption.
 
 ### 2. "Sometimes it does not install"
 
-Two independent defects, both silent:
+**Correction — a first, wrong diagnosis.** An early attempt "fixed" the task XML
+by adding `<UserId>S-1-5-18</UserId>` and `<LogonType>ServiceAccount</LogonType>`
+to the principal. That is wrong for this workflow: `schtasks /Create /XML … /RU
+SYSTEM` fills the principal itself, and spelling it out made the **Windows CI job
+fail for real** with *"The task XML contains a value which is incorrectly
+formatted or out of range."* The definition was already valid — the CI job
+registers and runs this task on a real Windows host. Never add those elements;
+the assertion in `tests/updates.test.cjs` enforces their absence.
 
-- **The Task Scheduler XML was invalid.** `<Principal id="Author">` carried only
-  `<RunLevel>`; `schtasks /Create /XML ... /RU SYSTEM` does **not** fill in
-  `UserId`/`LogonType`, and Windows refuses the registration with
-  *"The parameter is incorrect. (14,8):UserId:"*. The helper never started, so
-  the UI reported an install that did nothing. The principal is now
-  `S-1-5-18` + `ServiceAccount`, and `/RU` names `NT AUTHORITY\SYSTEM` to match.
-  Keep those three in agreement.
 - **Recovery declared every live install dead.** The service restarts *during*
   the install, so the new process sees an `installing` record written by the
   helper. `refreshPersistedState()` called
@@ -741,6 +741,16 @@ after a completed install (they previously stayed in `ProgramData` for ever,
 about 90 MB per update).
 
 ### 3. "Sometimes it downloads the full installer instead of the changes"
+
+The first cause was in the **publisher**, not the updater. `publish-release.ps1`
+looked only at the same channel for a base payload, so the first release on a
+channel (the first `beta`, for example) was published full-only — and every
+workstation that installed it could never be offered a delta. It now falls back
+to the nearest older channel (`beta` → `develop`, `main` → `beta` → `develop`).
+That is safe because those payloads are the same sources promoted forward, and
+`selectUpdatePackage` still requires the installed version to equal the delta's
+base exactly.
+
 
 `packageFor()` silently fell back to the full payload on any delta-info or
 checksum problem, and on an installed version that is not the delta's base

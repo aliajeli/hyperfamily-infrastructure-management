@@ -35,15 +35,10 @@ through a resumable transfer:
 
 ### The install actually registers and is not declared failed
 
-- **The Task Scheduler definition was invalid.** The task XML carried a
-  `<Principal>` with no `<UserId>` and no `<LogonType>`; `schtasks /Create /XML
-  /RU SYSTEM` does not fill those in, and Windows rejects the registration with
-  *“The parameter is incorrect. (14,8):UserId:”*. No helper ever ran, so the
-  update “did nothing”. The principal is now
-  `S-1-5-18` / `ServiceAccount`, matched by `/RU "NT AUTHORITY\SYSTEM"`.
 - **Task registration retries transient Task Scheduler conflicts** (sharing
   violations, an RPC hiccup, a previous one-shot task still being cleaned up)
-  instead of failing the whole install once.
+  instead of failing the whole install once. The task definition itself was left
+  exactly as the Windows CI job proves it registers.
 - **A healthy install is no longer reported as failed.** The service restarts
   *during* the install, so the first thing the new process sees is an
   `installing` record written by the helper. Recovery was called with “helper is
@@ -64,7 +59,15 @@ through a resumable transfer:
 
 The incremental package was silently abandoned whenever its metadata or checksum
 could not be used, or when the installed version was not the delta's base — the
-operator just saw a much larger download. Every fallback now carries a reason
+operator just saw a much larger download.
+
+Publishing had its own gap: a channel with no earlier release yet (the first
+**beta** release, for instance) was published full-only, so every workstation
+that installed it could never be offered an incremental update. `beta` now falls
+back to the newest `develop` payload and `main` to the newest `beta` or
+`develop` payload when its own channel has no predecessor. The delta is still
+applied only when the installed version matches its base exactly, so this never
+turns into a guess. Every fallback now carries a reason
 shown in the Updates page (no incremental package, unusable metadata, checksum
 mismatch, base version mismatch), and **Download the full package instead** lets
 the operator choose it deliberately. The check also reports the delta and full

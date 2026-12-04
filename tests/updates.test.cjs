@@ -102,11 +102,11 @@ test('escapes Task Scheduler XML and Windows command-line arguments safely', () 
     workingDirectory: 'C:\\Program Files\\HyperFamily'
   });
   assert.match(xml, /<RunLevel>HighestAvailable<\/RunLevel>/);
-  // A principal without UserId/LogonType is rejected by schtasks with
-  // "The parameter is incorrect. (14,8):UserId:", which made an update refuse
-  // to install without any visible reason.
-  assert.match(xml, /<UserId>S-1-5-18<\/UserId>/);
-  assert.match(xml, /<LogonType>ServiceAccount<\/LogonType>/);
+  // The principal deliberately omits UserId/LogonType: /RU SYSTEM supplies them,
+  // and spelling them out fails real registration. Verified by the Windows CI
+  // job, which registers and runs this task.
+  assert.doesNotMatch(xml, /<LogonType>/);
+  assert.doesNotMatch(xml, /<UserId>/);
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;/);
   assert.match(xml, /&quot;/);
@@ -292,4 +292,32 @@ test('an install survives the service restart it causes, and is not declared fai
     if (previous === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
     else process.env.HYPERFAMILY_DATABASE_PATH = previous;
   }
+});
+
+test('a cross-channel base still applies when the installed build matches it exactly', () => {
+  const { selectUpdatePackage, deltaBaseAccepts } = require('../backend-dist/updates/updates.service');
+  // A beta release can be diffed against a develop payload (publish-release.ps1
+  // falls back when a channel has no predecessor). The delta names that develop
+  // tag as its base; an installed develop build of the same commit is the same
+  // tree, so the delta applies — but only to that exact version string.
+  const release = {
+    tag_name: '0.8.1-beta.100',
+    assets: [
+      { name: 'HyperFamily-Infrastructure-Payload-x64.zip', size: 88_442_173 },
+      { name: 'HyperFamily-Infrastructure-Delta-x64.zip', size: 290_000 },
+    ],
+  };
+  const deltaInfo = {
+    baseVersion: '0.8.1-develop.99',
+    targetVersion: '0.8.1-beta.100',
+    assetName: 'HyperFamily-Infrastructure-Delta-x64.zip',
+    size: 290_000,
+    sha256: 'a'.repeat(64),
+  };
+  assert.equal(selectUpdatePackage(release, '0.8.1-develop.99', deltaInfo).type, 'delta');
+  // Any other installed version still falls back to the full package: guessing
+  // here would produce a corrupt release.
+  assert.equal(selectUpdatePackage(release, '0.8.0-develop.98', deltaInfo).type, 'full');
+  assert.equal(selectUpdatePackage(release, '1.0.0', deltaInfo).type, 'full');
+  assert.equal(deltaBaseAccepts('0.8.1-develop.99', '0.8.1-develop.99'), true);
 });
