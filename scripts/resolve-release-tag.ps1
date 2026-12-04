@@ -23,7 +23,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Echo the inputs: a bare exit code from this script previously hid the reason a
+# release could not be tagged.
+Write-Host "resolve-release-tag: channel=$Channel packageJson=$PackageJson cwd=$(Get-Location)"
 $package = Get-Content -LiteralPath $PackageJson -Raw | ConvertFrom-Json
+Write-Host "resolve-release-tag: package version=$($package.version) runId=$($env:GITHUB_RUN_ID)"
 if ($package.version -notmatch '^\d+\.\d+\.\d+$') {
     throw "package.json version is not a stable semver: $($package.version)"
 }
