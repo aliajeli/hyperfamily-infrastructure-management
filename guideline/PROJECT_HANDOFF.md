@@ -742,6 +742,16 @@ about 90 MB per update).
 
 ### 3. "Sometimes it downloads the full installer instead of the changes"
 
+The first cause was in the **publisher**, not the updater. `publish-release.ps1`
+looked only at the same channel for a base payload, so the first release on a
+channel (the first `beta`, for example) was published full-only — and every
+workstation that installed it could never be offered a delta. It now falls back
+to the nearest older channel (`beta` → `develop`, `main` → `beta` → `develop`).
+That is safe because those payloads are the same sources promoted forward, and
+`selectUpdatePackage` still requires the installed version to equal the delta's
+base exactly.
+
+
 `packageFor()` silently fell back to the full payload on any delta-info or
 checksum problem, and on an installed version that is not the delta's base
 version. The operator saw a large download with no explanation.
