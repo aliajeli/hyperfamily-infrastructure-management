@@ -824,6 +824,38 @@ Three independent guards now exist — keep all three:
 3. a stale `completed` found on first load is acknowledged immediately, so an
    install that finished while the tab was closed does not trap the page.
 
+## 6p. Publishing to `main` for the first time (1.0.0), and why it failed three times
+
+`main` had never had a release, so the first stable publish was the first time
+this code path ran. It failed three times at **Resolve release channel and tag**,
+with every later step skipped and only `Process completed with exit code 1` as
+evidence. Two of the three fixes were aimed at the wrong layer. Recorded here so
+it is not re-diagnosed from scratch:
+
+1. **Wrong diagnosis #1 — "the 404 throws".** The guard's `gh release view` was
+   wrapped in `try`/`catch`. PowerShell never threw, so nothing changed.
+2. **Wrong diagnosis #2 — "the step hides its reason".** The step was made to
+   print exit codes and output and to downgrade failures to warnings. Still failed,
+   because the step itself was returning 1.
+3. **Actual cause — the wrapper's exit code.** GitHub's `pwsh` shell writes the
+   step to a file ending in **`exit $LASTEXITCODE`**. The guard intentionally asks
+   for `v1.0.0`, which does not exist yet, and `gh` exits 1 for a missing release.
+   PowerShell succeeded and the script reached its end, but the step exited 1.
+   `develop` and `beta` never hit this because their guards do no lookup at all.
+
+The fix is `$LASTEXITCODE = 0; exit 0` at the end of that step, after the guard
+has decided. The guard still throws for the one case that must stop a release: a
+version already published from a **different commit**.
+
+**Rule for any future pwsh step that runs a command allowed to fail:** end the
+step with an explicit `exit 0` (or a deliberate non-zero), never rely on the
+wrapper. `$ErrorActionPreference='Stop'` does not cover native exit codes, and
+`2>$null` does not reset `$LASTEXITCODE`.
+
+Result: `v1.0.0` published with five assets — installer, payload (88,459,327 B),
+delta (283,182 B, 0.3 % of the payload), `DELTA-INFO.json` and
+`SHA256SUMS.txt` — and 1.0.0 is the baseline the next stable delta is built from.
+
 ### Pull request rules
 
 `arena/* or feature -> develop -> beta -> main`, pull request **into** the branch
