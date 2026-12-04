@@ -392,7 +392,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $releaseVersion = '${{ steps.version.outputs.tag }}'
-          @{ version=$releaseVersion; commitSha='${{ github.sha }}'; channel='develop' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
+          $channel = '${{ steps.version.outputs.channel }}'
+          if (-not $releaseVersion) {
+            # A pull request validates the packaging without publishing, so it
+            # has no tag. build-info.json must still exist and carry a version:
+            # apply-update.ps1 refuses a payload without it, and the Inno Setup
+            # version string must be a plain identifier.
+            $raw = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            $releaseVersion = "$raw-validation.${{ github.run_id }}"
+            $channel = 'validation'
+            Write-Host "Validation build: no release tag; build-info version is $releaseVersion."
+          }
+          @{ version=$releaseVersion; commitSha='${{ github.sha }}'; channel=$channel } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
