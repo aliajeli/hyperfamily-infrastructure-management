@@ -23,11 +23,17 @@ channel after passing both CI validation suites on a real Windows runner.
 
 ### A first stable release no longer fails on its own guard
 
-The stable-release guard asked GitHub whether `v1.0.0` already existed, and the
-expected 404 aborted the job before anything was published. The lookup is now
-contained: "no existing release" is reported as the normal case it is, and the
-guard still refuses to republish a version that already exists from another
-commit.
+The stable-release guard asked GitHub whether `v1.0.0` already existed. For a
+brand-new version the honest answer is a 404, and that is precisely the case the
+guard has to allow — but GitHub's `pwsh` wrapper ends every step with
+`exit $LASTEXITCODE`, so the failed lookup left the step exiting with 1 and the
+job died before the installer was even compiled. It could only ever have worked
+on a second attempt.
+
+The step now captures the lookup's output and exit code explicitly, reports what
+it found, exits 0 once the guard has decided, and still **refuses to republish**
+a version already published from another commit — the one case that must stop a
+release.
 
 ### Supported and verified at 1.0.0
 

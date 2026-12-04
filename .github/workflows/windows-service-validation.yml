@@ -416,6 +416,16 @@ jobs:
             }
           }
 
+          # GitHub's pwsh wrapper ends the step with `exit $LASTEXITCODE`, so any
+          # native command that failed earlier in this script fails the step even
+          # when PowerShell itself succeeded. The release lookup above deliberately
+          # runs `gh release view` for a release that does not exist yet and gets a
+          # 404 -- the expected answer for a first publish -- which left
+          # $LASTEXITCODE = 1 and killed the job at exactly this point on every
+          # push to main. Exit explicitly, and only after the guard has decided.
+          $LASTEXITCODE = 0
+          exit 0
+
       - name: Compile release installer
         if: success()
         shell: pwsh
