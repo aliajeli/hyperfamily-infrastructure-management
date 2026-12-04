@@ -164,11 +164,27 @@ export function UpdatesSettings() {
     }
   });
 
-  const download = () => guard(async () => {
+  const download = (forceFull = false) => guard(async () => {
     setBusy('download');
     try {
-      setStatus(await api.updates.download(channel));
-      notify('Update download started. The page follows its progress.');
+      setStatus(await api.updates.download(channel, forceFull));
+      notify(forceFull
+        ? 'Downloading the full package. The page follows its progress.'
+        : 'Update download started. The page follows its progress.');
+    } finally {
+      setBusy('');
+    }
+  });
+
+  /**
+   * Stop a download. The service keeps the partial transfer, so starting again
+   * resumes from the byte it reached instead of re-downloading everything.
+   */
+  const cancel = () => guard(async () => {
+    setBusy('download');
+    try {
+      setStatus(await api.updates.cancel());
+      notify('Download cancelled. The partial transfer is kept and will resume.');
     } finally {
       setBusy('');
     }
@@ -257,6 +273,11 @@ export function UpdatesSettings() {
                 </p>
               )}
               {status?.version && <p className="text-muted-foreground">Target: <span className="font-semibold text-foreground">{status.version}</span></p>}
+              {(status?.deltaFallback || check?.deltaFallback) && (
+                <p className="text-warning">
+                  {status?.deltaFallback ?? check?.deltaFallback}
+                </p>
+              )}
               {status?.message && <p>{status.message}</p>}
               {status?.releaseUrl && (
                 <a className="block truncate text-primary underline" href={status.releaseUrl} target="_blank" rel="noreferrer">
@@ -279,6 +300,10 @@ export function UpdatesSettings() {
                     ? ` · ${fmtBytes(status.transferredBytes)} / ${fmtBytes(status.totalBytes)}`
                     : ''}
                   {status?.bytesPerSecond ? ` · ${fmtBytes(status.bytesPerSecond)}/s` : ''}
+                  {state === 'downloading' && status?.downloadAttempt && (status.downloadMaxAttempts ?? 1) > 1
+                    ? ` · attempt ${status.downloadAttempt}/${status.downloadMaxAttempts}`
+                    : ''}
+                  {state === 'downloading' && status?.downloadResumed ? ' · resumed' : ''}
                 </span>
               </div>
               <Progress value={progress} />
@@ -300,6 +325,16 @@ export function UpdatesSettings() {
             <Button size="sm" variant="outline" onClick={() => void download()} disabled={!canDownload}>
               {busy === 'download' ? <IconLoader2 className="size-4 animate-spin" /> : <IconDownload className="size-4" />} Download
             </Button>
+            {state === 'downloading' && (
+              <Button size="sm" variant="ghost" onClick={() => void cancel()} disabled={busy !== ''}>
+                Cancel download
+              </Button>
+            )}
+            {canDownload && check?.packageType === 'delta' && (
+              <Button size="sm" variant="ghost" onClick={() => void download(true)} disabled={busy !== ''}>
+                Download the full package instead
+              </Button>
+            )}
             <Button size="sm" onClick={() => void install()} disabled={!canInstall}>
               {busy === 'install' ? <IconLoader2 className="size-4 animate-spin" /> : state === 'installing' ? <IconReload className="size-4" /> : <IconPlayerPlay className="size-4" />}
               {state === 'installing' ? 'Installing…' : 'Install and restart'}
@@ -316,6 +351,21 @@ export function UpdatesSettings() {
               The package is verified. Installation restarts the Windows Service, so this page will drop offline for a
               few seconds and reload on its own.
             </p>
+          )}
+
+          {state === 'error' && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-error/30 bg-error/10 px-2 py-1.5 text-[11px] text-error">
+              <span className="min-w-0 flex-1">
+                {status?.phase === 'download'
+                  ? 'The transfer stopped. The bytes already received were kept, so starting again resumes from there.'
+                  : 'The last operation failed. The previous release is still installed.'}
+              </span>
+              {status?.phase === 'download' && (
+                <Button size="xs" variant="outline" onClick={() => void download()} disabled={busy !== ''}>
+                  <IconRefresh className="size-3.5" /> Resume download
+                </Button>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>

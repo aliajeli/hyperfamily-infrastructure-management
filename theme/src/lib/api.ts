@@ -187,6 +187,13 @@ export type UpdateStatus = {
   totalBytes?: number;
   bytesPerSecond?: number;
   downloadedPath?: string;
+  /** Which transfer attempt is running, and why the previous one failed. */
+  downloadAttempt?: number;
+  downloadMaxAttempts?: number;
+  downloadResumed?: boolean;
+  downloadResumeFrom?: number;
+  /** Why the full package was used instead of the incremental one. */
+  deltaFallback?: string;
 };
 
 export type UpdateCheck = {
@@ -198,6 +205,8 @@ export type UpdateCheck = {
   size: number;
   packageType: 'delta' | 'full' | null;
   baseVersion?: string;
+  /** Set when the incremental package could not be used; explains why. */
+  deltaFallback?: string;
   releaseUrl: string;
 };
 
@@ -446,7 +455,12 @@ export const api = {
     check: (channel: string) => request<UpdateCheck>(`/api/v1/updates/check?channel=${encodeURIComponent(channel)}`),
     status: () => request<UpdateStatus>('/api/v1/updates/status'),
     installed: () => request<InstalledRelease>('/api/v1/updates/installed'),
-    download: (channel: string) => request<UpdateStatus>(`/api/v1/updates/download?channel=${encodeURIComponent(channel)}`, json('POST')),
+    download: (channel: string, forceFull = false) =>
+      request<UpdateStatus>(
+        `/api/v1/updates/download?channel=${encodeURIComponent(channel)}${forceFull ? '&full=1' : ''}`,
+        json('POST'),
+      ),
+    cancel: () => request<UpdateStatus>('/api/v1/updates/cancel', json('POST')),
     install: () => request<UpdateStatus>('/api/v1/updates/install', json('POST')),
   },
   backups: {

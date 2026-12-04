@@ -1,14 +1,26 @@
 import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { launchWindowsScheduledTask } from './windows-update-task';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { discardPartial, downloadResumable, removePackage, sizeOf } from './download';
 
 type Channel = 'main' | 'beta' | 'develop';
 type PackageType = 'delta' | 'full';
-type State = { state: string; channel?: Channel; version?: string; message?: string; phase?: string; percent?: number; transferredBytes?: number; totalBytes?: number; bytesPerSecond?: number; releaseUrl?: string; downloadedPath?: string; packageType?: PackageType; baseVersion?: string; helperPid?: number; scheduledTaskName?: string; updatedAt: string };
+type State = {
+  state: string; channel?: Channel; version?: string; message?: string; phase?: string;
+  percent?: number; transferredBytes?: number; totalBytes?: number; bytesPerSecond?: number;
+  releaseUrl?: string; downloadedPath?: string; packageType?: PackageType; baseVersion?: string;
+  helperPid?: number; scheduledTaskName?: string; updatedAt: string;
+  /** Which download attempt is running and whether it resumed. */
+  downloadAttempt?: number; downloadMaxAttempts?: number; downloadResumed?: boolean;
+  /** Bytes kept from a previous run; 0 on a fresh start. */
+  downloadResumeFrom?: number;
+  /** Why the delta could not be used, when the full package was chosen instead. */
+  deltaFallback?: string;
+  /** Number of attempts already spent on this download, surfaced for the UI. */
+  lastErrorPhase?: string;
+};
 type Asset = { name: string; size: number; browser_download_url: string };
 type Release = { tag_name: string; draft: boolean; prerelease: boolean; html_url: string; created_at: string; published_at?: string; assets: Asset[] };
 type SelectedPackage = { asset: Asset; type: PackageType; baseVersion?: string; totalSize: number };
@@ -20,6 +32,15 @@ const DELTA = 'HyperFamily-Infrastructure-Delta-x64.zip';
 const DELTA_INFO = 'DELTA-INFO.json';
 const SUMS = 'SHA256SUMS.txt';
 const MAX = 700 * 1024 * 1024;
+
+// A dropped connection, a stalled TCP half-open and a rate-limited proxy are
+// all expected on a warehouse network; five attempts with backoff covers them
+// without leaving an operator staring at a frozen bar.
+const DOWNLOAD_MAX_ATTEMPTS = 5;
+const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
+// GitHub only resolves a release asset to its CDN URL for a short window, so a
+// long download resolves the URL immediately before the transfer starts.
+const ASSET_URL_TTL_MS = 5 * 60_000;
 
 const INSTALL_HELPER_STARTUP_GRACE_MS = 30_000;
 const MAX_HELPER_LOG_BYTES = 5 * 1024 * 1024;
@@ -113,6 +134,28 @@ export function deltaBaseAccepts(baseVersion: string, currentVersion: string): b
   return canonical(baseVersion) === canonical(currentVersion);
 }
 
+/**
+ * Read one SHA-256 from a `SHA256SUMS.txt` manifest. The filename match is
+ * anchored on a separator so `...Delta-x64.zip` never matches
+ * `...Delta-x64.zip.part` or a longer, similarly named asset.
+ */
+export function checksumFrom(manifest: string, assetName: string): string | undefined {
+  for (const line of manifest.split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line.trim());
+    if (!match) continue;
+    if (match[2].trim() === assetName) return match[1].toLowerCase();
+  }
+  return undefined;
+}
+
+/** The message shown while a transfer is (re)starting. */
+export function downloadMessage(type: PackageType, attempt: number, maxAttempts: number, mode: 'fresh' | 'range' | 'restarted'): string {
+  const base = type === 'delta' ? 'Downloading the incremental changes' : 'Downloading the full update package';
+  if (attempt <= 1 && mode !== 'restarted') return base + '…';
+  if (mode === 'range') return base + ' — resuming, attempt ' + attempt + ' of ' + maxAttempts + '…';
+  return base + ' — attempt ' + attempt + ' of ' + maxAttempts + '…';
+}
+
 export function selectUpdatePackage(release: Release, currentVersion: string, deltaInfo?: DeltaInfo): SelectedPackage {
   const full = release.assets.find(asset => asset.name === PAYLOAD);
   if (!full) throw new Error('Selected release has no full update payload.');
@@ -132,6 +175,12 @@ export class UpdatesService {
   private readonly statusPath = join(this.dataRoot, 'update-status.json');
   private busy = false;
   private state: State;
+  /** Aborts the running download on cancel or service shutdown. */
+  private downloadAbort = new AbortController();
+  /** Why the full package was chosen over the delta, reported to the operator. */
+  private pendingDeltaFallback?: string;
+  /** Resolved CDN URL and when it was obtained, so a long transfer starts promptly. */
+  private resolvedAsset?: { url: string; at: number };
 
   constructor() {
     mkdirSync(this.updateRoot, { recursive: true });
@@ -146,17 +195,35 @@ export class UpdatesService {
     const currentVersion = this.buildInfo().version;
     if (currentVersion === release.tag_name) return { state: 'current', channel, currentVersion, version: release.tag_name, message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url };
     const selected = await this.packageFor(release, currentVersion);
+    const fallback = this.pendingDeltaFallback;
     return { state: 'available', channel, currentVersion, version: release.tag_name,
-      message: selected.type === 'delta' ? 'An incremental update from ' + currentVersion + ' is available.' : 'A full update package is required for this version.',
-      size: selected.totalSize, packageType: selected.type, baseVersion: selected.baseVersion, releaseUrl: release.html_url };
+      message: selected.type === 'delta'
+        ? 'An incremental update from ' + currentVersion + ' is available (' + selected.totalSize + ' bytes instead of ' +
+          (release.assets.find(asset => asset.name === PAYLOAD)?.size ?? 0) + ').'
+        : 'A full update package is required for this version.' + (fallback ? ' ' + fallback : ''),
+      size: selected.totalSize, packageType: selected.type, baseVersion: selected.baseVersion,
+      deltaFallback: fallback, releaseUrl: release.html_url };
   }
 
-  async startDownload(value: unknown) {
+  /**
+   * Start a download. `forceFull` skips the incremental package: an operator
+   * whose delta failed to apply needs a way to ask for the complete package
+   * without editing anything, and a delta that will not install must never be
+   * the only option offered.
+   */
+  async startDownload(value: unknown, forceFull = false) {
     const channel = this.channel(value);
     this.refreshPersistedState();
     if (this.busy || this.state.state === 'installing') throw new ConflictException('An update operation is already in progress.');
     const release = await this.withUpstreamErrors(() => this.latest(channel));
-    const selected = await this.withUpstreamErrors(() => this.packageFor(release, this.buildInfo().version));
+    let selected = await this.withUpstreamErrors(() => this.packageFor(release, this.buildInfo().version));
+    if (forceFull && selected.type === 'delta') {
+      const full = release.assets.find(asset => asset.name === PAYLOAD);
+      if (!full) throw new ServiceUnavailableException('This release has no full package.');
+      selected = { asset: full, type: 'full', totalSize: full.size };
+      this.pendingDeltaFallback = 'The full package was requested instead of the incremental one.';
+    }
+    const deltaFallback = this.pendingDeltaFallback;
     const manifestAsset = release.assets.find(asset => asset.name === SUMS);
     if (!manifestAsset) throw new ServiceUnavailableException('Release is missing the checksum manifest.');
     if (selected.totalSize < 1 || selected.totalSize > MAX) throw new ServiceUnavailableException('Update package exceeds the permitted size.');
@@ -166,7 +233,8 @@ export class UpdatesService {
     this.set({ state: 'downloading', channel, version: release.tag_name,
       message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
       releaseUrl: release.html_url, packageType: selected.type, baseVersion: selected.baseVersion,
-      downloadedPath: destination, helperPid: undefined });
+      downloadedPath: destination, deltaFallback, downloadAttempt: 0, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+      helperPid: undefined });
     void this.download(selected, manifestAsset, release.tag_name, channel, release.html_url, destination);
     return this.publicStatus();
   }
@@ -232,59 +300,144 @@ export class UpdatesService {
       throw new ServiceUnavailableException('Could not start the Windows update helper through Task Scheduler. Inspect the updater helper log.');
     }
   }
+  /**
+   * Choose between the delta and the full package, and record *why* the full
+   * package was chosen. "It downloaded the whole file instead of the changes"
+   * was previously indistinguishable from a correct full download, so every
+   * fallback now carries a reason the operator can act on.
+   */
   private async packageFor(release: Release, currentVersion: string): Promise<SelectedPackage> {
+    this.pendingDeltaFallback = undefined;
     const infoAsset = release.assets.find(asset => asset.name === DELTA_INFO);
     const sumsAsset = release.assets.find(asset => asset.name === SUMS);
-    if (!infoAsset || !sumsAsset) return selectUpdatePackage(release, currentVersion);
+    const fallback = (reason: string) => {
+      this.pendingDeltaFallback = reason;
+      return selectUpdatePackage(release, currentVersion);
+    };
+    if (!infoAsset) return fallback('This release has no incremental package; the full package is used.');
+    if (!sumsAsset) return fallback('This release has no checksum manifest, so an incremental package cannot be verified; the full package is used.');
     try {
       const [infoText, sumsText] = await Promise.all([
         (await this.asset(infoAsset.browser_download_url)).text(),
         (await this.asset(sumsAsset.browser_download_url)).text()
       ]);
-      const checksumFor = (name: string) => sumsText.split(/\r?\n/).find(entry => entry.trim().endsWith(name))?.trim().split(/\s+/)[0]?.toLowerCase();
       const infoHash = createHash('sha256').update(infoText).digest('hex');
-      if (checksumFor(DELTA_INFO) !== infoHash) return selectUpdatePackage(release, currentVersion);
-      const info = JSON.parse(infoText) as DeltaInfo;
-      if (checksumFor(DELTA) !== info.sha256?.toLowerCase()) return selectUpdatePackage(release, currentVersion);
-      return selectUpdatePackage(release, currentVersion, info);
-    } catch { return selectUpdatePackage(release, currentVersion); }
+      if (checksumFrom(sumsText, DELTA_INFO) !== infoHash) {
+        return fallback('The incremental package metadata failed its checksum; the full package is used.');
+      }
+      let info: DeltaInfo;
+      try {
+        info = JSON.parse(infoText.replace(String.fromCharCode(0xFEFF), '')) as DeltaInfo;
+      } catch {
+        return fallback('The incremental package metadata could not be read; the full package is used.');
+      }
+      if (checksumFrom(sumsText, DELTA) !== info.sha256?.toLowerCase()) {
+        return fallback('The incremental package does not match its checksum; the full package is used.');
+      }
+      const selected = selectUpdatePackage(release, currentVersion, info);
+      if (selected.type === 'full') {
+        this.pendingDeltaFallback = info.baseVersion === currentVersion
+          ? 'The incremental package could not be used for this release; the full package is used.'
+          : 'The incremental package is built for ' + info.baseVersion + ' and this installation is ' +
+            currentVersion + ', so the full package is used. Incremental updates only apply to the immediately previous release.';
+      }
+      return selected;
+    } catch (error) {
+      return fallback('The incremental package metadata could not be read (' +
+        redactSensitiveText(error instanceof Error ? error.message : String(error)) +
+        '); the full package is used.');
+    }
   }
 
   private async download(selected: SelectedPackage, manifestAsset: Asset, version: string, channel: Channel, url: string, destination: string) {
-    const temporary = destination + '.download';
     try {
       const manifest = await (await this.asset(manifestAsset.browser_download_url)).text();
-      const line = manifest.split(/\r?\n/).find(entry => entry.trim().endsWith(selected.asset.name));
-      const expected = line?.trim().split(/\s+/)[0]?.toLowerCase();
-      if (!expected || !/^[a-f0-9]{64}$/.test(expected)) throw new Error('Release checksum manifest has no valid SHA-256 entry for ' + selected.asset.name + '.');
-      const response = await this.asset(selected.asset.browser_download_url);
-      const total = Number(response.headers.get('content-length')) || selected.asset.size;
-      if (total < 1 || total > MAX || !response.body) throw new Error('Invalid or oversized update package.');
-      let bytes = 0;
-      const started = Date.now();
-      const meter = new Transform({
-        transform: (chunk: Buffer, _encoding, callback) => {
-          bytes += chunk.length;          const elapsed = Math.max(1, Date.now() - started) / 1000;
-          this.set({ ...this.state, state: 'downloading', phase: 'download', percent: Math.min(99, Math.floor(bytes / total * 100)),
-            transferredBytes: bytes, totalBytes: total, bytesPerSecond: Math.round(bytes / elapsed),
-            message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…' });
-          callback(null, chunk);
-        }
+      const expected = checksumFrom(manifest, selected.asset.name);
+      if (!expected) throw new Error('The release checksum manifest has no valid SHA-256 entry for ' + selected.asset.name + '.');
+
+      // Resume a partial transfer from an earlier run only when it belongs to
+      // the same release file; otherwise the bytes are from a different package
+      // and appending them would produce a valid-looking but corrupt archive.
+      const partial = sizeOf(destination + '.part');
+      const resumedFrom = partial > 0 && partial < selected.totalSize ? partial : 0;
+      if (partial > 0 && resumedFrom === 0) discardPartial(destination);
+      if (resumedFrom > 0) {
+        // Recorded before the first byte arrives, so the page can say "resuming
+        // from 3.0 MB" immediately instead of waiting for a chunk, and logged so
+        // a failed install can be diagnosed after the fact.
+        appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({
+          timestamp: new Date().toISOString(), event: 'resume', version,
+          from: resumedFrom, remaining: selected.totalSize - resumedFrom }) + '\n');
+        this.set({ ...this.state, state: 'downloading', phase: 'download',
+          downloadResumeFrom: resumedFrom, downloadResumed: true,
+          downloadAttempt: 1, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS });
+      }
+
+      // Re-resolved for every attempt: GitHub signs the asset URL for minutes.
+      this.resolvedAsset = undefined;
+      const attemptStartedAt = Date.now();
+      const outcome = await downloadResumable({
+        resolveUrl: () => this.resolveAssetUrl(selected.asset.browser_download_url),
+        destination,
+        expectedSha256: expected,
+        expectedSize: selected.totalSize,
+        maxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+        stallTimeoutMs: DOWNLOAD_STALL_TIMEOUT_MS,
+        signal: this.downloadAbort.signal,
+        onProgress: (bytes, total, attempt) => {
+          const elapsed = Math.max(1, Date.now() - attemptStartedAt) / 1000;
+          this.set({ ...this.state, state: 'downloading', phase: 'download',
+            percent: Math.min(99, Math.floor((bytes / Math.max(1, total)) * 100)),
+            transferredBytes: bytes, totalBytes: total,
+            bytesPerSecond: Math.round((bytes - attempt.from) / elapsed),
+            downloadAttempt: attempt.attempt, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+            downloadResumed: attempt.mode === 'range', downloadResumeFrom: attempt.from,
+            message: downloadMessage(selected.type, attempt.attempt, DOWNLOAD_MAX_ATTEMPTS, attempt.mode) });
+        },
+        onRetry: (attempt, delayMs, nextAttempt) => {
+          appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({
+            timestamp: new Date().toISOString(), event: 'retry', version,
+            attempt: attempt.attempt, nextAttempt, delayMs, from: attempt.from,
+            mode: attempt.mode, httpStatus: attempt.httpStatus, error: attempt.error,
+          }) + '\n');
+          this.set({ ...this.state, state: 'downloading', phase: 'retry',
+            downloadAttempt: attempt.attempt, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+            message: 'Transfer interrupted (' + redactSensitiveText(attempt.error ?? 'connection lost') +
+              '). Retrying in ' + Math.round(delayMs / 1000) + ' seconds, attempt ' + nextAttempt +
+              ' of ' + DOWNLOAD_MAX_ATTEMPTS + (attempt.from > 0 ? ', resuming from ' + Math.round(attempt.from / 1024) + ' KB.' : '.') });
+        },
       });
-      await pipeline(Readable.fromWeb(response.body as never), meter, createWriteStream(temporary, { flags: 'w' }));
-      const hash = createHash('sha256');
-      for await (const chunk of createReadStream(temporary)) hash.update(chunk as Buffer);
-      if (hash.digest('hex') !== expected) throw new Error('SHA-256 validation failed; update package rejected.');
+
+      if (!outcome.ok) throw new Error(outcome.error ?? 'The download failed.');
       if (existsSync(destination)) unlinkSync(destination);
-      renameSync(temporary, destination);
+      renameSync(destination + '.part', destination);
+      this.downloadAbort = new AbortController();
       this.set({ ...this.state, state: 'downloaded', channel, version,
-        message: selected.type === 'delta' ? 'Incremental download verified and ready to install.' : 'Full download verified and ready to install.',
-        phase: 'verified', percent: 100, transferredBytes: bytes, totalBytes: total, releaseUrl: url,
-        downloadedPath: destination, packageType: selected.type, baseVersion: selected.baseVersion, helperPid: undefined });
+        message: (selected.type === 'delta'
+          ? 'Incremental download verified and ready to install.'
+          : 'Full download verified and ready to install.') +
+          (outcome.attempts.length > 1 ? ' Transferred in ' + outcome.attempts.length + ' attempts.' : ''),
+        phase: 'verified', percent: 100, transferredBytes: selected.totalSize, totalBytes: selected.totalSize,
+        releaseUrl: url, downloadedPath: destination, packageType: selected.type,
+        baseVersion: selected.baseVersion, helperPid: undefined,
+        downloadAttempt: outcome.attempts.length, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+        downloadResumed: outcome.attempts.some((attempt) => attempt.mode === 'range'),
+        downloadResumeFrom: undefined, deltaFallback: this.pendingDeltaFallback });
+      appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({
+        timestamp: new Date().toISOString(), event: 'completed', version,
+        packageType: selected.type, baseVersion: selected.baseVersion,
+        bytes: selected.totalSize, attempts: outcome.attempts.map((attempt) => ({
+          attempt: attempt.attempt, mode: attempt.mode, from: attempt.from,
+          httpStatus: attempt.httpStatus, bytesWritten: attempt.bytesWritten, error: attempt.error,
+        })),
+      }) + '\n');
     } catch (error) {
-      if (existsSync(temporary)) { try { unlinkSync(temporary); } catch { /* best effort */ } }
+      // Keep the partial file: the next attempt resumes from it instead of
+      // re-downloading tens of megabytes over a slow link.
+      this.downloadAbort = new AbortController();
       this.set({ ...this.state, state: 'error', phase: 'download', channel, version, helperPid: undefined,
-        message: error instanceof Error ? error.message : String(error), releaseUrl: url });
+        message: redactSensitiveText(error instanceof Error ? error.message : String(error)),
+        releaseUrl: url });
     } finally { this.busy = false; }
   }
 
@@ -343,6 +496,36 @@ export class UpdatesService {
     return { current: current.version, active: null };
   }
 
+  /**
+   * Stop a running download. The partial file is kept, so resuming continues
+   * from where it stopped instead of starting over.
+   */
+  cancelDownload(): void {
+    if (this.state.state !== 'downloading') throw new ConflictException('No download is in progress.');
+    this.downloadAbort.abort();
+    this.downloadAbort = new AbortController();
+    this.set({ ...this.state, state: 'error', phase: 'cancelled',
+      message: 'Download cancelled. The partial transfer was kept; starting the download again resumes from ' +
+        Math.round(sizeOf((this.state.downloadedPath ?? '') + '.part') / 1024) + ' KB.' });
+  }
+
+  /**
+   * Resolve a `releases/download/...` URL to the CDN URL before a long
+   * transfer. GitHub's signed URL is short-lived, so resolving it again for
+   * every attempt keeps a retried download from failing on an expired token.
+   */
+  private async resolveAssetUrl(url: string): Promise<string> {
+    const cached = this.resolvedAsset;
+    if (cached && cached.url.length > 0 && Date.now() - cached.at < ASSET_URL_TTL_MS) return cached.url;
+    const response = await this.asset(url);
+    // The response body would download the whole asset, so the resolved URL is
+    // taken from the redirect target and the body is discarded.
+    const target = response.url;
+    void response.body?.cancel().catch(() => { /* nothing to release */ });
+    this.resolvedAsset = { url: target, at: Date.now() + ASSET_URL_TTL_MS };
+    return target;
+  }
+
   private async asset(url: string) {
     if (!url.startsWith('https://github.com/' + REPO + '/releases/download/')) throw new BadRequestException('Asset URL is outside the trusted repository.');
     const response = await fetch(url, { headers: { 'User-Agent': 'HyperFamily-Infrastructure-Updater' }, redirect: 'follow' });
@@ -371,9 +554,17 @@ export class UpdatesService {
     if (this.state.state === 'downloading' && !this.busy) {
       this.state = recoverPersistedUpdate(this.state, false);
       this.persistState();
-    } else if (this.state.state === 'installing' && !this.isProcessRunning(this.state.helperPid)) {
-      this.state = recoverPersistedUpdate(this.state, false);
-      this.persistState();
+    } else if (this.state.state === 'installing') {
+      // The service restarts *during* the install, so the first thing a fresh
+      // process sees is an "installing" record written by the helper. Whether
+      // that install is still alive must be answered by looking at the helper
+      // PID; passing `false` here declared every healthy install dead and
+      // turned a successful update into "the installation failed".
+      const running = this.isProcessRunning(this.state.helperPid);
+      if (!running) {
+        this.state = recoverPersistedUpdate(this.state, false);
+        this.persistState();
+      }
     }
   }
 
