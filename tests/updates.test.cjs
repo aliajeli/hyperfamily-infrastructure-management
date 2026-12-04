@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage, normalizeChannel, releaseMatchesChannel } = require('../backend-dist/updates/updates.service');
+const { appendBoundedLog, redactSensitiveText, recoverPersistedUpdate, resolveHelperExitState, selectUpdatePackage, normalizeChannel, releaseMatchesChannel, deltaBaseAccepts } = require('../backend-dist/updates/updates.service');
 const { createScheduledTaskXml, deleteWindowsScheduledTask, launchWindowsScheduledTask } = require('../backend-dist/updates/windows-update-task');
 const { existsSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -102,7 +102,11 @@ test('escapes Task Scheduler XML and Windows command-line arguments safely', () 
     workingDirectory: 'C:\\Program Files\\HyperFamily'
   });
   assert.match(xml, /<RunLevel>HighestAvailable<\/RunLevel>/);
+  // The principal deliberately omits UserId/LogonType: /RU SYSTEM supplies them,
+  // and spelling them out fails real registration. Verified by the Windows CI
+  // job, which registers and runs this task.
   assert.doesNotMatch(xml, /<LogonType>/);
+  assert.doesNotMatch(xml, /<UserId>/);
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;/);
   assert.match(xml, /&quot;/);
@@ -207,4 +211,85 @@ test('a production workstation is never offered a prerelease', () => {
   assert.equal(releaseMatchesChannel(developRelease, 'develop'), true);
   assert.equal(releaseMatchesChannel(developRelease, 'beta'), false);
   assert.equal(releaseMatchesChannel({ tag_name: '0.7.0-beta.1', prerelease: true, draft: false }, 'beta'), true);
+});
+
+test('a delta only applies to the exact payload it was built against', () => {
+  // A delta is a file-level diff, so any other installed version makes it
+  // undefined. Only a leading `v` differs between the stable and prerelease
+  // tag shapes.
+  assert.equal(deltaBaseAccepts('v0.8.0', '0.8.0'), true);
+  assert.equal(deltaBaseAccepts('0.8.0-beta.47178129513', '0.8.0-beta.47178129513'), true);
+  assert.equal(deltaBaseAccepts('v0.7.5', '0.7.4'), false, 'one release behind still needs the full package');
+  assert.equal(deltaBaseAccepts('v0.7.5', '0.8.0'), false);
+  assert.equal(deltaBaseAccepts('0.8.0-beta.1', '0.8.0'), false);
+  assert.equal(deltaBaseAccepts('', '0.7.5'), false);
+
+  const release = {
+    tag_name: 'v0.8.0',
+    prerelease: false,
+    draft: false,
+    html_url: 'https://example.invalid',
+    created_at: new Date().toISOString(),
+    assets: [
+      { name: 'HyperFamily-Infrastructure-Payload-x64.zip', size: 500, browser_download_url: 'https://example.invalid/p.zip' },
+      { name: 'HyperFamily-Infrastructure-Delta-x64.zip', size: 100, browser_download_url: 'https://example.invalid/d.zip' },
+    ],
+  };
+  const deltaInfo = {
+    baseVersion: 'v0.7.5',
+    targetVersion: 'v0.8.0',
+    assetName: 'HyperFamily-Infrastructure-Delta-x64.zip',
+    size: 100,
+    sha256: 'a'.repeat(64),
+  };
+  assert.equal(selectUpdatePackage(release, '0.7.5', deltaInfo).type, 'delta');
+  assert.equal(selectUpdatePackage(release, 'v0.7.5', deltaInfo).type, 'delta');
+  assert.equal(selectUpdatePackage(release, '0.7.4', deltaInfo).type, 'full');
+});
+
+test('each channel only ever sees its own builds', () => {
+  const develop = { tag_name: '0.8.0-develop.47178129513', prerelease: true, draft: false };
+  const beta = { tag_name: '0.8.0-beta.47178129513', prerelease: true, draft: false };
+  const stable = { tag_name: 'v0.8.0', prerelease: false, draft: false };
+  assert.equal(releaseMatchesChannel(develop, 'develop'), true);
+  assert.equal(releaseMatchesChannel(develop, 'beta'), false, 'a beta workstation never receives a develop build');
+  assert.equal(releaseMatchesChannel(beta, 'beta'), true);
+  assert.equal(releaseMatchesChannel(beta, 'develop'), false);
+  assert.equal(releaseMatchesChannel(stable, 'main'), true);
+  assert.equal(releaseMatchesChannel(beta, 'main'), false);
+  assert.equal(releaseMatchesChannel(stable, 'beta'), false, 'beta is for candidates, not the shipped version');
+});
+
+test('an install survives the service restart it causes, and is not declared failed', () => {
+  // Paths are derived from HYPERFAMILY_DATABASE_PATH at construction time.
+  const { mkdtempSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-recovery-'));
+  const previous = process.env.HYPERFAMILY_DATABASE_PATH;
+  process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'hyperfamily-web.sqlite');
+  const statusPath = join(directory, 'update-status.json');
+  const { UpdatesService } = require('../backend-dist/updates/updates.service');
+  try {
+    // The helper is mid-install and alive (it is this very process): exactly the
+    // situation after the helper restarted the Windows Service.
+    writeFileSync(statusPath, JSON.stringify({
+      state: 'installing', phase: 'health-check', percent: 95, version: '9.9.9',
+      helperPid: process.pid, updatedAt: new Date().toISOString(),
+      message: 'The new service is running; waiting for its health check.',
+    }));
+    assert.equal(new UpdatesService().publicStatus().state, 'installing',
+      'a live helper must not be reported as a failed install');
+
+    // A helper that really is gone must still be reported, otherwise a crashed
+    // install would leave the page spinning for ever.
+    writeFileSync(statusPath, JSON.stringify({
+      state: 'installing', phase: 'health-check', percent: 95, version: '9.9.9',
+      helperPid: 0x7ffffff, updatedAt: new Date().toISOString(), message: 'waiting',
+    }));
+    assert.equal(new UpdatesService().publicStatus().state, 'error');
+  } finally {
+    if (previous === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
+    else process.env.HYPERFAMILY_DATABASE_PATH = previous;
+  }
 });

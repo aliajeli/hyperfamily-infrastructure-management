@@ -34,7 +34,7 @@ export type ConsoleState = {
   retentionDays: number;
   saveBranch: (draft: { id?: string; values: Omit<Branch, 'id' | 'deviceCount'> }) => Promise<boolean>;
   deleteBranch: (branch: Branch) => Promise<boolean>;
-  saveDevice: (draft: { id?: string; name: string; type: string; ip: string; branchId: string; status: string }) => Promise<boolean>;
+  saveDevice: (draft: { id?: string; name: string; type: string; ip: string; branchId: string }) => Promise<boolean>;
   deleteDevice: (device: Device) => Promise<boolean>;
   runCheck: (deviceIds?: string[]) => Promise<number>;
   user: string;

@@ -73,7 +73,8 @@ export const isFilePreview = typeof window !== 'undefined' && window.location.pr
 
 /* ------------------------------------------------------------- domain types */
 
-export type Status = 'Online' | 'Warning' | 'Offline' | 'Maintenance';
+/** 'Unknown' means never measured; it is deliberately not 'Warning' or 'Offline'. */
+export type Status = 'Online' | 'Warning' | 'Offline' | 'Maintenance' | 'Unknown';
 
 export type Branch = {
   id: string;
@@ -94,6 +95,8 @@ export type Device = {
   branch: string;
   ip: string;
   status: Status;
+  /** When the probe last measured this device; empty when never measured. */
+  lastChecked: string;
   updated: string;
 };
 
@@ -184,6 +187,13 @@ export type UpdateStatus = {
   totalBytes?: number;
   bytesPerSecond?: number;
   downloadedPath?: string;
+  /** Which transfer attempt is running, and why the previous one failed. */
+  downloadAttempt?: number;
+  downloadMaxAttempts?: number;
+  downloadResumed?: boolean;
+  downloadResumeFrom?: number;
+  /** Why the full package was used instead of the incremental one. */
+  deltaFallback?: string;
 };
 
 export type UpdateCheck = {
@@ -195,6 +205,8 @@ export type UpdateCheck = {
   size: number;
   packageType: 'delta' | 'full' | null;
   baseVersion?: string;
+  /** Set when the incremental package could not be used; explains why. */
+  deltaFallback?: string;
   releaseUrl: string;
 };
 
@@ -332,7 +344,7 @@ const STATUS: Record<string, Status> = {
   warning: 'Warning',
   offline: 'Offline',
   maintenance: 'Maintenance',
-  unknown: 'Warning',
+  unknown: 'Unknown',
 };
 
 export const deviceTypeOptions = Object.values(DEVICE_TYPES);
@@ -360,7 +372,8 @@ const mapDevice = (row: Row): Device => {
     type: DEVICE_TYPES[rawType] ?? rawType,
     branch: text(row.branch_name),
     ip: text(row.management_ip),
-    status: STATUS[rawStatus] ?? 'Warning',
+    status: STATUS[rawStatus] ?? 'Unknown',
+    lastChecked: text(row.last_checked_at),
     updated: updated ? new Date(updated).toLocaleString() : '—',
   };
 };
@@ -442,7 +455,12 @@ export const api = {
     check: (channel: string) => request<UpdateCheck>(`/api/v1/updates/check?channel=${encodeURIComponent(channel)}`),
     status: () => request<UpdateStatus>('/api/v1/updates/status'),
     installed: () => request<InstalledRelease>('/api/v1/updates/installed'),
-    download: (channel: string) => request<UpdateStatus>(`/api/v1/updates/download?channel=${encodeURIComponent(channel)}`, json('POST')),
+    download: (channel: string, forceFull = false) =>
+      request<UpdateStatus>(
+        `/api/v1/updates/download?channel=${encodeURIComponent(channel)}${forceFull ? '&full=1' : ''}`,
+        json('POST'),
+      ),
+    cancel: () => request<UpdateStatus>('/api/v1/updates/cancel', json('POST')),
     install: () => request<UpdateStatus>('/api/v1/updates/install', json('POST')),
   },
   backups: {

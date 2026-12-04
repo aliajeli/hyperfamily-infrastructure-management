@@ -76,7 +76,10 @@ test('dashboard refresh stays inside the API throttle budget without disabling i
   assert.equal(dashboard.body.latest.length, 0);
   assert.equal(dashboard.body.retentionDays, 30);
   assert.equal(dashboard.body.schedules.router.intervalSeconds, 60);
-  assert.equal(dashboard.body.schedules.nonRouter.enabled, false);
+  // Since 0.8.0 device status is measured, so "other devices" are polled by
+  // default (30s). The interval remains operator-editable in Settings.
+  assert.equal(dashboard.body.schedules.nonRouter.enabled, true);
+  assert.equal(dashboard.body.schedules.nonRouter.intervalSeconds, 30);
   assert.equal(dashboard.body.probeMetrics.activeProbes, 0);
   assert.equal(JSON.stringify(dashboard.body.routerHistory), '{}');
 

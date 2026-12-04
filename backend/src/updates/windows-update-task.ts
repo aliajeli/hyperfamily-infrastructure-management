@@ -20,6 +20,9 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+/** The account the update helper runs as; must match the task principal. */
+const SYSTEM_ACCOUNT = 'NT AUTHORITY\\SYSTEM';
+
 export function quoteWindowsArgument(value: string): string {
   if (value.length > 0 && !/[\s"]/u.test(value)) return value;
 
@@ -53,6 +56,11 @@ export function createScheduledTaskXml(request: Pick<ScheduledTaskRequest, 'exec
     '  <Triggers />',
     '  <Principals>',
     '    <Principal id="Author">',
+    // Do NOT add <UserId>/<LogonType> here. `schtasks /Create /XML ... /RU SYSTEM`
+    // fills the principal from /RU, and spelling it out explicitly makes the
+    // registration fail on a real Windows host with "The task XML contains a
+    // value which is incorrectly formatted or out of range." The Windows CI job
+    // registers this task for real; keep that test green.
     '      <RunLevel>HighestAvailable</RunLevel>',
     '    </Principal>',
     '  </Principals>',
@@ -88,17 +96,40 @@ function getSchtasksPath(): string {
   return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'schtasks.exe');
 }
 
-function runSchtasks(args: string[], operation: string): void {
+function runSchtasksOnce(args: string[], operation: string): { status: number | null; detail: string; error?: Error } {
   const result = spawnSync(getSchtasksPath(), args, {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 30_000
   });
   const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(-1600);
-  if (result.error) throw new Error('Task Scheduler ' + operation + ' could not be started: ' + result.error.message);
-  if (result.status !== 0) {
-    throw new Error('Task Scheduler ' + operation + ' failed (exit code ' + (result.status ?? 'unknown') + ').' + (detail ? ' ' + detail : ''));
+  return { status: result.status, detail, error: result.error ?? undefined };
+}
+
+/**
+ * Task Scheduler can answer with a transient sharing violation when another
+ * Task Scheduler instance is mid-write (common on a freshly booted machine, or
+ * while a previous one-shot task is still being cleaned up). Retrying a few
+ * times turns a spurious "it just did not install" into a normal install.
+ */
+function runSchtasks(args: string[], operation: string): void {
+  let last: { status: number | null; detail: string; error?: Error } = { status: null, detail: '' };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    last = runSchtasksOnce(args, operation);
+    if (last.error) {
+      throw new Error('Task Scheduler ' + operation + ' could not be started: ' + last.error.message);
+    }
+    if (last.status === 0) return;
+    const retryable = /sharing violation|being used by another process|RPC|0x80070020|0x80070005/i.test(last.detail);
+    if (!retryable || attempt === 3) break;
+    sleepSyncMs(400 * attempt);
   }
+  throw new Error('Task Scheduler ' + operation + ' failed (exit code ' + (last.status ?? 'unknown') + ').' + (last.detail ? ' ' + last.detail : ''));
+}
+
+/** A blocking pause between schtasks attempts; the helper launch is synchronous by design. */
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export function deleteWindowsScheduledTask(taskName: string): boolean {
@@ -123,7 +154,7 @@ export function launchWindowsScheduledTask(request: ScheduledTaskRequest): { tas
 
   try {
     writeFileSync(xmlPath, Buffer.from('\uFEFF' + xml, 'utf16le'));
-    runSchtasks(['/Create', '/TN', request.taskName, '/XML', xmlPath, '/RU', 'SYSTEM', '/F'], 'registration');
+    runSchtasks(['/Create', '/TN', request.taskName, '/XML', xmlPath, '/RU', SYSTEM_ACCOUNT, '/F'], 'registration');
     runSchtasks(['/Run', '/TN', request.taskName], 'start');
     return { taskName: request.taskName };
   } catch (error) {

@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { api, type SystemStatus } from '@/lib/api';
+import { isAttention, statusDot, statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
@@ -59,7 +60,7 @@ export function TopologyView() {
               <CardContent className="space-y-1.5 pt-3">
                 {items.map((device) => (
                   <div key={device.id} className="flex items-center gap-2 rounded-md border border-border/70 px-2 py-1.5">
-                    <span className={cn('size-1.5 rounded-full', device.status === 'Online' ? 'bg-success' : 'bg-warning')} />
+                    <span className={cn('size-1.5 rounded-full', statusDot(device.status))} />
                     <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{device.name}</span>
                     <span className="text-[10px] text-muted-foreground">{device.type}</span>
                   </div>
@@ -243,7 +244,7 @@ export function ReportsView() {
                     <TD className="text-xs">{device.type}</TD>
                     <TD className="text-xs text-muted-foreground">{device.branch}</TD>
                     <TD><code className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{device.ip || '—'}</code></TD>
-                    <TD><Badge variant={device.status === 'Online' ? 'success' : device.status === 'Offline' ? 'error' : 'warning'}>{device.status}</Badge></TD>
+                    <TD><Badge variant={statusVariant(device.status)}>{device.status}</Badge></TD>
                   </TR>
                 ))}
               </TBody>
@@ -260,7 +261,7 @@ export function ReportsView() {
 
 export function NotificationsView() {
   const { devices } = useConsole();
-  const alerts = devices.filter((device) => device.status !== 'Online');
+  const alerts = devices.filter((device) => isAttention(device.status));
   const [read, setRead] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('hf-theme-notification-read') ?? '[]');

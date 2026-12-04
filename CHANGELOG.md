@@ -1,5 +1,135 @@
 # Changelog
 
+## 0.8.1 — Updates that download, resume, install and prefer the delta
+
+Three update failures were reported: *sometimes it does not download*,
+*sometimes it does not install*, and *sometimes it downloads the full installer
+instead of the changes*. Each had a separate cause, and all three are fixed.
+
+### The download survives a bad network
+
+A transfer was a single `fetch` piped to a file: no timeout, no retry, no
+resume. One dropped connection, one half-open socket, one CDN hiccup ended the
+download permanently, and the received bytes were thrown away. Downloads now go
+through a resumable transfer:
+
+- **Up to five attempts**, each resuming from the byte the previous one reached
+  with an HTTP `Range` request. A 90 MB package interrupted at 88 MB no longer
+  starts again from zero.
+- **A 45 second no-bytes timeout.** A stalled connection is detected and
+  retried instead of hanging the page for ever. The abort is wired into the
+  stream pipeline, not only into `fetch`, so a body that opens and then goes
+  silent is genuinely interrupted.
+- **Backoff** of 2, 4, 8, 16 seconds, capped at 30, with jitter.
+- **The partial file is kept** after a failure (`<package>.zip.part`), so the
+  retry — and a retry after a service restart — resumes rather than restarts.
+- **Truncation is caught before the bytes are trusted.** A body shorter than the
+  announced content length, or one whose SHA-256 does not match the release
+  manifest, is rejected and the corrupt partial is deleted so it is never
+  resumed.
+- **The asset URL is re-resolved per attempt**, because GitHub signs download
+  URLs for only a few minutes and a long retry would otherwise fail on an
+  expired token.
+- **The page can stop a download** and later resume it, and it shows the attempt
+  number, whether the transfer resumed, and the byte it resumed from.
+
+### The install actually registers and is not declared failed
+
+- **Task registration retries transient Task Scheduler conflicts** (sharing
+  violations, an RPC hiccup, a previous one-shot task still being cleaned up)
+  instead of failing the whole install once. The task definition itself was left
+  exactly as the Windows CI job proves it registers.
+- **A healthy install is no longer reported as failed.** The service restarts
+  *during* the install, so the first thing the new process sees is an
+  `installing` record written by the helper. Recovery was called with “helper is
+  not running” instead of checking the helper PID, which declared every live
+  install dead and turned a successful update into “the installation failed”.
+- **Progress during the offline window.** The status now says plainly that the
+  page goes offline while the service restarts, instead of a bar that appears
+  frozen.
+- **Disk space is checked first** (512 MB minimum, with a named error), abandoned
+  `.staging-*` directories are removed, and staging the new release retries
+  three times to survive antivirus file locks.
+- **The installed package is deleted on success.** The verified zip (about
+  90 MB) and its `.part` file used to stay in `ProgramData` for ever; they are
+  now removed after a completed install, and kept after a failure so the retry
+  is cheap.
+
+### The full package is a decision, not a surprise
+
+The incremental package was silently abandoned whenever its metadata or checksum
+could not be used, or when the installed version was not the delta's base — the
+operator just saw a much larger download. Every fallback now carries a reason
+shown in the Updates page (no incremental package, unusable metadata, checksum
+mismatch, base version mismatch), and **Download the full package instead** lets
+the operator choose it deliberately. The check also reports the delta and full
+sizes side by side, so the saving is visible before downloading.
+
+## 0.8.0 — Status is measured, and every channel publishes itself
+
+### Device status is no longer a dropdown
+
+The Add/Edit device form asked the operator to *choose* a status: Online,
+Warning, Offline or Maintenance. That meant the inventory recorded an opinion
+rather than a fact, and a device could claim to be Online while it was dead on
+the floor. Status is now measured.
+
+- **Creating a device never asks for a status.** A new device starts as
+  `Unknown`, is probed immediately in the background, and is then updated by the
+  monitoring probe on the interval configured in **Settings → Monitoring
+  policy**. The HTTP response does not wait for the network round trip.
+- **The API rejects a hand-typed status.** `online`, `warning` and `offline` are
+  no longer accepted on create or update; the request fails with an explanation.
+- **`maintenance` is the one value an operator may set.** It pins a device out
+  of automatic updates while it is being serviced. The probe still records its
+  measurements; it just does not overwrite the pin. Clearing the pin back to
+  `unknown` returns the device to automatic updates.
+- **A probe failure is not an outage.** A result of `error` (no ping utility,
+  spawn failure) maps to `warning`, never `offline`, because it is evidence
+  about the monitoring host rather than about the device.
+- **`Unknown` is its own state.** A device with no management IPv4 address, or
+  one that has not been measured yet, shows `Unknown` and is never counted as
+  needing attention. It is no longer displayed as `Warning`.
+- **The browser stays current.** The console re-reads measured device status
+  every 10 seconds while it is open, pausing when the tab is hidden and
+  refreshing immediately when it returns. The Devices page also shows the
+  `Last checked` time for every device.
+
+### "Other devices" are monitored by default
+
+Because status can no longer be typed, the non-router monitoring schedule
+(migration `0010`) is enabled by default at **30 seconds**. The interval remains
+operator-editable from 1 to 60 seconds in Settings, and router monitoring is
+unchanged. A device with a malformed management address no longer aborts the
+whole scheduled run: it is skipped and the rest are still measured.
+
+### Every channel publishes itself
+
+- **`develop`, `beta` and `main` each build and publish on push**, in one
+  workflow, with the channel carried in the tag:
+  `0.8.0-develop.<run>` and `0.8.0-beta.<run>` are prereleases, `v0.8.0` is the
+  production release. A pull request validates and never publishes.
+- **Publishing is idempotent.** `scripts/publish-release.ps1` creates the
+  release or uploads to it with `--clobber`, so a failed publish is retried from
+  the Actions tab instead of producing a second tag.
+- **An incremental package is always attempted**, diffed against the previous
+  release payload on that channel, with the full package published alongside it
+  as the fallback.
+- **The updater understands the new tags.** The `beta` channel accepts only
+  `-beta.` builds (never a develop build), `stable` accepts only untagged
+  semver releases, and a delta is applied only to the exact payload it was built
+  from.
+- Merging to `main` fails loudly if the `package.json` version is already
+  published from a different commit, so a production release can never silently
+  reuse a version.
+
+### Pull requests
+
+Added `.github/pull_request_template.md` and `.github/CODEOWNERS` documenting the
+promotion path (`arena/* → develop → beta → main`), the verification commands
+and the review-owned paths.
+
+
 ## 0.7.6 — A Cameras page an operator can read at a glance
 
 The 0.7.5 fix made the K4 answer. This release is about reading the answer:

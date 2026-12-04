@@ -601,6 +601,177 @@ double effect run in development cannot fire it twice. The manual paths are
 **Check all now** in the header and **Check now** on each card; both refresh
 `cameras/stored` and the `checkedAt` timestamp.
 
+## 6m. Measured device status and channel releases (0.8.0)
+
+### Device status moved from the form to the probe
+
+The device editor used to offer a status dropdown, so `devices.status` recorded
+what an operator believed rather than what the network measured. The contract is
+now:
+
+| Value | Owner | Rule |
+| --- | --- | --- |
+| `online` | probe | last check received an echo reply |
+| `offline` | probe | last check completed with no reply |
+| `warning` | probe | the probe itself failed (no ping utility, spawn error) |
+| `unknown` | nobody | never measured: no management IP, or not probed yet |
+| `maintenance` | operator | explicit pin; the probe records but does not overwrite |
+
+Implementation points, all covered by `tests/device-status.test.cjs`:
+
+1. `backend/src/inventory/device-status.ts` holds `statusForProbeResult`,
+   `DEVICE_STATUSES`, `isOperatorSettableStatus` and `validIpv4`. It is the only
+   place a probe result becomes a status, and it imports nothing, so both the
+   inventory and the monitoring service can use it without a cycle.
+2. `MonitoringService.checkRegisteredDevices` writes
+   `UPDATE devices SET status=?, last_checked_at=? ... WHERE status<>'maintenance'`
+   inside the same transaction as the `monitoring_checks` upsert and the audit
+   row. The audit `details_json` carries the derived status.
+3. `InventoryService.createDevice` accepts only `maintenance` or `unknown` from
+   the client and fires `queueInitialProbe` (`setImmediate`, result ignored) when
+   the management address is a valid IPv4. `InventoryMutationService.updateDevice`
+   enforces the same rule.
+4. `runScheduledCheck` filters malformed addresses **before** calling
+   `checkRegisteredDevices`, because that method throws on the first bad address
+   and would otherwise abort the whole run.
+5. Migration `0010_device_status_automation.sql` adds `devices.last_checked_at`,
+   resets previously typed statuses to `unknown`, and enables the non-router
+   schedule at 30 seconds — the reason the two "monitoring defaults off"
+   assertions in `monitoring.test.cjs` and `dashboard-http.integration.test.cjs`
+   were updated rather than "fixed".
+6. The browser polls `GET /api/v1/devices` every 10 seconds
+   (`STATUS_POLL_MS` in `console-provider.tsx`), pauses on `visibilitychange`
+   while hidden, and refreshes immediately on return.
+
+Never reintroduce a status field in the device form: `Status` there is a
+read-only badge. If a device must be taken out of monitoring, pin it to
+`maintenance`; do not write `offline`.
+
+### One workflow, three channels
+
+`.github/workflows/windows-service-validation.yml` now triggers on push to
+`develop`, `beta` and `main`, and on pull requests into `beta` and `main`.
+
+| ref | channel | tag | release |
+| --- | --- | --- | --- |
+| `develop` | develop | `X.Y.Z-develop.<run_id>` | prerelease |
+| `beta` | beta | `X.Y.Z-beta.<run_id>` | prerelease |
+| `main` | stable | `vX.Y.Z` | full release |
+| pull request | validate | none | nothing published |
+
+Two scripts own the mechanics so all channels behave identically:
+
+- `scripts/resolve-release-tag.ps1` reads `package.json` and writes `tag`,
+  `version`, `prerelease` and `channel` outputs. A pull request sets
+  `channel=validate` and exits without a tag, which is what keeps PRs from
+  publishing.
+- `scripts/publish-release.ps1` compiles the installer, zips the payload, builds
+  the delta against the previous release **on the same channel**, writes
+  `SHA256SUMS.txt`, then creates the release with `gh release create`, or
+  updates it with `gh release upload --clobber` when it already exists. Retrying
+  a failed publish is therefore safe.
+
+`deltaBaseAccepts` in `updates.service.ts` only accepts a delta whose
+`baseVersion` equals the installed version (ignoring a leading `v`). A delta is a
+file-level diff; applying it to any other payload is undefined. Do not
+"helpfully" widen that comparison to a version range.
+
+Version collisions are rejected: merging to `main` fails when the
+`package.json` version is already published from a different commit.
+
+## 6n. The three reported update failures and their real causes (0.8.1)
+
+The operator reported: *sometimes it does not download*, *sometimes it does not
+install*, *sometimes it downloads the full installer instead of the changes*.
+Each symptom had a distinct cause. Do not "simplify" any of the following back
+to the previous shape.
+
+### 1. "Sometimes it does not download"
+
+`download()` performed one `fetch`, piped the body to a file and returned. There
+was no timeout, no retry and no resume: a dropped TCP connection, a half-open
+socket or a CDN hiccup ended the transfer permanently, and the bytes already
+received were discarded.
+
+Replaced by `backend/src/updates/download.ts` (`downloadResumable`):
+
+- five attempts, each an HTTP `Range` request continuing from `<dest>.part`;
+- 45 s no-bytes stall timeout — the abort signal is passed to the **stream
+  pipeline**, not only to `fetch` (aborting `fetch` does not destroy a web
+  stream already handed to a pipe, so the stall timer did nothing until the
+  pipeline was given `{ signal }`);
+- **the stall timer must not be `unref()`d** — an unref'd timer does not keep
+  the event loop alive, so the stall was never detected in a quiet process;
+- backoff `min(30 s, 2 s · 2^(n-1))` with ±25 % jitter;
+- `416` means the partial file is already complete: hash and accept it;
+- `200` in answer to a `Range` request means the server ignored it: truncate and
+  restart rather than append;
+- content-length and SHA-256 are both verified before the file is renamed into
+  place; a rejected body deletes the partial so it is never resumed;
+- `resolveUrl()` is a callback called **per attempt**, because GitHub's signed
+  asset URL expires within minutes.
+
+If a resumed transfer then stalls, its partial file is deleted: the appended
+bytes cannot be distinguished from corruption.
+
+### 2. "Sometimes it does not install"
+
+**Correction — a first, wrong diagnosis.** An early attempt "fixed" the task XML
+by adding `<UserId>S-1-5-18</UserId>` and `<LogonType>ServiceAccount</LogonType>`
+to the principal. That is wrong for this workflow: `schtasks /Create /XML … /RU
+SYSTEM` fills the principal itself, and spelling it out made the **Windows CI job
+fail for real** with *"The task XML contains a value which is incorrectly
+formatted or out of range."* The definition was already valid — the CI job
+registers and runs this task on a real Windows host. Never add those elements;
+the assertion in `tests/updates.test.cjs` enforces their absence.
+
+- **Recovery declared every live install dead.** The service restarts *during*
+  the install, so the new process sees an `installing` record written by the
+  helper. `refreshPersistedState()` called
+  `recoverPersistedUpdate(state, false)` — hard-coding "the helper is not
+  running" — which turned a healthy install into *"the installation failed"*.
+  It now checks the helper PID with `isProcessRunning()`. Regression test:
+  *an install survives the service restart it causes* in `tests/updates.test.cjs`.
+
+Supporting hardening: transient Task Scheduler sharing violations are retried
+three times, staging retries to survive antivirus locks, free space is checked
+before staging (512 MB, named error), abandoned `.staging-*` directories are
+removed, and the verified package plus its `.part` file are deleted **only**
+after a completed install (they previously stayed in `ProgramData` for ever,
+about 90 MB per update).
+
+### 3. "Sometimes it downloads the full installer instead of the changes"
+
+`packageFor()` silently fell back to the full payload on any delta-info or
+checksum problem, and on an installed version that is not the delta's base
+version. The operator saw a large download with no explanation.
+
+Every fallback now records a human reason in `pendingDeltaFallback`, surfaced as
+`deltaFallback` on both the check and the status, and shown in the Updates page.
+`POST /api/v1/updates/download?full=1` ("Download the full package instead") is
+the explicit way to ask for the full payload. `DELTA-INFO.json` is parsed after
+stripping a UTF-8 BOM.
+
+### Verification
+
+`tests/update-download.test.cjs` (12 tests) covers resume after a drop, the
+partial file surviving a failure, stall abort and retry, a server ignoring the
+range request, checksum rejection, content-length mismatch, the 416 path,
+backoff bounds, exact manifest matching, progress messages, delta-to-full
+selection with its reason, and `discardPartial`. `tests/updates.test.cjs` covers
+the task XML principal and the restart recovery.
+
+**Still requires a real workstation:** an actual end-to-end upgrade through Task
+Scheduler, and the install acceptance gate in section 7.
+
+### Pull request rules
+
+`arena/* or feature -> develop -> beta -> main`, pull request **into** the branch
+being promoted to. `.github/pull_request_template.md` requires the symptom, the
+verification commands with real output, the risk and the rollback.
+`.github/CODEOWNERS` covers workflows, packaging, scripts, migrations, the
+updater and the inventory service.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

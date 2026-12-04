@@ -2,6 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type Branch, type Device, type Schedule } from '@/lib/api';
 import { ConsoleContext, validateBranch, validateDevice, type ConsoleState, type Route } from './use-console';
 
+/**
+ * How often the open console re-reads measured device status. The probe cadence
+ * itself is configured in Settings -> Monitoring policy (1-60 seconds); this is
+ * only how fast the browser notices a change, and it costs one small request.
+ */
+const STATUS_POLL_MS = 10_000;
+
 export function ConsoleProvider({ user, onSignOut, children }: { user: string; onSignOut: () => void; children: React.ReactNode }) {
   const [route, setRoute] = useState<Route>({ page: 'Dashboard' });
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -45,6 +52,54 @@ export function ConsoleProvider({ user, onSignOut, children }: { user: string; o
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  /**
+   * Device status is measured by the backend probe, so the console keeps the
+   * inventory in step with it instead of showing whatever was true when the
+   * page was opened. Only the device list is refetched here: branches and the
+   * monitoring schedules change only when an operator changes them.
+   *
+   * Polling pauses while the tab is hidden and resumes with an immediate
+   * refresh, so a background tab costs nothing and a returning operator sees
+   * current data at once.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const refreshDevices = async () => {
+      try {
+        const rows = await api.devices.list();
+        if (!cancelled) setDevices(rows);
+      } catch {
+        // A transient failure must not clear the inventory or show an error
+        // banner; the next tick or the next reload recovers.
+      }
+    };
+
+    const start = () => {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => void refreshDevices(), STATUS_POLL_MS);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearInterval(timer);
+        timer = undefined;
+      } else {
+        void refreshDevices();
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const value = useMemo<ConsoleState>(() => ({
     route,
@@ -124,12 +179,13 @@ export function ConsoleProvider({ user, onSignOut, children }: { user: string; o
         return false;
       }
       try {
+        // Status is not part of the payload: the backend measures it from the
+        // monitoring probe. Sending a typed status is rejected by design.
         const payload = {
           name: draft.name.trim(),
           deviceType: draft.type.toLowerCase().replace(/\s+/g, '_'),
           branchId: branch.id,
           managementIp: draft.ip.trim(),
-          status: draft.status.toLowerCase(),
         };
         const saved = draft.id ? await api.devices.update(draft.id, payload) : await api.devices.create(payload);
         setDevices((current) => (draft.id ? current.map((device) => (device.id === saved.id ? saved : device)) : [saved, ...current]));

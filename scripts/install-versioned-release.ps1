@@ -25,6 +25,14 @@ if ($sourcePath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -or
     throw 'SourceDirectory and InstallRoot must be separate trees.'
 }
 $releasesPath = Join-Path $rootPath 'releases'
+# Fail before copying rather than half way through, with a message that says
+# what to free rather than a bare IO exception.
+try {
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($rootPath))
+    if ($drive.AvailableFreeSpace -lt 512MB) {
+        throw "The installation drive has only $([Math]::Round($drive.AvailableFreeSpace / 1MB)) MB free; at least 512 MB is required to stage a new release."
+    }
+} catch [System.ArgumentException] { }
 $releasePath = Join-Path $releasesPath $ReleaseVersion
 $requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
 if (Test-Path -LiteralPath $releasePath -PathType Container) {
@@ -56,18 +64,42 @@ if (Test-Path -LiteralPath $releasePath -PathType Container) {
 }
 else {
     New-Item -ItemType Directory -Force -Path $releasesPath | Out-Null
+    # Leftovers from an interrupted update are removed before a new one starts.
+    # They were invisible in the UI and accumulated tens of megabytes per failed
+    # attempt, so the operator saw "not enough space" long before anything else.
+    Get-ChildItem -LiteralPath $releasesPath -Directory -Filter '.staging-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\.staging-' } | ForEach-Object {
+            Write-Host "Removing an abandoned staging directory: $($_.Name)"
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
     $stagingPath = Join-Path $releasesPath ('.staging-' + $ReleaseVersion + '-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stagingPath | Out-Null
     try {
-        Copy-Item -Path (Join-Path $sourcePath '*') -Destination $stagingPath -Recurse -Force
+        # A copy can fail on a transient file lock (antivirus, indexing). It is
+        # retried before the candidate is rejected, because the operator cannot
+        # tell a locked file from a corrupt package.
+        foreach ($copyAttempt in 1..3) {
+            try {
+                Copy-Item -Path (Join-Path $sourcePath '*') -Destination $stagingPath -Recurse -Force -ErrorAction Stop
+                break
+            }
+            catch {
+                if ($copyAttempt -eq 3) { throw }
+                Write-Warning "Staging copy attempt $copyAttempt failed ($($_.Exception.Message)); retrying in 3 seconds."
+                Start-Sleep -Seconds 3
+            }
+        }
         foreach ($relativePath in $requiredFiles) {
             $candidate = Join-Path $stagingPath $relativePath
             if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Candidate release is incomplete; required file is missing: $relativePath" }
         }
+        # The immutable directory is promoted with a rename, so a partial copy is
+        # never visible as an installed release.
+        if (Test-Path -LiteralPath $releasePath) { throw "Release '$ReleaseVersion' appeared while it was being staged." }
         Move-Item -LiteralPath $stagingPath -Destination $releasePath
     }
     finally {
-        if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
+        if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 try {
