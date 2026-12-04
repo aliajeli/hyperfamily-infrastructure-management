@@ -1,0 +1,124 @@
+import { useEffect, useState } from 'react';
+import { IconAlertTriangle } from '@tabler/icons-react';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { Sidebar } from '@/components/layout/sidebar';
+import { Header } from '@/components/layout/header';
+import { ConsoleProvider } from '@/state/console-provider';
+import { useConsole } from '@/state/use-console';
+import { DashboardView } from '@/views/dashboard-view';
+import { BranchesView } from '@/views/branches-view';
+import { BranchView } from '@/views/branch-view';
+import { BranchEditorView, DeviceEditorView } from '@/views/editors';
+import { DevicesView } from '@/views/devices-view';
+import { SwitchPortsView } from '@/views/switch-ports-view';
+import { MonitoringView } from '@/views/monitoring-view';
+import { SettingsView } from '@/views/settings-view';
+import { CamerasView } from '@/views/cameras-view';
+import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, ReportsView, TerminalView, TopologyView } from '@/views/operations-views';
+import { cn } from '@/lib/utils';
+
+type Theme = 'dark' | 'light';
+
+/** Page title shown in the header and browser tab. */
+function pageTitle(page: string): string {
+  return page === 'BranchEditor' ? 'Branch editor'
+    : page === 'DeviceEditor' ? 'Device editor'
+    : page === 'SwitchPorts' ? 'Switch ports'
+    : page === 'Branch' ? 'Branch details'
+    : page === 'RemoteDesktop' ? 'Remote desktop'
+    : page === 'HelpCenter' ? 'Help centre'
+    : page;
+}
+
+function Shell() {
+  const console = useConsole();
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('hf-theme-mode') === 'light' ? 'light' : 'dark'));
+  const { route, navigate } = console;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('light', theme === 'light');
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('hf-theme-mode', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.title = `${pageTitle(route.page)} · HyperFamily Infrastructure`;
+    window.scrollTo({ top: 0 });
+  }, [route]);
+
+  const navId = route.page === 'Branch' || route.page === 'BranchEditor' ? 'Branches'
+    : route.page === 'DeviceEditor' || route.page === 'SwitchPorts' ? 'Devices'
+    : route.page === 'Notifications' ? 'Notifications'
+    : route.page;
+
+  const view = (() => {
+    switch (route.page) {
+      case 'Dashboard': return <DashboardView />;
+      case 'Branches': return <BranchesView />;
+      case 'Branch': return <BranchView branchId={route.branchId} tab={route.tab} />;
+      case 'BranchEditor': return <BranchEditorView branchId={route.branchId} />;
+      case 'Devices': return <DevicesView />;
+      case 'DeviceEditor': return <DeviceEditorView deviceId={route.deviceId} />;
+      case 'SwitchPorts': return <SwitchPortsView deviceId={route.deviceId} />;
+      case 'Monitoring': return <MonitoringView />;
+      case 'Cameras': return <CamerasView />;
+      case 'Topology': return <TopologyView />;
+      case 'Diagnostics': return <DiagnosticsView />;
+      case 'Reports': return <ReportsView />;
+      case 'Notifications': return <NotificationsView />;
+      case 'Settings': return <SettingsView />;
+      case 'Terminal': return <TerminalView />;
+      case 'RemoteDesktop': return <RemoteDesktopView />;
+      case 'HelpCenter': return <HelpCenterView />;
+      default: return <DashboardView />;
+    }
+  })();
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <Sidebar
+        current={navId}
+        onNavigate={(id) => navigate({ page: id } as never)}
+        collapsed={collapsed}
+        onToggleCollapse={() => setCollapsed((value) => !value)}
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+      />
+      <div className={cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[74px]' : 'lg:pl-[248px]')}>
+        <Header
+          page={pageTitle(route.page)}
+          onOpenMobile={() => setMobileOpen(true)}
+          theme={theme}
+          onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
+          user={console.user}
+          onSignOut={console.signOut}
+        />
+        <main className="flex-1 p-4 lg:p-6">
+          {console.error && (
+            <div className="mb-3 flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
+              <IconAlertTriangle className="size-4 shrink-0" /> {console.error}
+            </div>
+          )}
+          {view}
+        </main>
+        {console.notice && (
+          <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg" role="status">
+            {console.notice}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function App({ user, onSignOut }: { user: string; onSignOut: () => void }) {
+  return (
+    <TooltipProvider delayDuration={200}>
+      <ConsoleProvider user={user} onSignOut={onSignOut}>
+        <Shell />
+      </ConsoleProvider>
+    </TooltipProvider>
+  );
+}
