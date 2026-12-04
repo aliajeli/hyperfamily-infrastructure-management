@@ -360,29 +360,17 @@ jobs:
             "version=" >> $env:GITHUB_OUTPUT
             exit 0
           }
-          # Capture the child output: an external script that fails exits with a
-          # bare code and its message would otherwise stay in a log that cannot
-          # always be retrieved, leaving a release failure undiagnosable.
-          $resolved = & pwsh -NoProfile -File scripts/resolve-release-tag.ps1 -Channel $channel 2>&1
-          $code = $LASTEXITCODE
-          $resolved | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) {
-            $tail = ($resolved | Select-Object -Last 8) -join ' | '
-            $safe = $tail -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
-            Write-Host "::error title=Resolve release tag failed::exit $code: $safe"
-            # The step log is not always retrievable, but the job summary is.
-            @(
-              '### Resolve release tag failed',
-              '',
-              "``pwsh -File scripts/resolve-release-tag.ps1 -Channel $channel`` exited with code $code.",
-              '',
-              '```text',
-              ($resolved -join "`n"),
-              '```',
-              '',
-              "channel=$channel ref=${{ github.ref_name }} event=${{ github.event_name }}"
-            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            throw "resolve-release-tag.ps1 failed with exit code $code"
+          # Run the script in this session rather than as a child pwsh process: a
+          # child that throws only reports an exit code, and the runner log is
+          # not always retrievable. A terminating error here carries the message
+          # and the line that failed.
+          try {
+            & scripts/resolve-release-tag.ps1 -Channel $channel
+          } catch {
+            $detail = $_.Exception.Message -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Resolve release tag failed::$detail"
+            Write-Host $_.ScriptStackTrace
+            throw
           }
           if ($channel -eq 'stable') {
             # A production release is a deliberate act: the version in
@@ -448,10 +436,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & pwsh -NoProfile -File scripts/publish-release.ps1 `
-            -Channel '${{ steps.version.outputs.channel }}' `
-            -StagingDirectory staging `
-            -Tag '${{ steps.version.outputs.tag }}' `
-            -RawVersion '${{ steps.version.outputs.version }}' `
-            -Prerelease '${{ steps.version.outputs.prerelease }}'
-          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed.' }
+          try {
+            & scripts/publish-release.ps1 `
+              -Channel '${{ steps.version.outputs.channel }}' `
+              -StagingDirectory staging `
+              -Tag '${{ steps.version.outputs.tag }}' `
+              -RawVersion '${{ steps.version.outputs.version }}' `
+              -Prerelease '${{ steps.version.outputs.prerelease }}'
+          } catch {
+            $detail = $_.Exception.Message -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Publish release failed::$detail"
+            Write-Host $_.ScriptStackTrace
+            throw
+          }
