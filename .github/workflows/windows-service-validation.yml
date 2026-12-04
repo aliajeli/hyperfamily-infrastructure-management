@@ -370,6 +370,18 @@ jobs:
             $tail = ($resolved | Select-Object -Last 8) -join ' | '
             $safe = $tail -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
             Write-Host "::error title=Resolve release tag failed::exit $code: $safe"
+            # The step log is not always retrievable, but the job summary is.
+            @(
+              '### Resolve release tag failed',
+              '',
+              "``pwsh -File scripts/resolve-release-tag.ps1 -Channel $channel`` exited with code $code.",
+              '',
+              '```text',
+              ($resolved -join "`n"),
+              '```',
+              '',
+              "channel=$channel ref=${{ github.ref_name }} event=${{ github.event_name }}"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             throw "resolve-release-tag.ps1 failed with exit code $code"
           }
           if ($channel -eq 'stable') {
