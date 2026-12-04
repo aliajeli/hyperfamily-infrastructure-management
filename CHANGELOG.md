@@ -21,6 +21,14 @@ channel after passing both CI validation suites on a real Windows runner.
   device status, the release channels that publish themselves, cameras, the
   resumable updater, and switch ports by hand or over SNMP.
 
+### A first stable release no longer fails on its own guard
+
+The stable-release guard asked GitHub whether `v1.0.0` already existed, and the
+expected 404 aborted the job before anything was published. The lookup is now
+contained: "no existing release" is reported as the normal case it is, and the
+guard still refuses to republish a version that already exists from another
+commit.
+
 ### Supported and verified at 1.0.0
 
 - 165 backend unit tests, 2 HTTP integration tests, and both CI validation suites
