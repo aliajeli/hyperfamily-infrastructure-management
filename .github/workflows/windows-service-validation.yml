@@ -376,10 +376,22 @@ jobs:
             # A production release is a deliberate act: the version in
             # package.json must not already be published at another commit.
             $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
-            $existing = gh release view $tag --json tagName,isPrerelease 2>$null
+            # The *normal* case is that this release does not exist yet, so the
+            # lookup returns 404. A bare `gh release view` inside a pwsh step that
+            # sets $ErrorActionPreference='Stop' aborts the job on that 404, which
+            # is exactly what happened on the first push to main: nothing was ever
+            # published. The lookup is therefore contained in try/catch and its
+            # absence is stated plainly.
+            $existing = $null
+            try {
+              $existing = gh release view $tag --json tagName,isPrerelease 2>$null
+            } catch {
+              Write-Host "No existing release $tag; publishing a new one."
+            }
             if ($LASTEXITCODE -eq 0 -and $existing) {
               $info = $existing | ConvertFrom-Json
-              $target = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .target_commitish 2>$null
+              $target = $null
+              try { $target = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .target_commitish 2>$null } catch { }
               if ($info.isPrerelease -eq $false -and $target -and $target -ne '${{ github.sha }}') {
                 throw "Version $tag is already published from another commit. Bump version in package.json before merging to main."
               }
