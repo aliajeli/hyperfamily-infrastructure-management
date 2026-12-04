@@ -221,9 +221,22 @@ function freshDatabase() {
   return {
     db,
     cleanup: () => {
+      // Close before deleting: Windows refuses to unlink a file that is still
+      // open ('EBUSY: resource busy or locked'), where Linux quietly allows it.
+      // This suite passed locally and failed on the Windows runner for that
+      // reason alone.
+      try { db.onModuleDestroy(); } catch { /* already closed */ }
       if (previous === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
       else process.env.HYPERFAMILY_DATABASE_PATH = previous;
-      rmSync(directory, { recursive: true, force: true });
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          rmSync(directory, { recursive: true, force: true });
+          return;
+        } catch {
+          // SQLite may still be releasing the handle; wait briefly and retry.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        }
+      }
     },
   };
 }
