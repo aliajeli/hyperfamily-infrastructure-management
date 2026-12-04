@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDes
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
+import { statusForProbeResult, validIpv4 } from '../inventory/device-status';
 type ProbeResult = { result: 'reachable' | 'unreachable' | 'error'; latencyMs: number | null; detail: string };
 type ScheduleRow = { enabled: number; interval_seconds: number; next_run_at: string | null; last_run_at: string | null; last_error: string };
 type HistoryRetentionRow = { days: number };
@@ -22,7 +23,7 @@ const DASHBOARD_HISTORY_SAMPLE_CAP = 2000;
 // Manual operator checks bypass backoff; scheduled runs respect it.
 const PROBE_ERROR_BACKOFF_BASE_MS = 5000;
 const PROBE_ERROR_BACKOFF_MAX_MS = 60000;
-const validIpv4 = (value: string): boolean => { const p=value.split('.'); return p.length===4 && p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)>=0&&Number(x)<=255); };
+
 @Injectable()
 export class MonitoringService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MonitoringService.name);
@@ -177,7 +178,10 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
     if(!schedule.enabled||!schedule.nextRunAt||Date.parse(schedule.nextRunAt)>Date.now()) return;
     this.scheduledRunInProgress=true;
     try {
-      const rows=this.db.connection.prepare("SELECT id FROM devices WHERE device_type<>'router' AND management_ip<>'' ORDER BY name,id").all() as {id:string}[];
+      // Only devices with a valid management IPv4 can be measured. A single
+      // malformed address must not abort the run for every other device, so
+      // the filter happens here rather than inside checkRegisteredDevices.
+      const rows=(this.db.connection.prepare("SELECT id,management_ip FROM devices WHERE device_type<>'router' AND management_ip<>'' ORDER BY name,id").all() as {id:string;management_ip:string}[]).filter(row=>validIpv4(row.management_ip));
       for(let offset=0;offset<rows.length;offset+=25) await this.checkRegisteredDevices(rows.slice(offset,offset+25).map(row=>row.id),null);
       const completedAt=new Date().toISOString();
       const current=this.getSchedule();
@@ -287,7 +291,11 @@ export class MonitoringService implements OnModuleInit, OnModuleDestroy {
         this.db.connection.transaction(()=>{
           this.db.connection.prepare("INSERT INTO monitoring_checks(device_id,result,latency_ms,checked_at,detail) VALUES(?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET result=excluded.result,latency_ms=excluded.latency_ms,checked_at=excluded.checked_at,detail=excluded.detail").run(row.id,probe.result,probe.latencyMs,checkedAt,probe.detail);
           if(row.device_type==='router'){this.db.connection.prepare('INSERT INTO monitoring_router_history(device_id,result,latency_ms,checked_at,detail) VALUES(?,?,?,?,?)').run(row.id,probe.result,probe.latencyMs,checkedAt,probe.detail);const cutoff=new Date(Date.now()-this.getHistoryRetention().days*86_400_000).toISOString();this.db.connection.prepare('DELETE FROM monitoring_router_history WHERE checked_at<?').run(cutoff);}
-          this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,actorId?'monitoring.icmp_checked':'monitoring.icmp_scheduled','device',row.id,JSON.stringify({result:probe.result,latencyMs:probe.latencyMs}));
+          // The probe owns the inventory status. 'maintenance' is an explicit
+          // operator pin, so it is the one value a measurement must not
+          // overwrite; every other device follows its latest result.
+          this.db.connection.prepare("UPDATE devices SET status=?,last_checked_at=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'maintenance'").run(statusForProbeResult(probe.result),checkedAt,row.id);
+          this.db.connection.prepare('INSERT INTO audit_events(id,actor_user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').run(randomUUID(),actorId,actorId?'monitoring.icmp_checked':'monitoring.icmp_scheduled','device',row.id,JSON.stringify({result:probe.result,latencyMs:probe.latencyMs,status:statusForProbeResult(probe.result)}));
         })();
         results.push({deviceId:row.id,deviceName:row.name,ipAddress:row.management_ip,result:probe.result,latencyMs:probe.latencyMs,checkedAt,detail:probe.detail});
       } catch(error) {

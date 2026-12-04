@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
+import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
 const PAGE_SIZE = 40;
@@ -40,7 +41,7 @@ export function DevicesView() {
         <Select value={status} onValueChange={setStatus}>
           <SelectTrigger className="w-36"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
-            {['all', 'Online', 'Warning', 'Offline', 'Maintenance'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
+            {['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
           </SelectContent>
         </Select>
         <Button size="sm" className="ml-auto" onClick={() => navigate({ page: 'DeviceEditor' })}><IconPlus className="size-4" /> Add device</Button>
@@ -50,14 +51,14 @@ export function DevicesView() {
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-1.5"><IconDeviceDesktop className="size-4 text-primary" /> Device inventory</CardTitle>
-            <CardDescription>{filtered.length} of {devices.length} devices</CardDescription>
+            <CardDescription>{filtered.length} of {devices.length} devices · status is measured automatically</CardDescription>
           </div>
           <Badge variant="secondary">{filtered.filter((device) => device.ip).length} monitorable</Badge>
         </CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
           <Table>
             <THead>
-              <TR><TH>Device</TH><TH>Type</TH><TH>Branch</TH><TH>Management IP</TH><TH>Status</TH><TH className="text-right">Actions</TH></TR>
+              <TR><TH>Device</TH><TH>Type</TH><TH>Branch</TH><TH>Management IP</TH><TH>Status</TH><TH>Last checked</TH><TH className="text-right">Actions</TH></TR>
             </THead>
             <TBody>
               {filtered.slice(0, limit).map((device) => (
@@ -66,7 +67,10 @@ export function DevicesView() {
                   <TD className="text-xs">{device.type}</TD>
                   <TD className="text-xs text-muted-foreground">{device.branch || '—'}</TD>
                   <TD><code className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{device.ip || '—'}</code></TD>
-                  <TD><Badge variant={device.status === 'Online' ? 'success' : device.status === 'Maintenance' ? 'info' : device.status === 'Offline' ? 'error' : 'warning'}>{device.status}</Badge></TD>
+                  <TD><Badge variant={statusVariant(device.status)}>{device.status}</Badge></TD>
+                  <TD className="text-[10px] text-muted-foreground">
+                    {device.lastChecked ? new Date(device.lastChecked).toLocaleTimeString() : 'never'}
+                  </TD>
                   <TD className="text-right">
                     <div className="flex justify-end gap-1">
                       <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'DeviceEditor', deviceId: device.id })}>Edit</Button>

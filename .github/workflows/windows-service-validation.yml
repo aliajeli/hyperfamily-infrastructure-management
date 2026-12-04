@@ -1,15 +1,28 @@
 name: Windows Service Validation
+
+# One workflow serves every channel. The branch decides what gets published:
+#
+#   push to develop -> prerelease  0.8.0-develop.<run_id>   (test builds)
+#   push to beta    -> prerelease  0.8.0-beta.<run_id>      (release candidates)
+#   push to main    -> full release v0.8.0                  (production)
+#   pull request    -> validation only, nothing is published
+#
+# Publishing is idempotent and re-runnable, so a failed release can be retried
+# from the Actions tab without producing a duplicate tag.
 on:
   push:
-    branches: [develop]
+    branches: [develop, beta, main]
   pull_request:
-    branches: [beta]
+    branches: [beta, main]
   workflow_dispatch:
+
 permissions:
   contents: write
+# Never cancel a run that may be publishing: two concurrent runs for the same
+# ref would race on the same GitHub release.
 concurrency:
   group: windows-service-validation-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   service-smoke:
     runs-on: windows-latest
@@ -326,26 +339,59 @@ jobs:
         if: success()
         run: choco install innosetup --no-progress -y
 
-      - name: Compile release installer
+      - name: Resolve release channel and tag
         id: version
         if: success()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw "package.json version is not a stable semver: $($package.version)" }
-          $releaseVersion = "$($package.version)-develop.${{ github.run_id }}"
-          "release_version=$releaseVersion" >> $env:GITHUB_OUTPUT
-          @{ version=$releaseVersion; commitSha='${{ github.sha }}' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
+          # A pull request only validates; it must never tag or publish.
+          $channel = switch ('${{ github.ref_name }}') {
+            'develop' { 'develop' }
+            'beta'    { 'beta' }
+            'main'    { 'stable' }
+            default   { 'develop' }
+          }
+          if ('${{ github.event_name }}' -ne 'push') { $channel = 'validate' }
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          if ($channel -eq 'validate') {
+            Write-Host 'Validation run: no release tag is resolved and nothing will be published.'
+            "tag=" >> $env:GITHUB_OUTPUT
+            "version=" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          & pwsh -NoProfile -File scripts/resolve-release-tag.ps1 -Channel $channel
+          if ($LASTEXITCODE -ne 0) { throw 'The release tag could not be resolved.' }
+          if ($channel -eq 'stable') {
+            # A production release is a deliberate act: the version in
+            # package.json must not already be published at another commit.
+            $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
+            $existing = gh release view $tag --json tagName,isPrerelease 2>$null
+            if ($LASTEXITCODE -eq 0 -and $existing) {
+              $info = $existing | ConvertFrom-Json
+              $target = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .target_commitish 2>$null
+              if ($info.isPrerelease -eq $false -and $target -and $target -ne '${{ github.sha }}') {
+                throw "Version $tag is already published from another commit. Bump version in package.json before merging to main."
+              }
+            }
+          }
+
+      - name: Compile release installer
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseVersion = '${{ steps.version.outputs.tag }}'
+          @{ version=$releaseVersion; commitSha='${{ github.sha }}'; channel='develop' } | ConvertTo-Json | Set-Content -LiteralPath 'staging/build-info.json' -Encoding UTF8
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DAppVersion=$releaseVersion" packaging/HyperFamily.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-          Compress-Archive -Path 'staging/*' -DestinationPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -CompressionLevel Optimal
+          Compress-Archive -Path 'staging/*' -DestinationPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -CompressionLevel Optimal -Force
           $installer = 'output/HyperFamily-Infrastructure-Setup-x64.exe'
           if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The Windows setup executable was not produced.' }
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-          $payloadHash = (Get-FileHash -LiteralPath "output/HyperFamily-Infrastructure-Payload-x64.zip" -Algorithm SHA256).Hash
+          $payloadHash = (Get-FileHash -LiteralPath 'output/HyperFamily-Infrastructure-Payload-x64.zip' -Algorithm SHA256).Hash
           @("$hash  HyperFamily-Infrastructure-Setup-x64.exe", "$payloadHash  HyperFamily-Infrastructure-Payload-x64.zip") | Set-Content output/SHA256SUMS.txt -Encoding ASCII
 
       - name: Validate incremental package generation
@@ -373,45 +419,17 @@ jobs:
           if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1) { throw 'Delta metadata is invalid.' }
           Write-Host "Delta package generation validated. Archive size: $($info.size) bytes."
 
-      - name: Create incremental update package
-        id: delta
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+      - name: Publish channel release
+        if: success() && github.event_name == 'push' && steps.version.outputs.channel != 'validate'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/${{ github.repository }}/releases?per_page=100' -Headers $headers
-          $previous = @($releases | Where-Object {
-            $_.prerelease -and -not $_.draft -and $_.tag_name -match '-develop\.' -and
-            ($_.assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' }).Count -gt 0
-          } | Sort-Object { [DateTime]$_.published_at } -Descending | Select-Object -First 1)
-          if ($previous.Count -eq 0) { throw 'No previous develop payload exists; cannot create a safe incremental package.' }
-          $asset = $previous[0].assets | Where-Object { $_.name -eq 'HyperFamily-Infrastructure-Payload-x64.zip' } | Select-Object -First 1
-          $previousZip = Join-Path $env:RUNNER_TEMP 'previous-develop-payload.zip'
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $previousZip
-          $targetVersion = '${{ steps.version.outputs.release_version }}'
-          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory staging -PreviousPayloadZip $previousZip -BaseVersion $previous[0].tag_name -TargetVersion $targetVersion -OutputZip 'output/HyperFamily-Infrastructure-Delta-x64.zip' -InfoPath 'output/DELTA-INFO.json'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not create the incremental update package.' }
-          $deltaHash = (Get-FileHash -LiteralPath 'output/HyperFamily-Infrastructure-Delta-x64.zip' -Algorithm SHA256).Hash
-          $infoHash = (Get-FileHash -LiteralPath 'output/DELTA-INFO.json' -Algorithm SHA256).Hash
-          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$deltaHash  HyperFamily-Infrastructure-Delta-x64.zip" -Encoding ASCII
-          Add-Content -LiteralPath 'output/SHA256SUMS.txt' -Value "$infoHash  DELTA-INFO.json" -Encoding ASCII
-          "available=true" >> $env:GITHUB_OUTPUT
-
-      - name: Publish develop test release
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.release_version }}
-          target_commitish: ${{ github.sha }}
-          name: HyperFamily Infrastructure ${{ steps.version.outputs.release_version }}
-          prerelease: true
-          generate_release_notes: true
-          files: |
-            output/HyperFamily-Infrastructure-Setup-x64.exe
-            output/HyperFamily-Infrastructure-Payload-x64.zip
-            output/HyperFamily-Infrastructure-Delta-x64.zip
-            output/DELTA-INFO.json
-            output/SHA256SUMS.txt
+          & pwsh -NoProfile -File scripts/publish-release.ps1 `
+            -Channel '${{ steps.version.outputs.channel }}' `
+            -StagingDirectory staging `
+            -Tag '${{ steps.version.outputs.tag }}' `
+            -RawVersion '${{ steps.version.outputs.version }}' `
+            -Prerelease '${{ steps.version.outputs.prerelease }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed.' }

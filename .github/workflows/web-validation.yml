@@ -3,7 +3,7 @@ on:
   push:
     branches: [develop, beta, main]
   pull_request:
-    branches: [beta]
+    branches: [beta, main]
   workflow_dispatch:
 permissions:
   contents: read

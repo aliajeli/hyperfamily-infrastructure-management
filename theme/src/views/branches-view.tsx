@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
+import { isAttention } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
 export function BranchesView() {
@@ -17,7 +18,8 @@ export function BranchesView() {
       ...branch,
       devices: branchDevices.length,
       online: branchDevices.filter((device) => device.status === 'Online').length,
-      attention: branchDevices.filter((device) => device.status !== 'Online').length,
+      // Unknown means "never measured", so it is not counted as attention.
+      attention: branchDevices.filter((device) => isAttention(device.status)).length,
     };
   }).filter((row) => (row.name + row.warehouseId + row.manager).toLowerCase().includes(query.toLowerCase())), [branches, devices, query]);
 

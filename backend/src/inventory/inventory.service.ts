@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
+import { MonitoringService } from '../monitoring/monitoring.service';
+import { DEVICE_STATUSES, isOperatorSettableStatus, validIpv4 } from './device-status';
 
 type Input = Record<string, unknown>;
 const text = (value: unknown, field: string, max = 200): string => {
@@ -15,8 +17,39 @@ const idParam = (id: string): string => {
 
 @Injectable()
 export class InventoryService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService, private readonly monitoring?: MonitoringService) {}
   private atomic<T>(operation: () => T): T { return this.db.connection.transaction(operation)(); }
+
+  /**
+   * The form may only pin a device to `maintenance` or clear it back to
+   * `unknown` (meaning "let the next probe decide"). A typed `online`,
+   * `warning` or `offline` is rejected: those are measurements.
+   */
+  private operatorStatus(value: unknown): 'maintenance' | 'unknown' | null {
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value !== 'string') throw new BadRequestException('status must be a string.');
+    const status = value.trim();
+    if (!(DEVICE_STATUSES as readonly string[]).includes(status)) throw new BadRequestException('Invalid device status.');
+    if (!isOperatorSettableStatus(status)) {
+      throw new BadRequestException(
+        'Device status is measured automatically. Send maintenance to pin a device out of automatic updates, or omit status.',
+      );
+    }
+    return status;
+  }
+
+  /**
+   * Probe a freshly registered device in the background. The HTTP response
+   * must not wait for a network round trip, so this is fired and forgotten;
+   * failures are already recorded on the monitoring side.
+   */
+  private queueInitialProbe(deviceId: string): void {
+    setImmediate(() => {
+      this.monitoring?.checkRegisteredDevices([deviceId], null).catch(() => {
+        // The scheduled scheduler retries; a failed first probe is not fatal.
+      });
+    });
+  }
 
   listBranches() {
     return this.db.connection.prepare(`SELECT b.*, (SELECT COUNT(*) FROM devices d WHERE d.branch_id=b.id) AS device_count FROM branches b ORDER BY b.name COLLATE NOCASE`).all();
@@ -77,8 +110,11 @@ export class InventoryService {
     const name=text(input.name,'name',160); if(!name) throw new BadRequestException('Device name is required.');
     const types=['router','switch','access_point','nvr','camera','checkout','client','pos','server','printer','scale','pda','other'];
     const type=text(input.deviceType,'deviceType',32); if(!types.includes(type)) throw new BadRequestException('Invalid device type.');
-    const status=input.status===undefined?'unknown':text(input.status,'status',20);
-    if(!['unknown','online','warning','offline','maintenance'].includes(status)) throw new BadRequestException('Invalid device status.');
+    // Status is measured by the monitoring probe, not chosen in the form. The
+    // only value an operator may still send is 'maintenance' (pin the device
+    // out of automatic updates). Anything else is rejected so the inventory
+    // cannot record an unmeasured opinion.
+    const pinnedStatus=this.operatorStatus(input.status);
     const vlan=input.managementVlan===undefined||input.managementVlan===null?null:Number(input.managementVlan);
     if(vlan!==null&&(!Number.isInteger(vlan)||vlan<1||vlan>4094)) throw new BadRequestException('managementVlan must be between 1 and 4094.');
     const id=randomUUID();
@@ -86,8 +122,13 @@ export class InventoryService {
     return this.atomic(() => {
       this.assertUniqueManagementIp(branchId,managementIp);
       this.db.connection.prepare(`INSERT INTO devices(id,branch_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes)
-        VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:managementIp,mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status,notes:optionalText(input.notes,'notes',2000)});
-      this.audit(actorId,'device.created','device',id); return this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id);
+        VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:managementIp,mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status:pinnedStatus??'unknown',notes:optionalText(input.notes,'notes',2000)});
+      this.audit(actorId,'device.created','device',id);
+      // A new device with a usable management address is measured immediately
+      // so it never appears in the inventory as an unexplained 'unknown'.
+      const row=this.db.connection.prepare('SELECT * FROM devices WHERE id=?').get(id) as {management_ip?:string}|undefined;
+      if(managementIp && validIpv4(managementIp) && pinnedStatus===null) this.queueInitialProbe(id);
+      return row;
     });
   }
   listPorts(deviceId: string) {

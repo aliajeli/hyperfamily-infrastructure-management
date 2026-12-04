@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Chart } from '@/components/chart';
 import { api, type HistorySample } from '@/lib/api';
+import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
@@ -172,7 +173,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
                     <p className="truncate text-xs font-semibold">{device.name}</p>
                     <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
                   </div>
-                  <Badge variant={device.status === 'Online' ? 'success' : device.status === 'Maintenance' ? 'info' : 'warning'}>{device.status}</Badge>
+                  <Badge variant={statusVariant(device.status)}>{device.status}</Badge>
                 </div>
               ))}
               {branchDevices.length === 0 && <p className="col-span-full py-6 text-center text-xs text-muted-foreground">No devices assigned yet.</p>}
@@ -210,7 +211,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
                     <p className="truncate text-xs font-semibold">{device.name}</p>
                     <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
                   </div>
-                  <Badge variant={device.status === 'Online' ? 'success' : 'warning'}>{device.status}</Badge>
+                  <Badge variant={statusVariant(device.status)}>{device.status}</Badge>
                 </div>
               ))}
               {contacts.length === 0 && <p className="col-span-full py-6 text-center text-xs text-muted-foreground">No checkout, POS or client devices registered.</p>}

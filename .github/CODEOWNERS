@@ -1,0 +1,12 @@
+# Review ownership.
+#
+# These paths are the ones where a mistake reaches a workstation or a device:
+# the update pipeline, the installer, the release workflow and the migrations.
+# A change here must be reviewed even when the author is the only committer.
+/.github/                  @aliajeli
+/.github/workflows/        @aliajeli
+/packaging/                @aliajeli
+/scripts/                  @aliajeli
+/backend/db/migrations/    @aliajeli
+/backend/src/updates/      @aliajeli
+/backend/src/inventory/    @aliajeli

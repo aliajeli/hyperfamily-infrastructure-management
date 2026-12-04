@@ -601,6 +601,92 @@ double effect run in development cannot fire it twice. The manual paths are
 **Check all now** in the header and **Check now** on each card; both refresh
 `cameras/stored` and the `checkedAt` timestamp.
 
+## 6m. Measured device status and channel releases (0.8.0)
+
+### Device status moved from the form to the probe
+
+The device editor used to offer a status dropdown, so `devices.status` recorded
+what an operator believed rather than what the network measured. The contract is
+now:
+
+| Value | Owner | Rule |
+| --- | --- | --- |
+| `online` | probe | last check received an echo reply |
+| `offline` | probe | last check completed with no reply |
+| `warning` | probe | the probe itself failed (no ping utility, spawn error) |
+| `unknown` | nobody | never measured: no management IP, or not probed yet |
+| `maintenance` | operator | explicit pin; the probe records but does not overwrite |
+
+Implementation points, all covered by `tests/device-status.test.cjs`:
+
+1. `backend/src/inventory/device-status.ts` holds `statusForProbeResult`,
+   `DEVICE_STATUSES`, `isOperatorSettableStatus` and `validIpv4`. It is the only
+   place a probe result becomes a status, and it imports nothing, so both the
+   inventory and the monitoring service can use it without a cycle.
+2. `MonitoringService.checkRegisteredDevices` writes
+   `UPDATE devices SET status=?, last_checked_at=? ... WHERE status<>'maintenance'`
+   inside the same transaction as the `monitoring_checks` upsert and the audit
+   row. The audit `details_json` carries the derived status.
+3. `InventoryService.createDevice` accepts only `maintenance` or `unknown` from
+   the client and fires `queueInitialProbe` (`setImmediate`, result ignored) when
+   the management address is a valid IPv4. `InventoryMutationService.updateDevice`
+   enforces the same rule.
+4. `runScheduledCheck` filters malformed addresses **before** calling
+   `checkRegisteredDevices`, because that method throws on the first bad address
+   and would otherwise abort the whole run.
+5. Migration `0010_device_status_automation.sql` adds `devices.last_checked_at`,
+   resets previously typed statuses to `unknown`, and enables the non-router
+   schedule at 30 seconds — the reason the two "monitoring defaults off"
+   assertions in `monitoring.test.cjs` and `dashboard-http.integration.test.cjs`
+   were updated rather than "fixed".
+6. The browser polls `GET /api/v1/devices` every 10 seconds
+   (`STATUS_POLL_MS` in `console-provider.tsx`), pauses on `visibilitychange`
+   while hidden, and refreshes immediately on return.
+
+Never reintroduce a status field in the device form: `Status` there is a
+read-only badge. If a device must be taken out of monitoring, pin it to
+`maintenance`; do not write `offline`.
+
+### One workflow, three channels
+
+`.github/workflows/windows-service-validation.yml` now triggers on push to
+`develop`, `beta` and `main`, and on pull requests into `beta` and `main`.
+
+| ref | channel | tag | release |
+| --- | --- | --- | --- |
+| `develop` | develop | `X.Y.Z-develop.<run_id>` | prerelease |
+| `beta` | beta | `X.Y.Z-beta.<run_id>` | prerelease |
+| `main` | stable | `vX.Y.Z` | full release |
+| pull request | validate | none | nothing published |
+
+Two scripts own the mechanics so all channels behave identically:
+
+- `scripts/resolve-release-tag.ps1` reads `package.json` and writes `tag`,
+  `version`, `prerelease` and `channel` outputs. A pull request sets
+  `channel=validate` and exits without a tag, which is what keeps PRs from
+  publishing.
+- `scripts/publish-release.ps1` compiles the installer, zips the payload, builds
+  the delta against the previous release **on the same channel**, writes
+  `SHA256SUMS.txt`, then creates the release with `gh release create`, or
+  updates it with `gh release upload --clobber` when it already exists. Retrying
+  a failed publish is therefore safe.
+
+`deltaBaseAccepts` in `updates.service.ts` only accepts a delta whose
+`baseVersion` equals the installed version (ignoring a leading `v`). A delta is a
+file-level diff; applying it to any other payload is undefined. Do not
+"helpfully" widen that comparison to a version range.
+
+Version collisions are rejected: merging to `main` fails when the
+`package.json` version is already published from a different commit.
+
+### Pull request rules
+
+`arena/* or feature -> develop -> beta -> main`, pull request **into** the branch
+being promoted to. `.github/pull_request_template.md` requires the symptom, the
+verification commands with real output, the risk and the rollback.
+`.github/CODEOWNERS` covers workflows, packaging, scripts, migrations, the
+updater and the inventory service.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

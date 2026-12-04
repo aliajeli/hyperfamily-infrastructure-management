@@ -88,16 +88,37 @@ export function normalizeChannel(value: unknown): Channel {
 /** Which releases belong to a channel. Production must never see a prerelease. */
 export function releaseMatchesChannel(release: { tag_name: string; prerelease: boolean; draft: boolean }, channel: Channel): boolean {
   if (release.draft) return false;
-  if (channel === 'main') return !release.prerelease;
-  if (channel === 'beta') return release.prerelease && /beta/i.test(release.tag_name);
+  if (channel === 'main') return !release.prerelease && !/-/.test(release.tag_name);
+  // Beta builds are tagged 0.8.0-beta.<run_id>; a beta workstation must never be
+  // offered a develop build, which is newer but untested.
+  if (channel === 'beta') return release.prerelease && /-beta\./i.test(release.tag_name);
   return release.prerelease && /develop/i.test(release.tag_name);
+}
+
+/**
+ * Whether a delta package may be applied to the installed version.
+ *
+ * A delta is a file-level diff against **one** payload, so it only applies when
+ * the installed version is exactly the base it was built from. Installed a
+ * release later, or one earlier, and any other difference in the payload makes
+ * the diff undefined -- the workstation must take the full package instead.
+ *
+ * The only tolerance is a leading `v`: the stable channel tags `v0.8.0` while a
+ * prerelease tags `0.8.0-beta.<run_id>`, and both are recorded verbatim in
+ * build-info.json.
+ */
+export function deltaBaseAccepts(baseVersion: string, currentVersion: string): boolean {
+  if (!baseVersion || !currentVersion) return false;
+  const canonical = (value: string): string => value.trim().replace(/^v/i, '');
+  return canonical(baseVersion) === canonical(currentVersion);
 }
 
 export function selectUpdatePackage(release: Release, currentVersion: string, deltaInfo?: DeltaInfo): SelectedPackage {
   const full = release.assets.find(asset => asset.name === PAYLOAD);
   if (!full) throw new Error('Selected release has no full update payload.');
   const delta = release.assets.find(asset => asset.name === DELTA);
-  if (delta && deltaInfo && deltaInfo.targetVersion === release.tag_name && deltaInfo.baseVersion === currentVersion &&
+  if (delta && deltaInfo && deltaInfo.targetVersion === release.tag_name &&
+      deltaBaseAccepts(deltaInfo.baseVersion, currentVersion) &&
       deltaInfo.assetName === DELTA && deltaInfo.size === delta.size && /^[a-f0-9]{64}$/i.test(deltaInfo.sha256)) {
     return { asset: delta, type: 'delta', baseVersion: deltaInfo.baseVersion, totalSize: delta.size };
   }

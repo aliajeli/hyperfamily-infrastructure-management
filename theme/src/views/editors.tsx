@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { deviceTypeOptions, type Status } from '@/lib/api';
+import { deviceTypeOptions } from '@/lib/api';
 import { isIpv4, useConsole } from '@/state/use-console';
 
 const EMPTY_BRANCH = { name: '', warehouseId: '', manager: '', managerPhone: '', deputy: '', deputyPhone: '', links: ['', '', ''] as [string, string, string] };
@@ -123,16 +123,17 @@ export function DeviceEditorView({ deviceId }: { deviceId?: string }) {
   const [type, setType] = useState(existing?.type ?? 'Router');
   const [ip, setIp] = useState(existing?.ip ?? '');
   const [branchId, setBranchId] = useState(() => branches.find((branch) => branch.name === existing?.branch)?.id ?? branches[0]?.id ?? '');
-  const [status, setStatus] = useState<Status>(existing?.status ?? 'Online');
   const [busy, setBusy] = useState(false);
 
+  const statusVariant: 'success' | 'warning' | 'error' | 'info' =
+    existing?.status === 'Online' ? 'success' : existing?.status === 'Offline' ? 'error' : existing?.status === 'Maintenance' ? 'info' : 'warning';
   const ipValid = ip.trim() === '' || isIpv4(ip);
   const duplicates = ip.trim() !== '' && devices.some((device) => device.ip === ip.trim() && device.id !== existing?.id);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    await saveDevice({ id: existing?.id, name, type, ip, branchId, status });
+    await saveDevice({ id: existing?.id, name, type, ip, branchId });
     setBusy(false);
   };
 
@@ -168,12 +169,25 @@ export function DeviceEditorView({ deviceId }: { deviceId?: string }) {
                 <SelectContent>{branches.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>)}</SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 sm:col-span-2">
               <Label>Status</Label>
-              <Select value={status} onValueChange={(value) => setStatus(value as Status)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{(['Online', 'Warning', 'Offline', 'Maintenance'] as Status[]).map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent>
-              </Select>
+              {/*
+                Status is measured, never chosen. Showing a disabled field here
+                is deliberate: it explains where the value comes from instead of
+                removing the concept and leaving the operator to wonder.
+              */}
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-secondary/40 px-2.5 py-2">
+                <Badge variant={statusVariant}>{existing?.status ?? 'Unknown'}</Badge>
+                <span className="text-[11px] text-muted-foreground">
+                  {existing
+                    ? 'Measured automatically by the ICMP probe, every monitoring interval.'
+                    : 'Starts as Unknown. It is measured as soon as you save, then on every monitoring interval.'}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Change the interval in <b>Settings → Monitoring policy</b>. A device with no management IP address cannot
+                be measured and stays Unknown.
+              </p>
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="device-ip">Management IP *</Label>
@@ -197,6 +211,11 @@ export function DeviceEditorView({ deviceId }: { deviceId?: string }) {
               <Badge variant={ipValid && ip.trim() && !duplicates ? 'success' : 'warning'} className="mt-1">
                 {ipValid && ip.trim() && !duplicates ? 'ICMP eligible' : 'Not monitorable'}
               </Badge>
+              <p className="mt-1.5 text-[10px] text-muted-foreground">
+                {ipValid && ip.trim() && !duplicates
+                  ? 'Status is checked automatically for this address.'
+                  : 'Add a valid management IP to enable automatic status.'}
+              </p>
             </div>
             <div className="flex flex-col gap-2 pt-1">
               <Button type="submit" size="sm" disabled={busy || !ipValid || duplicates}>{busy ? 'Saving…' : existing ? 'Save changes' : 'Create device'}</Button>

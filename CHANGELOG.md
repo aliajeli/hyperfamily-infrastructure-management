@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.8.0 — Status is measured, and every channel publishes itself
+
+### Device status is no longer a dropdown
+
+The Add/Edit device form asked the operator to *choose* a status: Online,
+Warning, Offline or Maintenance. That meant the inventory recorded an opinion
+rather than a fact, and a device could claim to be Online while it was dead on
+the floor. Status is now measured.
+
+- **Creating a device never asks for a status.** A new device starts as
+  `Unknown`, is probed immediately in the background, and is then updated by the
+  monitoring probe on the interval configured in **Settings → Monitoring
+  policy**. The HTTP response does not wait for the network round trip.
+- **The API rejects a hand-typed status.** `online`, `warning` and `offline` are
+  no longer accepted on create or update; the request fails with an explanation.
+- **`maintenance` is the one value an operator may set.** It pins a device out
+  of automatic updates while it is being serviced. The probe still records its
+  measurements; it just does not overwrite the pin. Clearing the pin back to
+  `unknown` returns the device to automatic updates.
+- **A probe failure is not an outage.** A result of `error` (no ping utility,
+  spawn failure) maps to `warning`, never `offline`, because it is evidence
+  about the monitoring host rather than about the device.
+- **`Unknown` is its own state.** A device with no management IPv4 address, or
+  one that has not been measured yet, shows `Unknown` and is never counted as
+  needing attention. It is no longer displayed as `Warning`.
+- **The browser stays current.** The console re-reads measured device status
+  every 10 seconds while it is open, pausing when the tab is hidden and
+  refreshing immediately when it returns. The Devices page also shows the
+  `Last checked` time for every device.
+
+### "Other devices" are monitored by default
+
+Because status can no longer be typed, the non-router monitoring schedule
+(migration `0010`) is enabled by default at **30 seconds**. The interval remains
+operator-editable from 1 to 60 seconds in Settings, and router monitoring is
+unchanged. A device with a malformed management address no longer aborts the
+whole scheduled run: it is skipped and the rest are still measured.
+
+### Every channel publishes itself
+
+- **`develop`, `beta` and `main` each build and publish on push**, in one
+  workflow, with the channel carried in the tag:
+  `0.8.0-develop.<run>` and `0.8.0-beta.<run>` are prereleases, `v0.8.0` is the
+  production release. A pull request validates and never publishes.
+- **Publishing is idempotent.** `scripts/publish-release.ps1` creates the
+  release or uploads to it with `--clobber`, so a failed publish is retried from
+  the Actions tab instead of producing a second tag.
+- **An incremental package is always attempted**, diffed against the previous
+  release payload on that channel, with the full package published alongside it
+  as the fallback.
+- **The updater understands the new tags.** The `beta` channel accepts only
+  `-beta.` builds (never a develop build), `stable` accepts only untagged
+  semver releases, and a delta is applied only to the exact payload it was built
+  from.
+- Merging to `main` fails loudly if the `package.json` version is already
+  published from a different commit, so a production release can never silently
+  reuse a version.
+
+### Pull requests
+
+Added `.github/pull_request_template.md` and `.github/CODEOWNERS` documenting the
+promotion path (`arena/* → develop → beta → main`), the verification commands
+and the review-owned paths.
+
+
 ## 0.7.6 — A Cameras page an operator can read at a glance
 
 The 0.7.5 fix made the K4 answer. This release is about reading the answer:

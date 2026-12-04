@@ -73,7 +73,8 @@ export const isFilePreview = typeof window !== 'undefined' && window.location.pr
 
 /* ------------------------------------------------------------- domain types */
 
-export type Status = 'Online' | 'Warning' | 'Offline' | 'Maintenance';
+/** 'Unknown' means never measured; it is deliberately not 'Warning' or 'Offline'. */
+export type Status = 'Online' | 'Warning' | 'Offline' | 'Maintenance' | 'Unknown';
 
 export type Branch = {
   id: string;
@@ -94,6 +95,8 @@ export type Device = {
   branch: string;
   ip: string;
   status: Status;
+  /** When the probe last measured this device; empty when never measured. */
+  lastChecked: string;
   updated: string;
 };
 
@@ -332,7 +335,7 @@ const STATUS: Record<string, Status> = {
   warning: 'Warning',
   offline: 'Offline',
   maintenance: 'Maintenance',
-  unknown: 'Warning',
+  unknown: 'Unknown',
 };
 
 export const deviceTypeOptions = Object.values(DEVICE_TYPES);
@@ -360,7 +363,8 @@ const mapDevice = (row: Row): Device => {
     type: DEVICE_TYPES[rawType] ?? rawType,
     branch: text(row.branch_name),
     ip: text(row.management_ip),
-    status: STATUS[rawStatus] ?? 'Warning',
+    status: STATUS[rawStatus] ?? 'Unknown',
+    lastChecked: text(row.last_checked_at),
     updated: updated ? new Date(updated).toLocaleString() : '—',
   };
 };

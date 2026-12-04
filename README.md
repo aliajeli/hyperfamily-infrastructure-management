@@ -4,7 +4,26 @@ The target product is a browser-only web application hosted by a local Windows S
 
 ## Current implementation
 
-Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
+Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
+
+## Device status is measured, never typed
+
+A device in Add/Edit device has **no status field**. Status is a measurement:
+
+| Status | Written by | Meaning |
+| --- | --- | --- |
+| `Online` | the ICMP probe | the last check received an echo reply |
+| `Offline` | the ICMP probe | the last check completed and received no reply |
+| `Warning` | the ICMP probe | the probe itself could not run (no ping utility, spawn failure) — evidence about this host, not the device |
+| `Unknown` | never | not measured: no management IPv4 address, or not probed yet. Never counted as needing attention |
+| `Maintenance` | the operator | an explicit pin out of automatic updates while the device is being serviced; the probe still records its measurements |
+
+- A new device is created as `Unknown` and probed immediately in the background, so saving never blocks on the network.
+- The probe owns `devices.status` and records `last_checked_at`; the Devices page shows a `Last checked` column.
+- The API rejects a hand-typed `online`, `warning` or `offline`. Only `maintenance` (pin) and `unknown` (release the pin) are accepted from the browser.
+- The interval is set in **Settings → Monitoring policy**: routers and other devices are configured independently, each from 1 to 60 seconds. "Other devices" are enabled by default at 30 seconds, because their status can no longer be entered by hand.
+- The open console re-reads measured status every 10 seconds; polling pauses while the tab is hidden and refreshes immediately when it returns.
+- A probe failure never marks a device Offline, and a device with a bad address never aborts the rest of a scheduled run.
 
 ## Dashboard layout and branch pages
 
@@ -32,9 +51,34 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP, Hikvision NVR integration, Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP, Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Hikvision NVR camera discovery is implemented (0.7.5) and the Cameras page reads channels and per-channel status live from each recorder. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
+
+## Release channels, tags and publishing
+
+Three branches, three channels, one workflow (`.github/workflows/windows-service-validation.yml`). A push to a branch builds, tests, packages and publishes; a pull request only validates.
+
+| Branch pushed | Tag | GitHub release | Updater channel |
+| --- | --- | --- | --- |
+| `develop` | `0.8.0-develop.<run_id>` | prerelease | `develop` |
+| `beta` | `0.8.0-beta.<run_id>` | prerelease | `beta` |
+| `main` | `v0.8.0` | full release | `stable` |
+
+- `package.json` is the single source of the semantic version. `scripts/resolve-release-tag.ps1` turns it into the channel tag; the run id keeps two builds of the same commit distinguishable.
+- `scripts/publish-release.ps1` compiles the installer, zips the full payload, builds an incremental package against the previous release on the same channel, writes `SHA256SUMS.txt` and creates or updates the release. It is idempotent: re-running the job uploads with `--clobber` instead of failing.
+- The updater only selects releases from its own channel: `beta` accepts `-beta.` tags and never a develop build, `stable` accepts only untagged semver releases, and an incremental package is applied only to the exact payload it was built from — otherwise the full package is downloaded.
+- Merging to `main` fails loudly when the `package.json` version is already published from another commit, so a production version can never be silently reused.
+
+### Promotion path and pull requests
+
+```
+arena/* or feature branch  ->  develop  ->  beta  ->  main
+```
+
+Open a pull request **into the branch you are promoting to**, from the branch you are promoting from. Every pull request uses `.github/pull_request_template.md`, which asks for the symptom, the verification commands and their real output, the risk, and the rollback. `.github/CODEOWNERS` requires review for the paths where a mistake reaches a workstation: workflows, packaging, `scripts/`, migrations, the updater and the inventory service.
+
+Never merge a branch into itself, and never promote `develop` straight to `main`: `beta` exists so an installed build can be tested before it ships.
 
 ## Project handoff and agent continuation
 
@@ -42,7 +86,7 @@ The complete project history snapshot, original brief references, verified imple
 
 ## ICMP monitoring
 
-The Monitoring workspace supports authenticated manual ICMP checks and two independent persistent schedules: routers and non-router devices can each be configured from 1 to 60 seconds in Settings. Continuous router monitoring runs in the Windows Service, independent of browser sessions; the non-router schedule is opt-in. Router reachability history is persisted in SQLite with a configurable 1–30 day retention. The router scheduler selects only registered devices whose type is router and whose management IPv4 address is valid, processes targets in groups of at most 25 and probes no more than five concurrently. It is independent of browser sessions and does not overlap its own runs. Router reachability history is persisted in SQLite and feeds the small trend chart on collapsed branch cards and the expanded branch timeline. Switches, clients, POS and other non-router devices are never included in the continuous router scheduler and retain latest-result status only. The non-router schedule remains opt-in and configurable from 1 to 60 seconds. ICMP checks are read-only: they do not discover devices, scan ports, poll SNMP, invoke remote management protocols or change device configuration. A missing echo reply is reported as "No reply", not proof that a device is offline.
+The Monitoring workspace supports authenticated manual ICMP checks and two independent persistent schedules: routers and non-router devices can each be configured from 1 to 60 seconds in Settings. Continuous router monitoring runs in the Windows Service, independent of browser sessions. The non-router schedule is enabled by default at 30 seconds because device status is measured (see above); its interval is fully configurable and it can be switched off. Router reachability history is persisted in SQLite with a configurable 1–30 day retention. The router scheduler selects only registered devices whose type is router and whose management IPv4 address is valid, processes targets in groups of at most 25 and probes no more than five concurrently. It is independent of browser sessions and does not overlap its own runs. Router reachability history is persisted in SQLite and feeds the small trend chart on collapsed branch cards and the expanded branch timeline. Switches, clients, POS and other non-router devices are never included in the continuous router scheduler and retain latest-result status only. The non-router schedule drives measured device status for switches, clients, POS, NVRs and every other type, and is configurable from 1 to 60 seconds. ICMP checks are read-only: they do not discover devices, scan ports, poll SNMP, invoke remote management protocols or change device configuration. A missing echo reply is reported as "No reply", not proof that a device is offline.
 
 See guideline/ROADMAP.md and guideline/ARCHITECTURE.md for phase status and remaining release gates.
 
@@ -66,7 +110,7 @@ Backup listing, creation, preview and download require an authenticated administ
 
 ## Windows release distribution
 
-A successful Windows Service Validation run on a push to `develop` builds the x64 Inno Setup installer and publishes a prerelease to GitHub Releases. The release includes `HyperFamily-Infrastructure-Setup-x64.exe` and `SHA256SUMS.txt`. Stable tagged releases (`vX.Y.Z`) use the dedicated Windows Release workflow.
+A push to `develop`, `beta` or `main` builds the x64 Inno Setup installer and publishes the release for that channel (see **Release channels, tags and publishing**). Every release carries `HyperFamily-Infrastructure-Setup-x64.exe`, `HyperFamily-Infrastructure-Payload-x64.zip` (the full update package), an incremental `HyperFamily-Infrastructure-Delta-x64.zip` with `DELTA-INFO.json` when a previous payload exists on the channel, and `SHA256SUMS.txt`. The tag-triggered Windows Release workflow is kept only for re-publishing an existing tag by hand.
 
 The installer configures the local Windows Service and opens the browser workspace at `http://127.0.0.1:4317/`. It does not install Electron. PowerShell script execution is scoped to the installer process; no machine-wide ExecutionPolicy change is made. The installer is currently unsigned because no code-signing certificate is configured, so Windows SmartScreen or endpoint policy may display a warning.
 
@@ -75,7 +119,7 @@ The versioned installer is idempotent for a byte-identical existing release: it 
 
 ## Browser-based update workflow
 
-The Settings page checks the selected Main, Beta or Develop GitHub Releases channel through the local Windows Service. For a workstation on the exact base version named by the release, the service downloads a delta archive containing only added/changed files plus a deletion manifest; if the base version does not match or no delta is published, it safely falls back to the full payload. SHA-256 is checked before installation. The updater registers its PowerShell helper as an on-demand Windows Task Scheduler task running as LocalSystem. Task Scheduler starts the helper outside the Windows Service/Node process tree, so the service host can stop and restart without terminating the installer. The helper assembles and validates the complete immutable release, shows durable installation phases, restarts the Windows Service, reports failures to the UI, removes its one-shot task registration and retains the previous version for rollback. Persisted operation state is reconciled after service restarts so interrupted downloads or dead installer processes do not leave a permanent operation lock. The browser reloads only after the new service is healthy. This workflow still requires end-to-end upgrade acceptance on a real workstation.
+The Settings page checks the selected Main, Beta or Develop GitHub Releases channel through the local Windows Service. Every channel publishes its own delta: the package is diffed against the previous release payload **on that channel**. For a workstation on the exact base version the delta names, the service downloads only the added/changed files plus a deletion manifest; if the installed version is anything else, or no delta is published, it safely falls back to the full payload. A workstation never receives a release from another channel: `stable` takes only `vX.Y.Z`, `beta` only `X.Y.Z-beta.<run>`, `develop` only `X.Y.Z-develop.<run>`. SHA-256 is checked before installation. The updater registers its PowerShell helper as an on-demand Windows Task Scheduler task running as LocalSystem. Task Scheduler starts the helper outside the Windows Service/Node process tree, so the service host can stop and restart without terminating the installer. The helper assembles and validates the complete immutable release, shows durable installation phases, restarts the Windows Service, reports failures to the UI, removes its one-shot task registration and retains the previous version for rollback. Persisted operation state is reconciled after service restarts so interrupted downloads or dead installer processes do not leave a permanent operation lock. The browser reloads only after the new service is healthy. This workflow still requires end-to-end upgrade acceptance on a real workstation.
 
 
 The browser update checker contacts only the GitHub Releases API at `https://api.github.com`. The backend Content Security Policy explicitly allows that API origin in `connect-src`; other outbound browser connections remain disallowed by the policy.
