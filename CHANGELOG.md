@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.0.0 — First production release
+
+`1.0.0` is the first release promoted to `main`. It contains everything from
+`0.9.0` — switch ports defined by hand or read over SNMP, and the Updates page
+fixed so it can actually check, download and install — promoted to the stable
+channel after passing both CI validation suites on a real Windows runner.
+
+### What 1.0.0 means for this installation
+
+- **The stable channel now exists.** Until now only develop and beta
+  prereleases had ever been published, so `main` had no release and nothing to
+  diff against. `v1.0.0` publishes the installer, the full update package, an
+  incremental package built against the newest beta payload, and
+  `SHA256SUMS.txt`.
+- **Updates from `1.0.0` onward are incremental.** The next stable release is
+  built against this payload, so a workstation on `v1.0.0` receives the changed
+  files only.
+- **Everything below is unchanged and already documented** in `0.9.0`: measured
+  device status, the release channels that publish themselves, cameras, the
+  resumable updater, and switch ports by hand or over SNMP.
+
+### A first stable release no longer fails on its own guard
+
+The stable-release guard asked GitHub whether `v1.0.0` already existed, and the
+expected 404 aborted the job before anything was published. The lookup is now
+contained: "no existing release" is reported as the normal case it is, and the
+guard still refuses to republish a version that already exists from another
+commit.
+
+### Supported and verified at 1.0.0
+
+- 165 backend unit tests, 2 HTTP integration tests, and both CI validation suites
+  green on Ubuntu and Windows.
+- Windows Service validation registers and runs the update helper through Task
+  Scheduler, installs an immutable release, rejects a deliberately broken
+  upgrade, and verifies the rollback.
+
 ## 0.9.0 — Switch ports, by hand or from the switch, and an Updates page you can use
 
 ### Switch ports can be defined
