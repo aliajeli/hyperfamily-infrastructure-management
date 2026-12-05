@@ -959,6 +959,23 @@ SNMP and FTP settings are stored per switch in `device_services` (migration 0012
 sealed with the camera credential helper, editable on the switch Settings page, and
 used by port discovery. Secrets are never returned by the API.
 
+### 1.1.2 follow-up: why SNMP read nothing while SSH worked
+
+Discovery sent one GET per column per port: six columns x `ifNumber`, as six serial
+chains. 144 round trips on a 24-port switch, 3 s timeout each, so a device that is
+slow or filters SNMP between hosts failed part-way while a single GET answered.
+`walkTable` in `snmp.client.ts` now walks each column with GETBULK (a `per-column`
+walk, because agents disagree about multi-column bulk layout), falls back to
+GETNEXT when GETBULK is refused, stops at the column's end, and records the
+instance suffix so a string-indexed table is not misread as port numbers. The saved
+SNMP port is honoured (it was ignored, always 161). `tests/snmp-walk.test.cjs`
+pins the walker; it was also run against a real `net-snmp` agent with a 24-port
+IF-MIB table, and a full discovery through the REST API returned 24 ports.
+
+If a real switch still returns nothing, the honest next step is a capture of what
+the device answers a GETBULK on `1.3.6.1.2.1.2.2.1.2`; some firmware only serves
+tables under a private MIB or requires SNMPv3.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were

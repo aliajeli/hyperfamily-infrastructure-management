@@ -28,7 +28,27 @@ export type SnmpValue = {
   oid: string;
   /** Decoded value: a string for textual OIDs, a number for integers. */
   value: string | number;
-  type: 'string' | 'integer' | 'oid' | 'counter' | 'timeticks' | 'ipaddress' | 'unknown';
+  /**
+   * The instance part of the OID: everything after the column it was read from.
+   * A table indexed by a single integer gives '1', '2', ...; a table indexed by a
+   * string (some firmware indexes ifTable by ifDescr) gives that string's arcs,
+   * which is what a real walk has to cope with instead of assuming an ifIndex.
+   */
+  index?: string;
+  type:
+    | 'string'
+    | 'integer'
+    | 'oid'
+    | 'counter'
+    | 'timeticks'
+    | 'ipaddress'
+    /** noSuchObject: this agent has no such branch. */
+    | 'noSuchObject'
+    /** noSuchInstance: this row does not exist. */
+    | 'noSuchInstance'
+    /** endOfMibView: a walk has reached the end of the tree. */
+    | 'endOfMibView'
+    | 'unknown';
 };
 
 /* ------------------------------------------------------------------ encoding */
@@ -99,15 +119,28 @@ export function decodeOid(content: Buffer): string {
   return arcs.join('.');
 }
 
-/** Build an SNMPv2c GET-REQUEST for one or more OIDs. */
-export function buildGetRequest(community: string, oids: string[], requestId: number): Buffer {
+/**
+ * Build an SNMPv2c request.
+ *
+ * `pduTag` is 0xa0 for GET and 0xa5 for GETBULK. For GET, `nonRepeaters` and
+ * `maxRepetitions` stay 0; for GETBULK they are the two fields a real agent
+ * requires to decide how much of the table to return in one datagram.
+ */
+export function buildRequest(
+  pduTag: number,
+  community: string,
+  oids: string[],
+  requestId: number,
+  nonRepeaters = 0,
+  maxRepetitions = 0,
+): Buffer {
   const varbinds = oids.map((oid) => tlv(0x30, Buffer.concat([encodeOid(oid), tlv(0x05, Buffer.alloc(0))])));
   const pdu = tlv(
-    0xa0,
+    pduTag,
     Buffer.concat([
       encodeInteger(requestId),
-      encodeInteger(0), // error-status
-      encodeInteger(0), // error-index
+      encodeInteger(nonRepeaters),
+      encodeInteger(maxRepetitions),
       tlv(0x30, Buffer.concat(varbinds)),
     ]),
   );
@@ -119,6 +152,21 @@ export function buildGetRequest(community: string, oids: string[], requestId: nu
       pdu,
     ]),
   );
+}
+
+/** Build an SNMPv2c GET-REQUEST for one or more OIDs. */
+export function buildGetRequest(community: string, oids: string[], requestId: number): Buffer {
+  return buildRequest(0xa0, community, oids, requestId);
+}
+
+/** Build an SNMPv2c GETBULK-REQUEST: one walk step over `oids`. */
+export function buildGetBulkRequest(
+  community: string,
+  oids: string[],
+  requestId: number,
+  maxRepetitions: number,
+): Buffer {
+  return buildRequest(0xa5, community, oids, requestId, 0, maxRepetitions);
 }
 
 /* ------------------------------------------------------------------ decoding */
@@ -169,6 +217,14 @@ function decodeValue(tag: number, content: Buffer): { value: string | number; ty
       return { value: decodeInteger(content), type: 'counter' };
     case 0x43:
       return { value: decodeInteger(content), type: 'timeticks' };
+    // SNMPv2c exceptions (RFC 3416 §4.2). A walk must recognise these and stop;
+    // treating them as data would invent a port that does not exist.
+    case 0x81:
+      return { value: '', type: 'noSuchObject' };
+    case 0x82:
+      return { value: '', type: 'noSuchInstance' };
+    case 0x83:
+      return { value: '', type: 'endOfMibView' };
     default:
       // MIB-specific types (for example port bitmaps) are kept as text so the
       // caller can still decide what they mean.
@@ -194,7 +250,9 @@ export function parseGetResponse(buffer: Buffer, requestId: number): SnmpValue[]
   if (community.tag !== 0x04) throw new SnmpError('error', 'Malformed SNMP community field.');
   cursor = community.end;
   const pdu = readTlv(message.content, cursor);
-  if (pdu.tag !== 0xa2) {
+  // An agent answers a GETBULK with GET-RESPONSE (0xa2) or, from some firmware,
+  // with a response tag of its own (0xa1). Both carry the same PDU body.
+  if (pdu.tag !== 0xa2 && pdu.tag !== 0xa1) {
     throw new SnmpError('error', 'The device answered with something other than an SNMP GET response.');
   }
   let inner = 0;
@@ -324,6 +382,192 @@ export const SNMP_OIDS = {
 } as const;
 
 export type SnmpWalkLike = (oids: string[], options: SnmpOptions) => Promise<SnmpValue[]>;
+
+/**
+ * Read the fields of a request this module built.
+ *
+ * Exists so a test can answer a request without hard-coding binary, and so the
+ * request shape (PDU type, non-repeaters, max-repetitions) can be asserted rather
+ * than assumed.
+ */
+export function parseRequestMeta(buffer: Buffer): {
+  pduTag: number;
+  requestId: number;
+  nonRepeaters: number;
+  maxRepetitions: number;
+  oids: string[];
+} {
+  const message = readTlv(buffer, 0);
+  if (message.tag !== 0x30) throw new SnmpError('error', 'Not an SNMP message.');
+  let cursor = 0;
+  const version = readTlv(message.content, cursor);
+  cursor = version.end;
+  const community = readTlv(message.content, cursor);
+  cursor = community.end;
+  const pdu = readTlv(message.content, cursor);
+  let inner = 0;
+  const id = readTlv(pdu.content, inner);
+  inner = id.end;
+  const nonRepeaters = readTlv(pdu.content, inner);
+  inner = nonRepeaters.end;
+  const maxRepetitions = readTlv(pdu.content, inner);
+  inner = maxRepetitions.end;
+  const list = readTlv(pdu.content, inner);
+  const oids: string[] = [];
+  let offset = 0;
+  while (offset < list.content.length) {
+    const entry = readTlv(list.content, offset);
+    offset = entry.end;
+    if (entry.tag !== 0x30) continue;
+    const oidTlv = readTlv(entry.content, 0);
+    oids.push(decodeOid(oidTlv.content));
+  }
+  return {
+    pduTag: pdu.tag,
+    requestId: decodeInteger(id.content),
+    nonRepeaters: decodeInteger(nonRepeaters.content),
+    maxRepetitions: decodeInteger(maxRepetitions.content),
+    oids,
+  };
+}
+
+/**
+ * Walk one or more table columns with GETBULK, returning every row the agent
+ * volunteers for those columns.
+ *
+ * This replaces the previous approach of one GET per column per index, which sent
+ * 6 x N datagrams as a serial chain for a single discovery: on a 24-port switch
+ * that is 144 round trips, and on a device that answers slowly or filters SNMP
+ * between hosts the whole thing times out and looks like "SNMP does not work".
+ * A walk asks for a block at a time instead, so a full 48-port table is a handful
+ * of packets.
+ *
+ * Two details matter for real switches:
+ *  - `end` is requested because it is an OID one arc *past* the column, so the walk
+ *    stops exactly at the end of the table instead of wandering the whole MIB and
+ *    pulling back furniture the caller never asked for.
+ *  - The walk stops on the first OID outside the requested columns, on a
+ *    non-increasing OID (a broken agent, and the classic infinite loop), or at
+ *    `maxRows`.
+ */
+export async function walkTable(
+  columns: string[],
+  options: SnmpOptions & { maxRows?: number; maxRepetitions?: number },
+): Promise<SnmpValue[]> {
+  const rows: SnmpValue[] = [];
+  if (columns.length === 0) return rows;
+  const maxRows = options.maxRows ?? 2048;
+  const maxRepetitions = options.maxRepetitions ?? 24;
+  const transport = options.transport ?? udpRequest;
+
+  // The OID that ends a column: the column itself with its last arc raised by
+  // one, which sorts immediately after every instance in that column.
+  const endOf = (column: string): string => {
+    const arcs = column.split('.');
+    arcs[arcs.length - 1] = String(Number(arcs[arcs.length - 1]) + 1);
+    return arcs.join('.');
+  };
+
+  /**
+   * Walk one column. Each step asks for a block of instances starting at the
+   * cursor; `maxRepetitions` bounds one datagram, not the walk.
+   *
+   * Columns are walked one at a time rather than in one multi-column GETBULK
+   * because agents disagree about how a multi-column bulk is laid out: a strict
+   * agent returns repetitions per column, while a lenient one returns a single
+   * repetition of every column and leaves the client to ask again. Asking per
+   * column is unambiguous, and it costs one datagram per column per block — for a
+   * 48-port switch that is a handful of packets, still nothing like the one-GET-
+   * per-index chain this replaces.
+   */
+  const walkColumn = async (column: string): Promise<void> => {
+    const limit = endOf(column);
+    let cursor = column;
+    for (let step = 0; step < 256 && rows.length < maxRows; step++) {
+      const requestId = randomInt(1, 0x7fffffff);
+      const request = buildGetBulkRequest(options.community, [cursor], requestId, maxRepetitions);
+      const reply = await transport(request, options.host, options.port ?? 161, options.timeoutMs ?? 3000);
+      let batch: SnmpValue[];
+      try {
+        batch = parseGetResponse(reply, requestId);
+      } catch (error) {
+        // A refusal of the whole bulk (noSuchName/genErr on this firmware) is not
+        // fatal for the walk: fall back to GETNEXT for this column.
+        if (!(error instanceof SnmpError) || error.kind !== 'error' || step > 0) throw error;
+        const walked = await walkColumnWithGetNext(column, options, endOf(column), maxRows - rows.length);
+        rows.push(...walked);
+        return;
+      }
+      let advanced = false;
+      for (const value of batch) {
+        if (value.type === 'endOfMibView' || value.type === 'noSuchInstance' || value.type === 'noSuchObject') return;
+        if (compareOids(value.oid, cursor) <= 0) continue;
+        if (compareOids(value.oid, limit) >= 0) return;
+        if (!value.oid.startsWith(column + '.')) return;
+        rows.push({ ...value, index: value.oid.slice(column.length + 1) });
+        cursor = value.oid;
+        advanced = true;
+      }
+      // No progress means the agent has nothing more in this column.
+      if (!advanced) return;
+      if (batch.length < maxRepetitions) return;
+    }
+  };
+
+  for (const column of columns) {
+    if (rows.length >= maxRows) break;
+    await walkColumn(column);
+  }
+  return rows.slice(0, maxRows);
+}
+
+/**
+ * Walk with GETNEXT, one column at a time.
+ *
+ * The fallback for firmware that does not implement GETBULK. Each step asks for
+ * the next OID after the last one seen, so it costs one datagram per row; it is
+ * only used when the bulk walk produced nothing.
+ */
+export async function walkColumnWithGetNext(
+  column: string,
+  options: SnmpOptions,
+  limit: string,
+  maxRows: number,
+): Promise<SnmpValue[]> {
+  const rows: SnmpValue[] = [];
+  const transport = options.transport ?? udpRequest;
+  {
+    let cursor = column;
+    for (let step = 0; step < maxRows; step++) {
+      const requestId = randomInt(1, 0x7fffffff);
+      const request = buildRequest(0xa1, options.community, [cursor], requestId);
+      const reply = await transport(request, options.host, options.port ?? 161, options.timeoutMs ?? 3000);
+      const [value] = parseGetResponse(reply, requestId);
+      if (!value) break;
+      if (value.type === 'endOfMibView' || value.type === 'noSuchObject' || value.type === 'noSuchInstance') break;
+      if (!value.oid.startsWith(column + '.')) break;
+      if (compareOids(value.oid, limit) >= 0) break;
+      if (compareOids(value.oid, cursor) <= 0) break;
+      rows.push({ ...value, index: value.oid.startsWith(column + '.') ? value.oid.slice(column.length + 1) : undefined });
+      cursor = value.oid;
+    }
+  }
+  return rows.slice(0, maxRows);
+}
+
+/**
+ * Compare two dotted OIDs numerically, arc by arc. A plain string compare would
+ * order `1.3.6.1.2.1.2.2.1.2.10` before `...2.9` and make a walk stop early.
+ */
+export function compareOids(left: string, right: string): number {
+  const a = left.split('.').map(Number);
+  const b = right.split('.').map(Number);
+  const length = Math.min(a.length, b.length);
+  for (let index = 0; index < length; index++) {
+    if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+}
 
 /**
  * Collect a table column one index at a time.

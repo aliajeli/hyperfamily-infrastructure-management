@@ -2,7 +2,15 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { randomUUID } from 'node:crypto';
 import { openSecret } from '../cameras/camera-crypto';
 import { DatabaseService } from '../database/database.service';
-import { SNMP_OIDS, SnmpError, oidIndex, readTable, snmpGet, type SnmpOptions, type SnmpValue } from './snmp.client';
+import {
+  SNMP_OIDS,
+  SnmpError,
+  oidIndex,
+  snmpGet,
+  walkTable,
+  type SnmpOptions,
+  type SnmpValue,
+} from './snmp.client';
 
 type Input = Record<string, unknown>;
 
@@ -145,11 +153,15 @@ export class SwitchPortsService {
     const community = this.community(input, deviceId);
     // The port is overridable so a switch on a non-standard agent port, and a
     // test agent on an unprivileged port, can both be queried.
+    // Port precedence: the request wins (so a one-off probe can override), then
+    // the port saved on the switch Settings page, then the default. The saved port
+    // used to be ignored, which silently sent the request to 161 on a device
+    // configured for another agent port.
     const options: SnmpOptions = {
       host: device.host,
       community,
-      port: Number(input.port ?? process.env.HYPERFAMILY_SNMP_PORT ?? 161),
-      timeoutMs: 3000,
+      port: Number(input.port ?? this.storedPort(deviceId) ?? process.env.HYPERFAMILY_SNMP_PORT ?? 161),
+      timeoutMs: 4000,
     };
 
     let interfaces: PortDiscovery['discovered'];
@@ -201,14 +213,35 @@ export class SwitchPortsService {
    */
   private async readInterfaces(count: number, options: SnmpOptions): Promise<PortDiscovery['discovered']> {
     const indices = Array.from({ length: count }, (_, index) => index + 1);
-    const [descr, alias, oper, type, pvid, speed] = await Promise.all([
-      readTable(SNMP_OIDS.ifDescr, indices, options),
-      readTable(SNMP_OIDS.ifAlias, indices, options),
-      readTable(SNMP_OIDS.ifOperStatus, indices, options),
-      readTable(SNMP_OIDS.ifType, indices, options),
-      readTable(SNMP_OIDS.dot1qPvid, indices, options),
-      readTable(SNMP_OIDS.ifHighSpeed, indices, options),
-    ]);
+    // One walk for the whole table instead of one GET per column per port. The
+    // previous shape sent six serial chains of `count` datagrams — 144 round
+    // trips on a 24-port switch — so a slow or filtering device timed out during
+    // discovery and looked like "SNMP does not work" even though a single GET
+    // answered. A walk asks for a block at a time and stops at the table's end.
+    const rows = await walkTable(
+      [SNMP_OIDS.ifDescr, SNMP_OIDS.ifAlias, SNMP_OIDS.ifOperStatus, SNMP_OIDS.ifType, SNMP_OIDS.dot1qPvid, SNMP_OIDS.ifHighSpeed],
+      { ...options, maxRows: Math.max(256, count * 8) },
+    );
+    // Split the walked varbinds back into per-column maps, keyed by ifIndex.
+    const byColumn = new Map<string, Map<number, SnmpValue['value']>>();
+    for (const row of rows) {
+      const column = [SNMP_OIDS.ifDescr, SNMP_OIDS.ifAlias, SNMP_OIDS.ifOperStatus, SNMP_OIDS.ifType, SNMP_OIDS.ifHighSpeed, SNMP_OIDS.dot1qPvid].find(
+        (candidate) => row.oid.startsWith(candidate + '.'),
+      );
+      if (!column) continue;
+      // Prefer the instance suffix the walker recorded; fall back to the last arc.
+      const numeric = Number(row.index ?? oidIndex(row.oid));
+      if (!Number.isInteger(numeric)) continue;
+      const index = numeric;
+      if (!byColumn.has(column)) byColumn.set(column, new Map());
+      byColumn.get(column)!.set(index, row.value);
+    }
+    const descr = byColumn.get(SNMP_OIDS.ifDescr) ?? new Map();
+    const alias = byColumn.get(SNMP_OIDS.ifAlias) ?? new Map();
+    const oper = byColumn.get(SNMP_OIDS.ifOperStatus) ?? new Map();
+    const type = byColumn.get(SNMP_OIDS.ifType) ?? new Map();
+    const pvid = byColumn.get(SNMP_OIDS.dot1qPvid) ?? new Map();
+    const speed = byColumn.get(SNMP_OIDS.ifHighSpeed) ?? new Map();
     const ports: PortDiscovery['discovered'] = [];
     for (const index of indices) {
       const name = String(descr.get(index) ?? '').trim();
@@ -330,6 +363,15 @@ export class SwitchPortsService {
     throw new BadRequestException(
       'An SNMP community string is required to query the switch. Save it on the switch Settings page, or send it with the request.',
     );
+  }
+
+  /** The SNMP port saved for this device, or null when none was saved. */
+  private storedPort(deviceId: string): number | null {
+    const row = this.db.connection
+      .prepare('SELECT snmp_port AS port FROM device_services WHERE device_id = ?')
+      .get(deviceId) as { port: number | null } | undefined;
+    const port = Number(row?.port ?? 0);
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
   }
 
   /** The sealed community for a device, or '' when none was saved. */
