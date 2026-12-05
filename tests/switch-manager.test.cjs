@@ -163,6 +163,68 @@ function configureDevice(port, password = 'switch-pass', extra = {}) {
 
 /* ------------------------------------------------------------------ tests */
 
+test.describe('SNMP and FTP settings', () => {
+  test.it('stores the community and FTP account without ever returning them', () => {
+    const saved = service.saveServices(
+      switchId,
+      { snmpCommunity: 'prtg', snmpPort: 161, ftpUsername: 'buict', ftpPassword: '14002021@bb', ftpPort: 21 },
+      '',
+    );
+    assert.equal(saved.snmp.hasCommunity, true);
+    assert.equal(saved.snmp.port, 161);
+    assert.equal(saved.ftp.username, 'buict');
+    assert.equal(saved.ftp.hasPassword, true);
+    // The values must not be in the returned payload at all.
+    const payload = JSON.stringify(saved);
+    assert.equal(payload.includes('prtg'), false);
+    assert.equal(payload.includes('14002021@bb'), false);
+    // ...nor in the row: the columns hold ciphertext only.
+    const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
+    assert.equal(JSON.stringify(row).includes('prtg'), false);
+    assert.equal(JSON.stringify(row).includes('14002021@bb'), false);
+    // The server itself can still read it.
+    assert.equal(service.snmpCommunity(switchId), 'prtg');
+  });
+
+  test.it('keeps a secret when the field is left blank, and clears it on request', () => {
+    service.saveServices(switchId, { snmpCommunity: 'prtg', ftpUsername: 'buict', ftpPassword: '14002021@bb' }, '');
+    // Saving the form to change only the username must not wipe the password.
+    const kept = service.saveServices(switchId, { ftpUsername: 'netops', ftpPort: 2121 }, '');
+    assert.equal(kept.ftp.username, 'netops');
+    assert.equal(kept.ftp.hasPassword, true);
+    assert.equal(kept.snmp.hasCommunity, true);
+    assert.equal(kept.ftp.port, 2121);
+    assert.equal(service.snmpCommunity(switchId), 'prtg');
+
+    const cleared = service.saveServices(switchId, { clearSnmp: true, clearFtpPassword: true, ftpUsername: '' }, '');
+    assert.equal(cleared.snmp.hasCommunity, false);
+    assert.equal(cleared.ftp.hasPassword, false);
+    assert.equal(service.snmpCommunity(switchId), '');
+  });
+
+  test.it('rejects a community string a switch CLI would not accept', () => {
+    for (const bad of ['has space', 'x'.repeat(33), 'quote"inside', 'semi;colon']) {
+      assert.throws(
+        () => service.saveServices(switchId, { snmpCommunity: bad }, ''),
+        /SNMP community/,
+        `${bad} must be rejected`,
+      );
+    }
+    assert.throws(() => service.saveServices(switchId, { snmpPort: 70000 }, ''), /between 1 and 65535/);
+    assert.throws(() => service.saveServices(switchId, { ftpPort: 0 }, ''), /between 1 and 65535/);
+  });
+
+  test.it('records that a secret was set, never the secret itself', () => {
+    service.saveServices(switchId, { snmpCommunity: 'secretcommunity', snmpPort: 1161 }, '');
+    const audit = db.connection
+      .prepare("SELECT details_json FROM audit_events WHERE action = 'switch.services.saved' ORDER BY rowid DESC LIMIT 1")
+      .get();
+    assert.equal(audit.details_json.includes('secretcommunity'), false);
+    assert.match(audit.details_json, /snmpCommunity/);
+    assert.match(audit.details_json, /1161/);
+  });
+});
+
 test.describe('inventory', () => {
   test.it('lists only registered switches, grouped by branch', () => {
     const listed = service.listSwitches();

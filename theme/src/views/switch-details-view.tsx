@@ -34,6 +34,7 @@ import {
   type ManagedVlan,
   type OperationResult,
   type SwitchDetail,
+  type SwitchServices,
   type SwitchSnapshot,
 } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
@@ -849,11 +850,53 @@ function SettingsTab({
   const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
   const [snippetName, setSnippetName] = useState('');
   const [snippetBody, setSnippetBody] = useState('');
+  // SNMP and FTP live on the device, not in this app, so they are recorded here
+  // to be editable later rather than retyped for every discovery.
+  const [services, setServices] = useState<SwitchServices | null>(null);
+  const [snmpCommunity, setSnmpCommunity] = useState('');
+  const [snmpPort, setSnmpPort] = useState('161');
+  const [ftpUsername, setFtpUsername] = useState('');
+  const [ftpPassword, setFtpPassword] = useState('');
+  const [ftpPort, setFtpPort] = useState('21');
 
   useEffect(() => {
     void api.switchManager.library(detail.capabilities.adapter).then(setLibrary).catch(() => setLibrary([]));
     void api.switchManager.snippets().then(setSnippets).catch(() => setSnippets([]));
   }, [detail.capabilities.adapter]);
+
+  useEffect(() => {
+    void api.switchManager
+      .services(deviceId)
+      .then((loaded) => {
+        setServices(loaded);
+        setSnmpPort(String(loaded.snmp.port));
+        setFtpUsername(loaded.ftp.username);
+        setFtpPort(String(loaded.ftp.port));
+      })
+      .catch(() => setServices(null));
+  }, [deviceId]);
+
+  const saveServices = async (clear?: 'snmp' | 'ftp') => {
+    setBusy('services');
+    setError('');
+    try {
+      const saved = await api.switchManager.saveServices(deviceId, {
+        ...(clear === 'snmp' ? { clearSnmp: true } : snmpCommunity.trim() ? { snmpCommunity: snmpCommunity.trim() } : {}),
+        ...(clear === 'ftp' ? { clearFtpPassword: true } : ftpPassword ? { ftpPassword } : {}),
+        snmpPort: Number(snmpPort),
+        ftpUsername,
+        ftpPort: Number(ftpPort),
+      });
+      setServices(saved);
+      setSnmpCommunity('');
+      setFtpPassword('');
+      notify('SNMP and FTP settings saved. Secrets are stored encrypted and never shown again.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The service settings could not be saved.');
+    } finally {
+      setBusy('');
+    }
+  };
 
   /** Completion is offered from the shipped library only, so it cannot invent a command. */
   const suggest = async (prefix: string) => {
@@ -1045,6 +1088,82 @@ function SettingsTab({
           <Button size="sm" onClick={() => void save()} disabled={busy === 'save'}>
             {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save settings
           </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-1.5">
+              <IconServer className="size-4 text-primary" /> SNMP and FTP
+            </CardTitle>
+            <CardDescription>
+              What is configured on the device itself. Saving here records it for this application only — nothing is
+              written to the switch.
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 pt-0">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="col-span-2 flex flex-col gap-1">
+              <Label className="text-[11px]">
+                SNMP community {services?.snmp.hasCommunity && <span className="text-success">(stored)</span>}
+              </Label>
+              <Input
+                type="password"
+                value={snmpCommunity}
+                onChange={(event) => setSnmpCommunity(event.target.value)}
+                placeholder={services?.snmp.hasCommunity ? 'leave blank to keep' : 'e.g. prtg'}
+                className="h-8 font-mono text-[11px]"
+                autoComplete="new-password"
+              />
+              <p className="text-[10px] text-muted-foreground">
+                The read-only community from <span className="font-mono">snmp-server community &lt;name&gt; ro</span>.
+                Port discovery uses it, so it does not have to be typed again.
+              </p>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">SNMP port</Label>
+              <Input value={snmpPort} onChange={(event) => setSnmpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">FTP username</Label>
+              <Input value={ftpUsername} onChange={(event) => setFtpUsername(event.target.value)} placeholder="from ip ftp username" className="h-8 text-[11px]" autoComplete="off" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">
+                FTP password {services?.ftp.hasPassword && <span className="text-success">(stored)</span>}
+              </Label>
+              <Input
+                type="password"
+                value={ftpPassword}
+                onChange={(event) => setFtpPassword(event.target.value)}
+                placeholder={services?.ftp.hasPassword ? 'leave blank to keep' : 'from ip ftp password'}
+                className="h-8 text-[11px]"
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">FTP port</Label>
+              <Input value={ftpPort} onChange={(event) => setFtpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <Button size="sm" onClick={() => void saveServices()} disabled={busy === 'services'}>
+              {busy === 'services' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save
+            </Button>
+            {services?.snmp.hasCommunity && (
+              <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-destructive" onClick={() => void saveServices('snmp')} disabled={busy === 'services'}>
+                Clear community
+              </Button>
+            )}
+            {services?.ftp.hasPassword && (
+              <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-destructive" onClick={() => void saveServices('ftp')} disabled={busy === 'services'}>
+                Clear FTP password
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
 

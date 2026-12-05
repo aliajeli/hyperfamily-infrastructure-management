@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.1.1 — SSH negotiation with older firmware, and stored SNMP/FTP settings
+
+Two fixes reported from a real installation.
+
+### "SSH negotiation failed; the device does not accept this client configuration"
+
+That message came from the transport dying **before the password was ever sent**,
+so it was not a credential problem. ssh2 only *offers* modern algorithms by
+default (curve25519, ECDH, group14-sha256, AES-GCM/CTR), while older Cisco IOS,
+Comware 5, ProCurve, ArubaOS-Switch and RouterOS 6 firmware offers only the legacy
+set (`diffie-hellman-group14-sha1`, `ssh-rsa`, `aes128-cbc`, 3DES). With no
+overlap the handshake failed with "no matching key exchange algorithm".
+
+The legacy suites are now offered **after** every modern one, so a device that
+supports both still negotiates the strong one, and a device that supports only the
+old one can connect. Only algorithms the installed ssh2 can actually execute are
+listed. The failure message also keeps the device's own reason in parentheses
+instead of flattening it into one sentence.
+
+This is pinned by `tests/ssh-algorithms.test.cjs`, which stands up a server that
+offers *nothing but* the legacy suite and completes a real exec through it. That
+test fails with the previous client configuration.
+
+### SNMP and FTP settings are now stored and editable
+
+Each switch's Settings page records the values the operator configures on the
+switch itself:
+
+- the SNMP read community (`snmp-server community <name> ro`) with its port, and
+- the FTP account (`ip ftp username` / `ip ftp password`) with its port.
+
+They are sealed with AES-256-GCM like every other credential and are never
+returned by the API — only "stored / not stored" is disclosed. A blank field keeps
+the stored value, and a separate control clears it. Port discovery now uses the
+saved community instead of requiring it to be typed on every run.
+
+Migration `0012_switch_device_services` adds the `device_services` table.
+
+### Verified
+
+- 264 unit tests (263 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- The legacy-only handshake is proven against a real SSH server on 127.0.0.1.
+  **Still not verified: a physical switch.** Vendor command syntax and parsers
+  remain tested against recorded output, not hardware.
+
 ## 1.1.0 — Switch Manager and an integrated terminal
 
 `1.1.0` adds the two pieces 1.0.0 did not have: a Switch Manager that reads a

@@ -938,6 +938,27 @@ Delivered on `arena/cc9f419d-hyperfamily-infrastructure-man` from `develop`
   plain HTTP over LAN is a deliberate, documented, opt-in limitation.
 - Enabling a firewall rule, TLS, and a durable rate limit remain P2 work.
 
+### 1.1.1 follow-up: the reported SSH negotiation failure
+
+An installed build answered every connection with "SSH negotiation failed; the
+device does not accept this client configuration." The transport died before
+authentication, so the password was never tried: ssh2 offers only modern suites by
+default and the device offered only legacy ones. `backend/src/switch-manager/
+ssh-algorithms.ts` now appends the legacy suites after the modern ones, filtered by
+what the installed ssh2 can execute, and `ssh.client.ts` passes them on every
+connection (probe, operations and terminal alike). `tests/ssh-algorithms.test.cjs`
+runs a server offering **only** `diffie-hellman-group14-sha1` / `ssh-rsa` /
+`aes128-cbc` and completes an exec through it; the same server fails with the
+previous client settings.
+
+If a device still refuses, the error now carries its own reason in parentheses
+(e.g. "(no matching host key format)"), which names the suite the firmware
+insists on. That is the value to report.
+
+SNMP and FTP settings are stored per switch in `device_services` (migration 0012),
+sealed with the camera credential helper, editable on the switch Settings page, and
+used by port discovery. Secrets are never returned by the API.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were

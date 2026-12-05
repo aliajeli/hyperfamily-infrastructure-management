@@ -427,6 +427,12 @@ export type SwitchSnapshot = {
   operStatus: string;
 };
 
+export type SwitchServices = {
+  snmp: { hasCommunity: boolean; port: number };
+  ftp: { username: string; hasPassword: boolean; port: number };
+  updatedAt: string;
+};
+
 export type SwitchConnection = {
   protocol: string;
   sshPort: number;
@@ -746,6 +752,13 @@ export const api = {
     saveCredentials: (deviceId: string, input: Record<string, unknown>) =>
       request<SwitchConnection | null>(
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/credentials`,
+        json('PATCH', input),
+      ),
+    services: (deviceId: string) =>
+      request<SwitchServices>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`),
+    saveServices: (deviceId: string, input: Record<string, unknown>) =>
+      request<SwitchServices>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`,
         json('PATCH', input),
       ),
     probe: (deviceId: string, refreshStats = false) =>
