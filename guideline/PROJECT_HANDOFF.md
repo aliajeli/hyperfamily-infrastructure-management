@@ -976,6 +976,30 @@ If a real switch still returns nothing, the honest next step is a capture of wha
 the device answers a GETBULK on `1.3.6.1.2.1.2.2.1.2`; some firmware only serves
 tables under a private MIB or requires SNMPv3.
 
+### 1.1.3 follow-up: "terminal works, reading does not" and a bare `generic`
+
+Two separate causes, one report.
+
+**The transport.** The terminal uses an interactive shell; the probe and every
+write used the SSH exec channel. Firmware that implements only a shell refuses
+exec, so reads failed on a device whose terminal was fine. `device-session.ts`
+opens the connection once, tries exec, falls back to driving a shell (waiting for
+the device's own prompt), and the measured mode is stored in
+`device_credentials.exec_mode` (migration 0013) so it is not re-probed. Operations
+use the same runner, so writes work too. Settings exposes the mode.
+
+**The detection.** The banner was preferred and `show version` was only read when
+the banner was empty. A device that greets with just `switch>` matched nothing and
+became `generic`. `show version` is now always read, and the banner text is stored
+in `device_capabilities.detection_banner` so the UI can show what detection saw
+instead of only its verdict.
+
+`generic` also reads the port table now (three common CLI shapes) while still
+claiming no write capability.
+
+Verified against a real SSH server that rejects exec: `cisco_ios` detected, 24
+ports read, `shell` remembered, and a disable operation verified on the device.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were

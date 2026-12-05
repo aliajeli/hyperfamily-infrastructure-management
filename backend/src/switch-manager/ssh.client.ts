@@ -48,7 +48,7 @@ export type SshShellChannel = {
 export class SshError extends Error {
   constructor(
     message: string,
-    readonly kind: 'auth' | 'hostkey' | 'network' | 'timeout' | 'protocol' | 'closed',
+    readonly kind: 'auth' | 'hostkey' | 'network' | 'timeout' | 'protocol' | 'closed' | 'noexec',
   ) {
     super(message);
     this.name = 'SshError';
@@ -97,6 +97,19 @@ export function classifySshError(error: Error & { level?: string; code?: string 
   }
   if (error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH' || /ENOTFOUND|EAI_AGAIN/.test(String(error.code ?? ''))) {
     return new SshError('The device address is not reachable from this host.', 'network');
+  }
+  // A device that implements only an interactive shell answers the exec request
+  // with a channel failure or closes the channel without a byte of output. That is
+  // not a credential or network problem, and it has its own fallback.
+  // ssh2's own phrasing for a rejected channel request is "Unable to exec"; real
+  // devices also answer "exec request failed", "channel open failure" or
+  // "administratively prohibited".
+  if (
+    /unable to (exec|open channel|start a shell)/i.test(message) ||
+    /(exec|channel)[^.]*(request|open)?[^.]*(failed|rejected|refused|prohibited|unsupported|not supported)/i.test(message) ||
+    /administratively prohibited/i.test(message)
+  ) {
+    return new SshError('The device does not implement the SSH exec channel.', 'noexec');
   }
   if (/handshake|protocol|kex/i.test(message)) {
     // The device's own reason ("no matching key exchange algorithm", "no
@@ -269,6 +282,58 @@ function openShell(client: Client, columns: number, rows: number): Promise<SshSh
         close: () => stream.close(),
       });
     });
+  });
+}
+
+/**
+ * Run a command through an interactive shell and collect its output.
+ *
+ * The fallback for firmware that has no exec channel. An interactive CLI has no
+ * idea where a command's output ends, so the collector waits for the prompt to
+ * come back: the `prompt` pattern is the device's own CLI prompt, matched after
+ * the echo of the command. When the pattern does not appear the wait ends on the
+ * timeout with whatever arrived, which is still better than failing outright.
+ */
+export async function runInShell(
+  channel: SshShellChannel,
+  command: string,
+  prompt: RegExp,
+  timeoutMs: number,
+): Promise<ExecResult> {
+  return new Promise<ExecResult>((resolve, reject) => {
+    let output = '';
+    let primed = '';
+    let echoed = false;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve({ output, exitCode: 0 });
+    };
+    const timer = setTimeout(() => finish(), timeoutMs);
+    channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
+    channel.onData((chunk) => {
+      // The prompt left over from the previous command (or from connecting) is not
+      // the answer. Only a prompt that arrives *after* the command is written ends
+      // the wait; treating the old one as the end would return the previous
+      // command's output, which is worse than a timeout because it looks correct.
+      if (!echoed) {
+        primed += chunk;
+        // The echo arrives as the command followed by CR/LF (and possibly split
+        // across chunks), so it is matched tolerantly rather than by exact suffix.
+        const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (!new RegExp(escaped + '[\\s]*$').test(primed)) return;
+        echoed = true;
+        // Everything before the echo belongs to the previous command.
+        output = '';
+        return;
+      }
+      output += chunk;
+      if (prompt.test(output) && output.trim().length > 0) finish();
+    });
+    channel.write(command + '\r');
   });
 }
 

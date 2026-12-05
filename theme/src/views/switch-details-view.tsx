@@ -840,6 +840,7 @@ function SettingsTab({
   const [password, setPassword] = useState('');
   const [sshPort, setSshPort] = useState(String(detail.connection.sshPort));
   const [vendor, setVendor] = useState(detail.connection.vendorChoice);
+  const [execMode, setExecMode] = useState(detail.connection.execMode || 'auto');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [command, setCommand] = useState('');
@@ -951,6 +952,7 @@ function SettingsTab({
         protocol: 'ssh',
         sshPort: Number(sshPort),
         vendor,
+        execMode,
       });
       setPassword('');
       notify('Connection settings saved. The password is stored encrypted and never shown again.');
@@ -1037,6 +1039,22 @@ function SettingsTab({
                 className="h-8 text-[11px]"
                 autoComplete="new-password"
               />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">Command transport</Label>
+              <Select value={execMode} onValueChange={setExecMode}>
+                <SelectTrigger className="h-8 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Detect automatically</SelectItem>
+                  <SelectItem value="exec">SSH exec channel</SelectItem>
+                  <SelectItem value="shell">Interactive shell</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[10px] text-muted-foreground">
+                Some firmware rejects the exec channel. This is measured on the first read and remembered.
+              </p>
             </div>
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">SSH port</Label>
@@ -1314,9 +1332,26 @@ function SettingsTab({
             <CardTitle className="text-sm">Capabilities</CardTitle>
             <CardDescription>Measured when the device was last read; an operation is only offered when its entry is true.</CardDescription>
           </div>
-          <Badge variant="outline">{detail.capabilities.adapterLabel}</Badge>
+          <Badge variant="outline" className={detail.capabilities.vendorDetected ? undefined : 'border-warning/40 text-warning'}>
+            {detail.capabilities.adapterLabel}
+          </Badge>
         </CardHeader>
-        <CardContent className="flex flex-wrap gap-1 pt-0">
+        <CardContent className="flex flex-col gap-2 pt-0">
+          {!detail.capabilities.vendorDetected && detail.capabilities.detectedAt && (
+            <div className="rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
+              <p className="font-medium">The vendor was not recognised, so this device is read-only.</p>
+              <p className="mt-0.5 text-warning/90">
+                The device answered, but its banner matched no known adapter. Choose the vendor explicitly in
+                Settings — the text the detection ran on is shown there so the choice is not a guess.
+              </p>
+              {detail.capabilities.detectionBanner && (
+                <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all rounded bg-background/60 p-1 font-mono text-[9px] text-muted-foreground">
+                  {detail.capabilities.detectionBanner}
+                </pre>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1">
           {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
             <span
               key={name}
@@ -1328,8 +1363,9 @@ function SettingsTab({
               {name}
             </span>
           ))}
+          </div>
           {detail.capabilities.detectedAt && (
-            <span className="ml-auto text-[10px] text-muted-foreground">
+            <span className="text-[10px] text-muted-foreground">
               read {new Date(detail.capabilities.detectedAt).toLocaleString()}
             </span>
           )}

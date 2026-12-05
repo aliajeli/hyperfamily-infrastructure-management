@@ -657,19 +657,104 @@ export const mikrotikRouterOs: Adapter = {
 /* --------------------------------------------------------------------- generic */
 
 /**
- * Nothing is claimed for an unknown vendor: the adapter can read the device's
- * own configuration, and that is all. Every write capability is absent, so the
- * UI cannot offer a command that has never been verified for this device.
+ * Parses an interface table without knowing the vendor.
+ *
+ * This matters more than it looks. When detection fails, the operator is left
+ * with a read-only adapter that used to read *nothing* — a switch whose ports
+ * were plainly visible in a terminal was reported as having no interfaces at all.
+ * A generic adapter can still read the standard MIB-II text: every CLI spells its
+ * port table differently but they share a shape, a row that starts with an
+ * interface name and carries a link state.
+ *
+ * Only the facts that are unambiguous are taken: the name, whether it is up, and
+ * an optional VLAN or speed. Everything else is left for a real adapter, because
+ * guessing a write is worse than not offering one.
+ */
+const LINK_UP = /\b(up|connected|forwarding|up\s*\/\s*up)\b/i;
+const LINK_DOWN = /\b(down|disconnected|notconnect|inactive|err-disabled|blocking)\b/i;
+
+export const genericInterfaces = (output: string): ParsedInterface[] => {
+  const result: ParsedInterface[] = [];
+  const lines = output.split(/\r?\n/);
+  for (const raw of lines) {
+    // Strip a leading index column ("1/0/1  up  ...") only when what follows looks
+    // like an interface name, so a data row is not mistaken for a header.
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    // Two shapes: a named interface ("Gi1/0/1", "GE1/0/1", "eth0"), or a bare port
+    // number as used by ProCurve/Aruba "Port Status" tables. For the bare number the
+    // rest of the row must still carry a link state, which the check below enforces.
+    const match =
+      line.match(/^\s*((?:Gi|Fa|Te|Fo|Et|Eth|GE|XGE|eth|ge-|xe-|ae|Port)[\w\/.:\-]*)\s+(.*)$/) ??
+      line.match(/^\s*(\d{1,4})\s+(\S.*)$/);
+    if (!match) continue;
+    const name = match[1];
+    if (!/[0-9]/.test(name)) continue;
+    const rest = match[2];
+    let status: 'up' | 'down' = 'down';
+    if (LINK_UP.test(rest) && !LINK_DOWN.test(rest)) status = 'up';
+    else if (LINK_DOWN.test(rest)) status = 'down';
+    else continue; // no recognisable link state: not a port row
+    // VLAN: an explicit "vlan 10" label, or the bare numbered column a Cisco-style
+    // `Port  Name  Status  Vlan  Duplex  Speed` table puts right after the state.
+    const vlan =
+      rest.match(/\bvlan\s*(\d{1,4})\b/i)?.[1] ??
+      rest.match(/\b(?:up|down|connected|notconnect|forwarding|disabled)\s+(\d{1,4})\s+(?:a-|auto|full|half|\d)/i)?.[1];
+    // Speed, in Mbps. "1000" and "a-1000" are already Mbps; "1G" is not. The bare
+    // number is only taken when it is a real link speed, so a VLAN column cannot
+    // masquerade as one.
+    const speedGig = rest.match(/\b(\d{1,3})\s*(?:G|g)(?:bps|FDx|HDx)?\b/)?.[1];
+    const speedBare = rest.match(/\ba-(\d{2,5})\b/)?.[1] ?? rest.match(/\b(10|100|1000|2500|5000|10000|25000|40000|100000)\b/)?.[1];
+    const speedMbps = speedGig ? Number(speedGig) * 1000 : speedBare ? Number(speedBare) : null;
+    if (result.some((entry) => entry.name === name)) continue;
+    result.push({
+      name,
+      portIndex: result.length + 1,
+      description: '',
+      adminStatus: status,
+      operStatus: status,
+      vlanId: vlan ? Number(vlan) : null,
+      speedMbps,
+      duplex: '',
+      poeSupported: false,
+      poeEnabled: false,
+      poePowerMw: null,
+      lastStatusChange: '',
+    });
+  }
+  return result;
+};
+
+/**
+ * Nothing is *claimed* for an unknown vendor: no write capability is advertised,
+ * so the UI cannot offer a command that was never verified for this device. It
+ * still *reads*, because a read that returns nothing helps nobody — and the
+ * operator can then set the vendor explicitly once they see the banner.
  */
 export const genericAdapter: Adapter = {
   id: 'generic',
   label: 'Generic (read-only)',
   identifyPatterns: [/.*/],
-  capabilities: new Set<Capability>(['identify', 'runningConfig']),
+  capabilities: new Set<Capability>(['identify', 'interfaces', 'interfaceStatus', 'runningConfig']),
   prepareCommands: [],
   exitConfigCommands: [],
-  commands: { identify: '', runningConfig: 'show running-config' },
-  parseIdentify: () => ({ model: '', version: '' }),
+  commands: {
+    identify: 'show version',
+    // Every family has one of these; the first that answers wins because a
+    // rejected command is filtered by errorPatterns.
+    interfaces: 'show interfaces status',
+    runningConfig: 'show running-config',
+  },
+  parseIdentify: (output) => {
+    const platform = output.match(/^[Cc]isco\s+([A-Z][A-Z0-9-]+)\s+\(/m);
+    const modelNumber = output.match(/[Mm]odel\s*(?:[Nn]umber)?\s*[:=]\s*(\S+)/);
+    const version = output.match(/[Vv]ersion\s+([^,\s]+)/);
+    return {
+      model: platform?.[1] ?? modelNumber?.[1] ?? '',
+      version: (version?.[1] ?? '').trim(),
+    };
+  },
+  parseInterfaces: genericInterfaces,
   errorPatterns: [...genericErrorPatterns],
 };
 

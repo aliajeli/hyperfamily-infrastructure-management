@@ -381,6 +381,10 @@ export type SwitchCapabilities = {
   detected: Record<string, boolean>;
   detectedAt: string;
   detectedVersion: string;
+  /** False when the read worked but the banner matched no known adapter. */
+  vendorDetected: boolean;
+  /** The text detection ran on; empty when the vendor was chosen explicitly. */
+  detectionBanner: string;
   supportedActions: string[];
 };
 
@@ -438,6 +442,8 @@ export type SwitchConnection = {
   sshPort: number;
   username: string;
   hasPassword: boolean;
+  /** auto = try exec then fall back to an interactive shell; exec / shell force one. */
+  execMode: string;
   vendorChoice: string;
   hostKeyPinned: boolean;
   hostKeyAlgorithm: string;

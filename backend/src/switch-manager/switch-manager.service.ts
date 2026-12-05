@@ -24,15 +24,29 @@ import {
 } from './adapters';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type SshSession, openSshSession } from './ssh.client';
+import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
 
 type Input = Record<string, unknown>;
+
+/**
+ * What a caller inside the service gets to use.
+ *
+ * Looks like an SSH session, but the exec behind it may be running through an
+ * interactive shell, so nothing that calls it has to know which one this device
+ * needed.
+ */
+export type RunnerSession = {
+  exec(command: string, timeoutMs?: number): Promise<{ output: string; exitCode: number | null }>;
+  shell(columns: number, rows: number): ReturnType<SshSession['shell']>;
+  hostKey: SshSession['hostKey'];
+};
 
 const SWITCH_VENDOR_IDS = [
   'auto', 'cisco_ios', 'cisco_iosxe', 'hp_comware', 'hp_procurve', 'aruba_os', 'mikrotik_routeros', 'generic',
 ] as const;
 
 export const CREDENTIAL_FIELDS = [
-  'username', 'password', 'protocol', 'sshPort', 'vendor', 'clearHostKey',
+  'username', 'password', 'protocol', 'sshPort', 'vendor', 'execMode', 'clearHostKey',
 ] as const;
 
 export const OPERATION_FIELDS = ['action', 'interfaces', 'value', 'note'] as const;
@@ -205,6 +219,13 @@ const groupPorts = (interfaces: { operStatus: string; adminStatus: string; poeSu
 @Injectable()
 export class SwitchManagerService {
   private readonly logger = new Logger('SwitchManager');
+  /**
+   * What the last probe read from the device, kept so the outcome can be stored
+   * with the capabilities. Without it the UI can only say "generic" and an
+   * operator cannot tell a real unknown vendor from a device that never answered.
+   */
+  private lastDetection: { detected: boolean; banner: string } = { detected: true, banner: '' };
+  private lastBanner = '';
   private readonly previews = new Map<string, PreviewEntry>();
   /** One configuration session per device at a time, so commands cannot interleave. */
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -236,9 +257,18 @@ export class SwitchManagerService {
 
   private capabilityRow(deviceId: string) {
     return this.db.connection
-      .prepare('SELECT adapter, detected_model, detected_version, capabilities_json, detected_at FROM device_capabilities WHERE device_id = ?')
+      .prepare(
+        'SELECT adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner FROM device_capabilities WHERE device_id = ?',
+      )
       .get(deviceId) as
-      | { adapter: string; detected_model: string; detected_version: string; capabilities_json: string; detected_at: string }
+      | {
+          adapter: string;
+          detected_model: string;
+          detected_version: string;
+          capabilities_json: string;
+          detected_at: string;
+          detection_banner: string;
+        }
       | undefined;
   }
 
@@ -366,6 +396,14 @@ export class SwitchManagerService {
         detected: detected as Record<Capability, boolean>,
         detectedAt: capability?.detected_at ?? '',
         detectedVersion: capability?.detected_version ?? '',
+        /**
+         * True when the device's own banner matched an adapter. False means the
+         * read succeeded but the vendor was not recognised, which is a different
+         * problem from an unreadable device and needs a different answer.
+         */
+        vendorDetected: Boolean(capability) && (capability?.adapter ?? '') !== 'generic',
+        /** The text the detection ran on, so "generic" can be explained. */
+        detectionBanner: capability?.detection_banner ?? '',
         supportedActions: Object.entries(ACTION_CAPABILITY)
           .filter(([, capabilityName]) => detected[capabilityName])
           .map(([action]) => action),
@@ -561,6 +599,8 @@ export class SwitchManagerService {
       hostKeyAlgorithm: row.host_key_algorithm,
       hostKeyFingerprint: this.fingerprint(row.host_key_base64),
       hasPassword: Boolean(row.password_ciphertext),
+      // How commands are driven on this device, as measured last time.
+      execMode: (row as { exec_mode?: string }).exec_mode ?? 'auto',
       updatedAt: row.updated_at,
     };
   }
@@ -594,6 +634,11 @@ export class SwitchManagerService {
       throw new BadRequestException('The device address must be an IPv4 address or a hostname.');
     }
 
+    const execModeInput = input.execMode === undefined ? existing ? (existing as { exec_mode?: string }).exec_mode ?? 'auto' : 'auto' : String(input.execMode);
+    if (!['auto', 'exec', 'shell'].includes(execModeInput)) {
+      throw new BadRequestException('execMode must be auto, exec or shell.');
+    }
+
     const clearHostKey = input.clearHostKey === true;
     const passwordProvided = typeof input.password === 'string' && input.password.length > 0;
     if (passwordProvided && String(input.password).length > 512) {
@@ -615,8 +660,9 @@ export class SwitchManagerService {
       .prepare(
         `INSERT INTO device_credentials
            (device_id, username, password_ciphertext, password_iv, password_tag, protocol, ssh_port, vendor,
-            host_key_base64, host_key_algorithm, created_at, updated_at)
-         VALUES (@deviceId, @username, @ciphertext, @iv, @tag, @protocol, @sshPort, @vendor, @hostKey, @hostKeyAlgorithm, ${now}, ${now})
+            host_key_base64, host_key_algorithm, exec_mode, created_at, updated_at)
+         VALUES (@deviceId, @username, @ciphertext, @iv, @tag, @protocol, @sshPort, @vendor, @hostKey, @hostKeyAlgorithm,
+                 @execMode, ${now}, ${now})
          ON CONFLICT(device_id) DO UPDATE SET
            username = excluded.username,
            password_ciphertext = CASE WHEN @passwordProvided = 1 THEN excluded.password_ciphertext ELSE password_ciphertext END,
@@ -627,6 +673,7 @@ export class SwitchManagerService {
            vendor = excluded.vendor,
            host_key_base64 = excluded.host_key_base64,
            host_key_algorithm = excluded.host_key_algorithm,
+           exec_mode = excluded.exec_mode,
            updated_at = ${now}`,
       )
       .run({
@@ -640,6 +687,7 @@ export class SwitchManagerService {
         vendor,
         hostKey: clearHostKey ? '' : existing?.host_key_base64 ?? '',
         hostKeyAlgorithm: clearHostKey ? '' : existing?.host_key_algorithm ?? '',
+        execMode: execModeInput,
         passwordProvided: passwordProvided ? 1 : 0,
       });
 
@@ -657,6 +705,7 @@ export class SwitchManagerService {
   private credentialsFor(deviceId: string): {
     target: { host: string; port: number; username: string; password: string };
     vendor: string;
+    execMode: ExecMode;
     hostKey: { algorithm: string; base64: string } | null;
   } {
     const device = this.requireSwitch(deviceId);
@@ -669,9 +718,12 @@ export class SwitchManagerService {
     }
     const password = openSecret({ ciphertext: row.password_ciphertext, iv: row.password_iv, tag: row.password_tag });
     if (!password) throw new BadRequestException('The stored password could not be read; re-enter it.');
+    const storedMode = String((row as { exec_mode?: string }).exec_mode ?? 'auto');
+    const execMode: ExecMode = storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
     return {
       target: { host: device.management_ip, port: row.ssh_port, username: row.username, password },
       vendor: row.vendor,
+      execMode,
       hostKey: row.host_key_base64 ? { algorithm: row.host_key_algorithm, base64: row.host_key_base64 } : null,
     };
   }
@@ -680,7 +732,7 @@ export class SwitchManagerService {
   private async withSession<T>(
     deviceId: string,
     allowFirstUse: boolean,
-    run: (session: SshSession, adapter: Adapter) => Promise<T>,
+    run: (session: RunnerSession, adapter: Adapter) => Promise<T>,
   ): Promise<T> {
     const credentials = this.credentialsFor(deviceId);
     let session: SshSession;
@@ -704,30 +756,69 @@ export class SwitchManagerService {
         .run(session.hostKey.base64, session.hostKey.algorithm, deviceId);
     }
 
+    // A device with no exec channel still has an interactive shell, which is what
+    // the terminal has been using all along. The runner picks whichever works and
+    // reports which one did, so it can be remembered below.
+    let runner: Awaited<ReturnType<typeof openDeviceRunner>>;
+    try {
+      runner = await openDeviceRunner(session, credentials.execMode);
+    } catch (error) {
+      session.close();
+      this.recordConnectionFailure(deviceId, error);
+      throw error;
+    }
+    if (credentials.execMode === 'auto') {
+      // Remember the measurement so the next read does not repeat the probe. This
+      // is a fact about the device, not a preference, so it is written back.
+      this.db.connection
+        .prepare('UPDATE device_credentials SET exec_mode = ? WHERE device_id = ? AND exec_mode = ?')
+        .run(runner.mode, deviceId, 'auto');
+    }
+
+    const adapted: RunnerSession = {
+      exec: async (command, timeoutMs) => {
+        const result = await runner.exec(command, timeoutMs);
+        // A shell echoes the command back; an exec channel does not. Stripping the
+        // echo here means every caller (probe, operations, verification, the
+        // command box) sees the same text either way.
+        return runner.mode === 'shell' && command
+          ? { ...result, output: stripCommandEcho(result.output, command) }
+          : result;
+      },
+      shell: (columns, rows) => session.shell(columns, rows),
+      hostKey: session.hostKey,
+    };
+
     try {
       let adapter: Adapter;
       if (credentials.vendor === 'auto') {
-        const banner = await session.exec('', 8_000).catch(() => ({ output: '', exitCode: null }));
-        let text = banner.output;
-        if (!text.trim()) {
-          // Most CLIs print their banner on connect; if not, `show version` is the
-          // only probe that is safe on every adapter.
-          text = (await session.exec('show version', 12_000)).output;
-        }
+        const banner = await adapted.exec('', 8_000).catch(() => ({ output: '', exitCode: null }));
+        // `show version` is read always, not only when the banner is empty. A
+        // device can greet with nothing but its prompt (`switch>`), which contains
+        // no vendor at all, and the previous "banner first, show version only if
+        // blank" order therefore classified a plain Cisco IOS switch as `generic`.
+        const version = (await adapted.exec('show version', 12_000).catch(() => ({ output: '', exitCode: null }))).output;
+        const text = [version, banner.output].filter((part) => part.trim()).join('\n');
         adapter = detectAdapter(text);
         if (adapter.id === 'generic') {
-          const resources = await session.exec('/system resource print', 8_000).catch(() => ({ output: '', exitCode: null }));
+          const resources = await adapted.exec('/system resource print', 8_000).catch(() => ({ output: '', exitCode: null }));
           if (/RouterOS|board-name/i.test(resources.output)) adapter = detectAdapter(resources.output);
         }
+        // Remember what was actually seen. Without it the UI can only say
+        // "generic", and nobody can tell a wrong vendor from an unreadable one.
+        this.lastBanner = text;
+        this.lastDetection = { detected: adapter.id !== 'generic', banner: text.slice(0, 2000) };
       } else {
         adapter = adapterFor(credentials.vendor);
+        this.lastBanner = '';
+        this.lastDetection = { detected: true, banner: '' };
       }
       for (const command of adapter.prepareCommands) {
-        await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
+        await adapted.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
       }
-      return await run(session, adapter);
+      return await run(adapted, adapter);
     } finally {
-      session.close();
+      runner.close();
     }
   }
 
@@ -822,13 +913,20 @@ export class SwitchManagerService {
       const capabilities = capabilitiesOf(result.adapter);
       this.db.connection
         .prepare(
-          `INSERT INTO device_capabilities (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at)
-           VALUES (?,?,?,?,?,${now})
+          `INSERT INTO device_capabilities (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner)
+           VALUES (?,?,?,?,?,${now},?)
            ON CONFLICT(device_id) DO UPDATE SET adapter=excluded.adapter, detected_model=excluded.detected_model,
              detected_version=excluded.detected_version, capabilities_json=excluded.capabilities_json,
-             detected_at=excluded.detected_at`,
+             detected_at=excluded.detected_at, detection_banner=excluded.detection_banner`,
         )
-        .run(deviceId, result.adapter.id, result.identify.model || device.model, result.identify.version, JSON.stringify(capabilities));
+        .run(
+          deviceId,
+          result.adapter.id,
+          result.identify.model || device.model,
+          result.identify.version,
+          JSON.stringify(capabilities),
+          result.adapter.id === 'generic' ? this.lastDetection.banner : '',
+        );
 
       if (result.interfaces) {
         const upsert = this.db.connection.prepare(
@@ -1231,7 +1329,7 @@ export class SwitchManagerService {
     const startedAt = new Date().toISOString();
 
     const run = async () => {
-      const session = await openSshSession({
+      const rawSession = await openSshSession({
         host: device.management_ip,
         port: credentials.ssh_port,
         username: credentials.username,
@@ -1244,6 +1342,21 @@ export class SwitchManagerService {
         allowFirstUse: !credentials.host_key_base64,
         readyTimeoutMs: 15_000,
       });
+
+      // The same transport decision the probe made. A device without an exec
+      // channel must be changeable too, so an operation never talks to the raw
+      // session and always goes through the runner.
+      const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
+      const runner = await openDeviceRunner(rawSession, storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto');
+      const session = {
+        exec: async (command: string, timeoutMs?: number) => {
+          const result = await runner.exec(command, timeoutMs);
+          return runner.mode === 'shell' && command
+            ? { ...result, output: stripCommandEcho(result.output, command) }
+            : result;
+        },
+        hostKey: rawSession.hostKey,
+      };
 
       try {
         const adapter = adapterFor(entry.adapter);
@@ -1319,7 +1432,7 @@ export class SwitchManagerService {
           });
         }
       } finally {
-        session.close();
+        runner.close();
       }
     };
 

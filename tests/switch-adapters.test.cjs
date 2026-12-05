@@ -80,13 +80,62 @@ test.describe('vendor detection', () => {
     assert.equal(adapters.detectAdapter('MikroTik RouterOS 7.14 (stable)').id, 'mikrotik_routeros');
   });
 
-  test.it('claims nothing for an unrecognised banner', () => {
+  test.it('claims no write capability for an unrecognised banner, but still reads', () => {
     const adapter = adapters.detectAdapter('Welcome to some very unusual device');
     assert.equal(adapter.id, 'generic');
     const capabilities = adapters.capabilitiesOf(adapter);
-    assert.equal(capabilities.interfaces, false);
-    assert.equal(capabilities.portEnable, false);
+    // Reading is offered: a switch whose ports are visible in a terminal must not
+    // be reported as having none. Every write stays absent, because a write that
+    // was never verified for this device must not be offered.
+    assert.equal(capabilities.interfaces, true);
     assert.equal(capabilities.runningConfig, true);
+    for (const write of ['portEnable', 'portDisable', 'description', 'speed', 'duplex']) {
+      assert.equal(capabilities[write], false, `${write} must not be claimed for an unknown vendor`);
+    }
+  });
+
+  test.it('parses a port table without knowing the vendor', () => {
+    // Each of these is a real CLI shape from a different family. The generic
+    // adapter has to read the name and the link state from all of them, because
+    // that is what an operator sees in a terminal.
+    const cisco = [
+      'Port      Name               Status       Vlan       Duplex  Speed Type',
+      'Gi1/0/1   uplink-to-core     connected    10         a-full  a-1000 10/100/1000BaseTX',
+      'Gi1/0/2                      notconnect   10           auto   auto 10/100/1000BaseTX',
+    ].join('\n');
+    const parsedCisco = adapters.genericAdapter.parseInterfaces(cisco);
+    assert.deepEqual(parsedCisco.map((port) => [port.name, port.operStatus]), [
+      ['Gi1/0/1', 'up'],
+      ['Gi1/0/2', 'down'],
+    ]);
+    assert.equal(parsedCisco[0].vlanId, 10);
+    assert.equal(parsedCisco[0].speedMbps, 1000);
+
+    const comware = [
+      'Interface            Link Speed   Duplex Type PVID Description',
+      'GE1/0/1              UP   1G(a)   F(a)   A    10   uplink',
+      'GE1/0/2              DOWN auto    A      A    10',
+    ].join('\n');
+    const parsedComware = adapters.genericAdapter.parseInterfaces(comware);
+    assert.deepEqual(parsedComware.map((port) => [port.name, port.operStatus]), [
+      ['GE1/0/1', 'up'],
+      ['GE1/0/2', 'down'],
+    ]);
+
+    const procurve = [
+      ' Status and Counters - Port Status',
+      '  Port  Type      | Intrusion Alert | Enabled | Status | Speed  |',
+      '  1     100/1000T | No              | Yes     | Up     | 1000FDx|',
+      '  2     100/1000T | No              | Yes     | Down   | 1000FDx|',
+    ].join('\n');
+    const parsedProcurve = adapters.genericAdapter.parseInterfaces(procurve);
+    assert.deepEqual(parsedProcurve.map((port) => [port.name, port.operStatus]), [
+      ['1', 'up'],
+      ['2', 'down'],
+    ]);
+
+    // A header must never become a port, and neither must prose.
+    assert.equal(adapters.genericAdapter.parseInterfaces('Port      Name    Status\nThis is a banner').length, 0);
   });
 
   test.it('an explicit vendor choice never falls back silently', () => {
