@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.1.3 — Devices without an SSH exec channel, and a readable `generic` adapter
+
+Reported: SSH works in the terminal and SNMP is fixed, but reading the switch
+still fails and the Capabilities card shows **Generic (read-only)**.
+
+### The cause: the terminal and the probe use different SSH channels
+
+The terminal opens an interactive **shell**. The probe, the operations and the
+command box used the SSH **exec** channel. Plenty of network firmware implements
+only a shell and refuses exec outright, so every read died with "Unable to exec"
+while the terminal on the same device worked — and the failure was reported as a
+vendor detection failure, which is why the UI said `generic`.
+
+The service now opens the connection once and decides how to drive it:
+
+1. try a real exec channel;
+2. if the device refuses it, open a shell and answer commands through it, waiting
+   for the device's own prompt instead of guessing where the output ends;
+3. **remember which one worked** per device, so the next read does not repeat the
+   probe. Settings shows the measured transport and lets it be forced to
+   `exec` or `shell`.
+
+Operations go through the same transport, so a device without exec can now be
+**changed**, not just read.
+
+### Vendor detection no longer gives up on a bare prompt
+
+The banner was used when it was non-empty, and `show version` only when it was
+blank. A device that greets with nothing but `switch>` therefore matched no
+adapter — the exact case reported. `show version` is now always read and both
+texts are used for detection.
+
+When the vendor genuinely is not recognised, the Capabilities card no longer only
+labels the device: it says the vendor was not recognised, shows **the text
+detection ran on**, and points at the vendor selector.
+
+### `generic` now reads the port table
+
+A read-only adapter that reads *nothing* was useless. The generic adapter now
+parses a port table from the three common shapes (Cisco-style, Comware-style, and
+ProCurve's numbered `Port Status` table) and still claims **no write capability**,
+so nothing unverified is offered. Once the vendor is chosen explicitly, the full
+adapter takes over.
+
+### Verified
+
+- 280 unit tests (279 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- Against a real SSH server that **rejects exec and only answers on a shell**:
+  adapter detected as `cisco_ios`, 24 ports read, mode remembered as `shell`, and a
+  disable operation returned `succeeded` with "Verified on the device."
+- **Still not verified on physical hardware.**
+
 ## 1.1.2 — SNMP discovery actually reads a switch
 
 Reported after 1.1.1 fixed SSH: the terminal connects, but SNMP returns nothing.

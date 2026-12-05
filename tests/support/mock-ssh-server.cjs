@@ -68,7 +68,10 @@ function startMockSwitch(options) {
             // Echo, then answer a line with the configured response.
             stream.write(text);
             for (const line of text.split(/\r?\n/).filter(Boolean)) {
-              const response = options.responses[line.trim()] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
+              // The shell answers from the same table as exec, so a device whose
+              // only transport is a shell still returns the recorded output.
+              const response =
+                options.responses[line.trim()] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
               stream.write('\r\n' + response + '\r\nswitch> ');
             }
           });
@@ -76,6 +79,12 @@ function startMockSwitch(options) {
         });
         session.on('exec', (acceptExec, rejectExec, info) => {
           const command = String(info.command || '').trim();
+          // Some network firmware implements only an interactive shell and refuses
+          // the exec channel outright. `execUnsupported` reproduces that device.
+          if (options.execUnsupported) {
+            rejectExec?.();
+            return;
+          }
           state.commands.push(command);
           options.onCommand?.(command, state);
           if (options.failCommands && options.failCommands.includes(command)) {
