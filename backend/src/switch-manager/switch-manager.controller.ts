@@ -1,0 +1,184 @@
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { SessionGuard } from '../auth/session.guard';
+import { parseInputObject } from '../common/input-validation';
+import { CREDENTIAL_FIELDS, PREVIEW_FIELDS, SwitchManagerService } from './switch-manager.service';
+import { TerminalService } from './terminal.service';
+
+const PROBE_FIELDS = ['refreshStats'] as const;
+const COMMAND_FIELDS = ['command', 'confirmed'] as const;
+const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
+
+const actorOf = (request: Request): { id: string; username: string } =>
+  ((request as Request & { user?: { id?: string; username?: string } }).user as { id: string; username: string }) ?? {
+    id: '',
+    username: '',
+  };
+
+@Controller('api/v1/switch-manager')
+@UseGuards(SessionGuard)
+export class SwitchManagerController {
+  constructor(private readonly switches: SwitchManagerService) {}
+
+  @Get('switches')
+  list() {
+    return this.switches.listSwitches();
+  }
+
+  @Get('switches/:deviceId')
+  detail(@Param('deviceId') deviceId: string) {
+    return this.switches.detail(deviceId);
+  }
+
+  @Get('switches/:deviceId/interfaces')
+  interfaces(@Param('deviceId') deviceId: string) {
+    return this.switches.listInterfaces(deviceId);
+  }
+
+  @Get('switches/:deviceId/vlans')
+  vlans(@Param('deviceId') deviceId: string) {
+    return this.switches.listVlans(deviceId);
+  }
+
+  @Get('switches/:deviceId/statistics')
+  statistics(
+    @Param('deviceId') deviceId: string,
+    @Query('interfaceName') interfaceName?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.switches.statistics(deviceId, interfaceName, limit ? Number(limit) : undefined);
+  }
+
+  /** Read one interface's counters directly from the device. */
+  @Get('switches/:deviceId/interfaces/:interfaceName/statistics')
+  liveStatistics(@Param('deviceId') deviceId: string, @Param('interfaceName') interfaceName: string) {
+    return this.switches.statFor(deviceId, interfaceName);
+  }
+
+  @Get('switches/:deviceId/credentials')
+  credentials(@Param('deviceId') deviceId: string) {
+    return this.switches.getCredentials(deviceId);
+  }
+
+  @Patch('switches/:deviceId/credentials')
+  saveCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    return this.switches.saveCredentials(deviceId, parseInputObject(body, CREDENTIAL_FIELDS), actorOf(request).id);
+  }
+
+  /** Read the device: capabilities, interfaces, VLANs and optionally counters. */
+  @Post('switches/:deviceId/probe')
+  probe(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body ?? {}, PROBE_FIELDS);
+    return this.switches.probe(deviceId, actorOf(request).id, { refreshStats: input.refreshStats === true });
+  }
+
+  /** Step one: build the commands, change nothing. */
+  @Post('switches/:deviceId/operations/preview')
+  preview(@Param('deviceId') deviceId: string, @Body() body: unknown) {
+    return this.switches.previewOperation(deviceId, parseInputObject(body, PREVIEW_FIELDS));
+  }
+
+  /** Step two: run exactly the previewed commands, then verify. */
+  @Post('operations/:previewId/execute')
+  execute(@Param('previewId') previewId: string, @Req() request: Request) {
+    const ip = request.ip ?? request.socket.remoteAddress ?? '';
+    return this.switches.executePreview(previewId, actorOf(request).id, ip);
+  }
+
+  @Get('activity')
+  activity(@Query('deviceId') deviceId?: string, @Query('limit') limit?: string) {
+    return this.switches.listOperations(deviceId, limit ? Number(limit) : undefined);
+  }
+
+  @Post('switches/:deviceId/commands')
+  runCommand(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body, COMMAND_FIELDS);
+    return this.switches.runCommand(
+      deviceId,
+      String(input.command ?? ''),
+      actorOf(request).id,
+      input.confirmed === true,
+    );
+  }
+
+  @Get('switches/:deviceId/backups')
+  backups(@Param('deviceId') deviceId: string) {
+    return this.switches.listBackups(deviceId);
+  }
+
+  @Get('switches/:deviceId/backups/:backupId')
+  backup(@Param('deviceId') deviceId: string, @Param('backupId') backupId: string, @Res() response: Response) {
+    const content = this.switches.readBackup(deviceId, backupId);
+    response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    response.setHeader('Content-Disposition', `attachment; filename="${backupId}.txt"`);
+    response.send(content);
+  }
+
+  @Get('command-library')
+  library(@Query('vendor') vendor?: string) {
+    return this.switches.commandLibrary(vendor);
+  }
+
+  @Get('command-library/complete')
+  complete(@Query('vendor') vendor?: string, @Query('prefix') prefix?: string) {
+    return this.switches.complete(vendor ?? 'generic', prefix ?? '');
+  }
+
+  @Get('snippets')
+  snippets() {
+    return this.switches.snippets();
+  }
+
+  @Post('snippets')
+  createSnippet(@Body() body: unknown, @Req() request: Request) {
+    return this.switches.createSnippet(parseInputObject(body, SNIPPET_FIELDS), actorOf(request).id);
+  }
+
+  @Delete('snippets/:id')
+  deleteSnippet(@Param('id') id: string, @Req() request: Request) {
+    return this.switches.deleteSnippet(id, actorOf(request).id);
+  }
+
+  @Get('activity/:operationId')
+  operation(@Param('operationId') operationId: string) {
+    // The activity list already carries per-interface detail; this route exists so
+    // a deep link can fetch one operation without pulling the whole feed.
+    const [match] = this.switches.listOperations(undefined, 500).filter((entry) => entry.id === operationId);
+    return match ?? null;
+  }
+}
+
+@Controller('api/v1/terminal')
+@UseGuards(SessionGuard)
+export class TerminalController {
+  constructor(private readonly terminals: TerminalService) {}
+
+  @Get('sessions')
+  sessions(@Req() request: Request) {
+    return this.terminals.list(actorOf(request).id);
+  }
+
+  @Post('sessions')
+  create(@Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body, ['kind', 'deviceId', 'shell', 'columns', 'rows']);
+    const kind = input.kind === 'local' ? 'local' : 'ssh';
+    return this.terminals.create(actorOf(request), request.ip ?? request.socket.remoteAddress ?? '', {
+      kind,
+      deviceId: input.deviceId === undefined ? undefined : String(input.deviceId),
+      shell: input.shell === undefined ? undefined : (String(input.shell) as 'powershell'),
+      columns: input.columns === undefined ? undefined : Number(input.columns),
+      rows: input.rows === undefined ? undefined : Number(input.rows),
+    });
+  }
+
+  @Delete('sessions/:id')
+  close(@Param('id') id: string, @Req() request: Request) {
+    this.terminals.close(id, actorOf(request).id);
+    return { success: true };
+  }
+
+  @Get('sessions/:id/log')
+  log(@Param('id') id: string, @Req() request: Request) {
+    return this.terminals.auditLog(id, actorOf(request).id);
+  }
+}

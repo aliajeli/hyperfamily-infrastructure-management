@@ -1,0 +1,708 @@
+/**
+ * Vendor adapters.
+ *
+ * A switch CLI is not an API: every vendor prints different text and accepts
+ * different syntax, so nothing here is guessed at runtime. An adapter declares
+ *   - how to identify the device from its own banner,
+ *   - which capabilities it implements,
+ *   - the exact commands for each capability,
+ *   - how to parse the output of those commands.
+ *
+ * A capability that is not implemented is reported as `false` and the API
+ * refuses the action: an unsupported command is never sent "to see what
+ * happens". Adapters start read-only; a write capability is only enabled for a
+ * syntax that is exercised by a test against captured output.
+ */
+
+export type Capability =
+  | 'identify'
+  | 'interfaces'
+  | 'interfaceStatus'
+  | 'vlans'
+  | 'portEnable'
+  | 'portDisable'
+  | 'description'
+  | 'speed'
+  | 'duplex'
+  | 'poe'
+  | 'statistics'
+  | 'macTable'
+  | 'runningConfig';
+
+export const ALL_CAPABILITIES: Capability[] = [
+  'identify', 'interfaces', 'interfaceStatus', 'vlans', 'portEnable', 'portDisable',
+  'description', 'speed', 'duplex', 'poe', 'statistics', 'macTable', 'runningConfig',
+];
+
+export type VendorId =
+  | 'cisco_ios' | 'cisco_iosxe' | 'hp_comware' | 'hp_procurve' | 'aruba_os'
+  | 'mikrotik_routeros' | 'generic';
+
+export type ParsedInterface = {
+  name: string;
+  portIndex: number;
+  description: string;
+  adminStatus: 'up' | 'down' | 'unknown';
+  operStatus: 'up' | 'down' | 'unknown';
+  vlanId: number | null;
+  speedMbps: number | null;
+  duplex: '' | 'full' | 'half' | 'auto';
+  poeSupported: boolean;
+  poeEnabled: boolean;
+  poePowerMw: number | null;
+  lastStatusChange: string;
+};
+
+export type ParsedVlan = { vlanId: number; name: string; status: 'active' | 'suspended' | 'unknown' };
+
+export type InterfaceStats = {
+  rxBytes: number | null; txBytes: number | null;
+  rxPackets: number | null; txPackets: number | null;
+  rxErrors: number | null; txErrors: number | null;
+  rxDiscards: number | null; txDiscards: number | null;
+};
+
+export type PortSetting =
+  | { kind: 'enable' }
+  | { kind: 'disable' }
+  | { kind: 'description'; value: string }
+  | { kind: 'speed'; value: string }
+  | { kind: 'duplex'; value: 'full' | 'half' | 'auto' }
+  | { kind: 'vlan'; value: number }
+  | { kind: 'poe'; value: 'enable' | 'disable' };
+
+export type Adapter = {
+  id: VendorId;
+  label: string;
+  /** Ordered probes; the first whose pattern matches identifies the device. */
+  identifyPatterns: RegExp[];
+  capabilities: Set<Capability>;
+  /** Commands that put the CLI into a non-paging mode before any output is read. */
+  prepareCommands: string[];
+  /** How to leave configuration mode cleanly, whatever state the session is in. */
+  exitConfigCommands: string[];
+  commands: {
+    identify: string;
+    interfaces?: string;
+    vlans?: string;
+    stats?: (interfaceName: string) => string;
+    runningConfig?: string;
+  };
+  parseIdentify?: (output: string) => { model: string; version: string };
+  parseInterfaces?: (output: string) => ParsedInterface[];
+  parseVlans?: (output: string) => ParsedVlan[];
+  parseStats?: (output: string) => InterfaceStats;
+  /** Commands that set `setting` on `interfaceName`, in a form the CLI accepts. */
+  buildPortCommands?: (interfaceName: string, setting: PortSetting) => string[];
+  /** A command whose output proves what the setting became. */
+  verifyCommand?: (interfaceName: string) => string;
+  /** Patterns that mean the CLI rejected a command, whatever the vendor. */
+  errorPatterns: RegExp[];
+};
+
+const detectIndex = (name: string, fallback: number): number => {
+  const digits = name.match(/(\d+)\s*$/);
+  if (digits) return Number(digits[1]);
+  const anyNumber = name.match(/(\d+)/);
+  return anyNumber ? Number(anyNumber[1]) : fallback;
+};
+
+/** 'a-100' → 100, '1Gbps' → 1000, '10/100BaseTX' → 10, 'auto' → null. */
+export function parseSpeedMbps(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  if (!text || /^auto$/i.test(text)) return null;
+  const match = text.match(/(\d+)\s*([GMK])?(?:bps)?/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = (match[2] ?? '').toUpperCase();
+  const multiplier = unit === 'G' ? 1000 : unit === 'K' ? 0.001 : 1;
+  const mbps = Math.round(value * multiplier);
+  return mbps > 0 ? mbps : null;
+}
+
+const emptyStats: InterfaceStats = {
+  rxBytes: null, txBytes: null, rxPackets: null, txPackets: null,
+  rxErrors: null, txErrors: null, rxDiscards: null, txDiscards: null,
+};
+
+/**
+ * Parse a column-based CLI table.
+ *
+ * Vendors print these tables two ways: with a dashed separator under the header
+ * (Comware, ProCurve) or without one (Cisco `show interfaces status`). Both are
+ * accepted. Rows are then read by column position when the header can be mapped,
+ * so a description that contains spaces does not move the status column.
+ */
+export function parseTable(output: string): { headers: string[]; rows: string[][] } {
+  const lines = output.split(/\r?\n/).map((line) => line.replace(/\s+$/, ''));
+  const separator = lines.findIndex((line) => /^-{2,}(\s+-{2,})+$/.test(line.trim()));
+  let headerIndex: number;
+  if (separator > 0) headerIndex = separator - 1;
+  else headerIndex = lines.findIndex((line) => /^\s*(Port|Interface|VLAN|Vlan|Id|ID)\b/.test(line) && /\s{2,}/.test(line));
+  if (headerIndex < 0) return { headers: [], rows: [] };
+
+  const headerLine = lines[headerIndex];
+  const spans: { name: string; start: number }[] = [];
+  const columnPattern = /\S+(?: \S+)*?(?=\s{2,}|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = columnPattern.exec(headerLine)) !== null) {
+    spans.push({ name: match[0].trim(), start: match.index });
+  }
+  const headers = spans.map((span) => span.name);
+
+  const rows: string[][] = [];
+  const firstRow = separator > 0 ? separator + 1 : headerIndex + 1;
+  for (let index = firstRow; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+    if (/^[-#>]/.test(line.trim())) break;
+    // Two or more spaces separate the cells in these tables. When that split
+    // yields the same number of cells as the header, it is the more robust read:
+    // a long description widens its own column instead of shifting the rest.
+    const spaced = line.trim().split(/\s{2,}/);
+    if (spaced.length === headers.length) {
+      rows.push(spaced);
+      continue;
+    }
+    const cells = spans.map((span, position) => {
+      const from = span.start;
+      const to = position + 1 < spans.length ? spans[position + 1].start : undefined;
+      return (to === undefined ? line.slice(from) : line.slice(from, to)).trim();
+    });
+    rows.push(cells);
+  }
+  return { headers, rows };
+}
+
+/** Read a named column out of a parsed table, or null when the column is absent. */
+export function column(headers: string[], row: string[], pattern: RegExp): string | null {
+  const index = headers.findIndex((header) => pattern.test(header));
+  if (index < 0 || index >= row.length) return null;
+  const value = row[index]?.trim();
+  return value ? value : null;
+}
+
+const statusOf = (value: string | null): 'up' | 'down' | 'unknown' => {
+  if (!value) return 'unknown';
+  const normalized = value.toLowerCase();
+  // Vendors spell these differently and sometimes in combination:
+  // Cisco `connected`, Comware `up`, RouterOS `R`, Aruba `Up`.
+  if (/^(up|connected|active|forwarding|yes|on|r)$/.test(normalized)) return 'up';
+  if (/^(down|notconnect|not-connect|disabled|inactive|blocking|err-disabled|off|no|-)$/.test(normalized)) return 'down';
+  if (normalized.includes('admin') && normalized.includes('down')) return 'down';
+  return 'unknown';
+};
+
+const genericErrorPatterns = [
+  /%\s*(invalid|incomplete|ambiguous|unknown|error|unrecognized)/i,
+  /^\s*(error|failure|invalid|syntax error|bad command|command not found)/im,
+  /error:\s/i,
+];
+
+/* ------------------------------------------------------------------ Cisco IOS */
+
+/** Status words a Cisco status column uses, in the order they must be matched. */
+const CISCO_STATUS_WORDS = /^(connected|notconnect|not-connect|disabled|err-disabled|monitoring|suspended|inactive|sfpAbsent|xcvrAbsent)$/i;
+
+/**
+ * `show interfaces status` is a space-aligned table whose description column may
+ * be empty. Cells are therefore found by two or more spaces, and the status word
+ * is located by name rather than by position: that survives a description that is
+ * long, short or absent.
+ */
+const ciscoInterfaces = (output: string): ParsedInterface[] => {
+  const result: ParsedInterface[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim() || /^Port\s/i.test(line.trim()) || /^-{2,}/.test(line.trim())) continue;
+    const cells = line.trim().split(/\s{2,}/);
+    if (cells.length < 2) continue;
+    const name = cells[0];
+    if (!/^[A-Za-z]/.test(name) || /status/i.test(name)) continue;
+    const statusIndex = cells.findIndex((cell, position) => position > 0 && CISCO_STATUS_WORDS.test(cell.trim()));
+    if (statusIndex < 0) continue;
+    const description = cells.slice(1, statusIndex).join(' ').trim();
+    const vlanCell = cells[statusIndex + 1] ?? '';
+    const vlan = /^\d{1,4}$/.test(vlanCell.trim()) ? Number(vlanCell.trim()) : null;
+    const duplexCell = (cells[statusIndex + 2] ?? '').toLowerCase().replace(/^a-/, '');
+    const status = cells[statusIndex].trim().toLowerCase();
+    result.push({
+      name,
+      portIndex: detectIndex(name, result.length + 1),
+      description,
+      adminStatus: status === 'disabled' || status === 'err-disabled' ? 'down' : 'up',
+      operStatus: status === 'connected' ? 'up' : 'down',
+      vlanId: vlan !== null && vlan >= 1 && vlan <= 4094 ? vlan : null,
+      speedMbps: parseSpeedMbps(cells[statusIndex + 3]),
+      duplex: duplexCell.startsWith('full') ? 'full' : duplexCell.startsWith('half') ? 'half' : duplexCell.startsWith('auto') ? 'auto' : '',
+      poeSupported: false,
+      poeEnabled: false,
+      poePowerMw: null,
+      lastStatusChange: '',
+    });
+  }
+  return result;
+};
+
+export const ciscoIos: Adapter = {
+  id: 'cisco_ios',
+  label: 'Cisco IOS / IOS-XE',
+  identifyPatterns: [/Cisco IOS Software/i, /Cisco IOS XE Software/i, /^cisco\s+\S+/im],
+  capabilities: new Set<Capability>([
+    'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+  ]),
+  prepareCommands: ['terminal length 0'],
+  exitConfigCommands: ['end'],
+  commands: {
+    identify: 'show version',
+    interfaces: 'show interfaces status',
+    vlans: 'show vlan brief',
+    stats: (name) => 'show interfaces ' + name,
+    runningConfig: 'show running-config',
+  },
+  parseIdentify: (output) => ({
+    // The product line ('Cisco IOS Software') is not the model. The model is the
+    // platform line ('cisco WS-C2960-24TC-L ...') or an explicit Model Number.
+    model: (
+      output.match(/^cisco\s+(\S+)\s+(?:processor|\(|\d)/m)?.[1] ??
+      output.match(/^[Cc]isco\s+([A-Z][A-Z0-9-]+)\s+\(/m)?.[1] ??
+      output.match(/[Mm]odel [Nn]umber\s*:\s*(\S+)/)?.[1] ??
+      ''
+    ).trim(),
+    version: (output.match(/Version\s+([^,\s]+)/i)?.[1] ?? '').trim(),
+  }),
+  parseInterfaces: ciscoInterfaces,
+  parseVlans: (output) => {
+    // `show vlan brief`: VLAN  Name  Status  Ports...
+    const result: ParsedVlan[] = [];
+    const lines = output.split(/\r?\n/);
+    for (const line of lines) {
+      // The name column is space-padded to a fixed width, so it may be followed by
+      // several spaces, or by one when the name is long.
+      const match = line.match(/^(\d{1,4})\s{1,}(.*?)\s{2,}(active|act\/unsup|suspended|sus\/act-lsh|act\/lsh)(?:\s|$)/i);
+      if (!match) continue;
+      const id = Number(match[1]);
+      // 1002-1005 are the fixed defaults (fddi/trnet/token-ring); an operator
+      // cannot change them and they are not part of this switch's VLAN plan.
+      if (!Number.isInteger(id) || id < 1 || id > 4094 || (id >= 1002 && id <= 1005)) continue;
+      result.push({
+        vlanId: id,
+        name: match[2] ?? '',
+        status: /act/i.test(match[3]) ? 'active' : 'suspended',
+      });
+    }
+    return result;
+  },
+  parseStats: (output) => {
+    if (!output.trim()) return { ...emptyStats };
+    const number = (pattern: RegExp): number | null => {
+      const match = output.match(pattern);
+      return match ? Number(match[1]) : null;
+    };
+    return {
+      rxBytes: number(/^\s*(\d+)\s+bytes\b/m) ?? number(/(\d+) bytes input/i),
+      txBytes: number(/(\d+) bytes output/i),
+      rxPackets: number(/(\d+) packets input/i),
+      txPackets: number(/(\d+) packets output/i),
+      rxErrors: number(/(\d+) input errors/i),
+      txErrors: number(/(\d+) output errors/i),
+      rxDiscards: number(/(\d+) input discards/i) ?? number(/(\d+) ignored/i),
+      txDiscards: number(/(\d+) output discards/i),
+    };
+  },
+  buildPortCommands: (name, setting) => {
+    const enter = ['configure terminal', 'interface ' + name];
+    const leave = ['end'];
+    switch (setting.kind) {
+      case 'enable': return [...enter, 'no shutdown', ...leave];
+      case 'disable': return [...enter, 'shutdown', ...leave];
+      case 'description': return [...enter, 'description ' + setting.value, ...leave];
+      case 'speed': return [...enter, 'speed ' + setting.value, ...leave];
+      case 'duplex': return [...enter, 'duplex ' + setting.value, ...leave];
+      case 'vlan': return [...enter, 'switchport access vlan ' + setting.value, ...leave];
+      default: return [];
+    }
+  },
+  verifyCommand: (name) => 'show interfaces status | include ' + name,
+  errorPatterns: [...genericErrorPatterns, /^%\s*Invalid input/m],
+};
+
+/* -------------------------------------------------------------- Cisco IOS-XE */
+
+export const ciscoIosxe: Adapter = {
+  ...ciscoIos,
+  id: 'cisco_iosxe',
+  label: 'Cisco IOS-XE',
+  // IOS-XE must not claim a plain IOS banner: the two differ in what they expose.
+  identifyPatterns: [/Cisco IOS XE Software/i, /IOS-XE/i],
+  capabilities: new Set<Capability>([...ciscoIos.capabilities, 'poe']),
+  buildPortCommands: (name, setting) => {
+    // PoE is the only capability IOS-XE adds over plain IOS here.
+    if (setting.kind === 'poe') {
+      return ['configure terminal', 'interface ' + name, setting.value === 'enable' ? 'power inline auto' : 'power inline never', 'end'];
+    }
+    return ciscoIos.buildPortCommands ? ciscoIos.buildPortCommands(name, setting) : [];
+  },
+};
+
+/* ------------------------------------------------------------- HPE Comware */
+
+const comwareInterfaces = (output: string): ParsedInterface[] => {
+  // `display interface brief`:
+  // Interface            Link Speed   Duplex Type PVID Description
+  const result: ParsedInterface[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = line.match(/^(\S+)\s+(UP|DOWN|ADM|DOWN\*|up|down)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s*(.*)$/);
+    if (!match) continue;
+    const name = match[1];
+    const link = match[2].toUpperCase();
+    const speed = Number(String(match[3]).replace(/\D+$/, ''));
+    const duplex = match[4].toLowerCase();
+    const vlan = Number(match[6]);
+    result.push({
+      name,
+      portIndex: detectIndex(name, result.length + 1),
+      description: (match[7] ?? '').trim(),
+      adminStatus: link.startsWith('ADM') ? 'down' : 'up',
+      operStatus: link === 'UP' ? 'up' : 'down',
+      vlanId: Number.isInteger(vlan) && vlan >= 1 && vlan <= 4094 ? vlan : null,
+      speedMbps: Number.isFinite(speed) && speed > 0 ? speed : null,
+      duplex: duplex.startsWith('full') ? 'full' : duplex.startsWith('half') ? 'half' : duplex.startsWith('auto') ? 'auto' : '',
+      poeSupported: false,
+      poeEnabled: false,
+      poePowerMw: null,
+      lastStatusChange: '',
+    });
+  }
+  return result;
+};
+
+export const hpComware: Adapter = {
+  id: 'hp_comware',
+  label: 'HPE Comware (H3C)',
+  identifyPatterns: [/Comware Software/i, /HPE Comware/i, /H3C Comware/i],
+  capabilities: new Set<Capability>([
+    'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+  ]),
+  prepareCommands: ['screen-length disable'],
+  exitConfigCommands: ['quit', 'quit'],
+  commands: {
+    identify: 'display version',
+    interfaces: 'display interface brief',
+    vlans: 'display vlan brief',
+    stats: (name) => 'display interface ' + name,
+    runningConfig: 'display current-configuration',
+  },
+  parseIdentify: (output) => ({
+    model: (output.match(/(?:HPE|H3C)\s+(?:Comware\s+)?(?:Software[^\n]*\n[^\n]*)?$/m) ? '' : '').trim()
+      || (output.match(/^\s*(\S+\d\S*)\s+\S*\s*\n(?:HPE|H3C)/m)?.[1] ?? '').trim(),
+    version: (output.match(/Comware Software, Version\s+([^\s,]+)/i)?.[1] ?? '').trim(),
+  }),
+  parseInterfaces: comwareInterfaces,
+  parseVlans: (output) => {
+    // `display vlan brief` prints a table of VLAN ID / Name, then the IDs.
+    const result: ParsedVlan[] = [];
+    for (const line of output.split(/\r?\n/)) {
+      const match = line.match(/^(\d{1,4})\s+(\S+)?\s+(active|inactive)/i);
+      if (match) {
+        const id = Number(match[1]);
+        if (!Number.isInteger(id) || id < 1 || id > 4094) continue;
+        result.push({ vlanId: id, name: match[2] ?? '', status: /active/i.test(match[3]) ? 'active' : 'suspended' });
+        continue;
+      }
+      const bracketed = line.match(/^(?:VLAN|Vlan)?\s*(\d{1,4})\s+(?:VLAN|Vlan)\s+(\d{1,4})/);
+      if (bracketed) {
+        const id = Number(bracketed[1]);
+        if (Number.isInteger(id) && id >= 1 && id <= 4094 && !result.some((entry) => entry.vlanId === id)) {
+          result.push({ vlanId: id, name: '', status: 'active' });
+        }
+      }
+    }
+    return result;
+  },
+  parseStats: (output) => ({
+    rxBytes: Number(output.match(/(\d+) bytes\s*\n?/i)?.[1] ?? NaN) || null,
+    txBytes: null,
+    rxPackets: Number(output.match(/Input.*?(\d+) packets?/is)?.[1] ?? NaN) || null,
+    txPackets: Number(output.match(/Output.*?(\d+) packets?/is)?.[1] ?? NaN) || null,
+    rxErrors: Number(output.match(/(\d+) input errors/i)?.[1] ?? NaN) || null,
+    txErrors: Number(output.match(/(\d+) output errors/i)?.[1] ?? NaN) || null,
+    rxDiscards: null,
+    txDiscards: null,
+  }),
+  buildPortCommands: (name, setting) => {
+    // Comware enters system view, then interface view.
+    const enter = ['system-view', 'interface ' + name];
+    const leave = ['quit', 'quit'];
+    switch (setting.kind) {
+      case 'enable': return [...enter, 'undo shutdown', ...leave];
+      case 'disable': return [...enter, 'shutdown', ...leave];
+      case 'description': return [...enter, 'description ' + setting.value, ...leave];
+      case 'speed': return [...enter, 'speed ' + setting.value, ...leave];
+      case 'duplex': return [...enter, 'duplex ' + setting.value, ...leave];
+      case 'vlan': return [...enter, 'port access vlan ' + setting.value, ...leave];
+      default: return [];
+    }
+  },
+  verifyCommand: (name) => 'display interface brief | include ' + name,
+  errorPatterns: [...genericErrorPatterns, /^\s*\^\s*$/m, /Unrecognized command/i],
+};
+
+/* -------------------------------------------------------------- HP ProCurve */
+
+export const hpProcurve: Adapter = {
+  id: 'hp_procurve',
+  label: 'HP ProCurve (ProVision)',
+  identifyPatterns: [/HP\s+ProCurve/i, /ProCurve\s+Switch/i, /Hewlett-Packard.*ProCurve/i],
+  capabilities: new Set<Capability>([
+    'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+  ]),
+  prepareCommands: ['no page'],
+  exitConfigCommands: ['exit'],
+  commands: {
+    identify: 'show version',
+    interfaces: 'show interfaces brief',
+    vlans: 'show vlans',
+    stats: (name) => 'show interfaces ' + name,
+    runningConfig: 'show running-config',
+  },
+  parseIdentify: (output) => ({
+    model: (output.match(/ProCurve\s+(\S+)/i)?.[1] ?? '').trim(),
+    version: (output.match(/Revision\s+([^,\s]+)/i)?.[1] ?? '').trim(),
+  }),
+  parseInterfaces: (output) => {
+    // `show interfaces brief` prints one row per port after a dashed rule:
+    //   Port | Intrusion Alert | Enabled | Status | Mode | MDI | Flow | Bcast
+    const result: ParsedInterface[] = [];
+    for (const line of output.split(/\r?\n/)) {
+      const match = line.match(/^\s*(\d+|\S+\d\S*)\s*\|\s*(?:Yes|No)\s+(Yes|No)\s+(Up|Down|Disabled)\s+(\S+)/i);
+      if (!match) continue;
+      const status = match[3].toLowerCase();
+      result.push({
+        name: match[1],
+        portIndex: detectIndex(match[1], result.length + 1),
+        description: '',
+        // `Enabled` is the administrative column, `Status` the link column.
+        adminStatus: match[2].toLowerCase() === 'yes' ? 'up' : 'down',
+        operStatus: status === 'up' ? 'up' : 'down',
+        vlanId: null,
+        speedMbps: parseSpeedMbps(match[4]),
+        duplex: /fdx|full/i.test(match[4]) ? 'full' : /hdx|half/i.test(match[4]) ? 'half' : '',
+        poeSupported: false,
+        poeEnabled: false,
+        poePowerMw: null,
+        lastStatusChange: '',
+      });
+    }
+    return result;
+  },
+  parseVlans: (output) => {
+    const result: ParsedVlan[] = [];
+    for (const line of output.split(/\r?\n/)) {
+      // `show vlans`: VLAN ID : 1 / Name : DEFAULT_VLAN / Status : Port-based
+      const idLine = line.match(/VLAN\s+ID\s*:\s*(\d{1,4})/i);
+      if (idLine) {
+        const id = Number(idLine[1]);
+        if (Number.isInteger(id) && id >= 1 && id <= 4094 && !result.some((entry) => entry.vlanId === id)) {
+          result.push({ vlanId: id, name: '', status: 'active' });
+        }
+        continue;
+      }
+      const nameLine = line.match(/^\s*Name\s*:\s*(\S+)/i);
+      if (nameLine && result.length > 0 && !result[result.length - 1].name) {
+        result[result.length - 1].name = nameLine[1];
+      }
+    }
+    return result;
+  },
+  parseStats: (output) => ({
+    rxBytes: Number(output.match(/Bytes Rx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txBytes: Number(output.match(/Bytes Tx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    rxPackets: Number(output.match(/Unicast Rx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txPackets: Number(output.match(/Unicast Tx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    rxErrors: Number(output.match(/FCS Rx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txErrors: Number(output.match(/Collision Tx\s*:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    rxDiscards: null,
+    txDiscards: null,
+  }),
+  buildPortCommands: (name, setting) => {
+    // ProCurve has no interface sub-mode; the commands take the port directly.
+    switch (setting.kind) {
+      case 'enable': return ['interface ' + name, 'enable', 'exit'];
+      case 'disable': return ['interface ' + name, 'disable', 'exit'];
+      case 'description': return ['interface ' + name, 'name "' + setting.value.replace(/"/g, '') + '"', 'exit'];
+      case 'speed': return ['interface ' + name, 'speed ' + setting.value, 'exit'];
+      case 'duplex': return ['interface ' + name, 'duplex ' + setting.value, 'exit'];
+      case 'vlan': return ['vlan ' + setting.value, 'untagged ' + name, 'exit'];
+      default: return [];
+    }
+  },
+  verifyCommand: (name) => 'show interfaces brief ' + name,
+  errorPatterns: [...genericErrorPatterns, /Invalid input/i, /Unrecognized/i],
+};
+
+/* ------------------------------------------------------------------- Aruba OS */
+
+export const arubaOs: Adapter = {
+  ...hpProcurve,
+  id: 'aruba_os',
+  label: 'ArubaOS-Switch',
+  identifyPatterns: [/ArubaOS/i, /Aruba\s+\d{4}/i, /HPE Aruba/i],
+  capabilities: new Set<Capability>([...hpProcurve.capabilities, 'poe']),
+  buildPortCommands: (name, setting) => {
+    if (setting.kind === 'poe') {
+      return ['interface ' + name, setting.value === 'enable' ? 'power-over-ethernet' : 'no power-over-ethernet', 'exit'];
+    }
+    return hpProcurve.buildPortCommands ? hpProcurve.buildPortCommands(name, setting) : [];
+  },
+};
+
+/* ---------------------------------------------------------- MikroTik RouterOS */
+
+/** RouterOS names ports `ether1`, and its tables are column-aligned without separators. */
+export function parseRouterOsInterfaces(output: string): ParsedInterface[] {
+  const result: ParsedInterface[] = [];
+  // The `Flags:` legend lists one-letter flags; `R` in the flags column means running.
+  for (const line of output.split(/\r?\n/)) {
+    // The row starts with the index, then an optional flags column, then the name.
+    const match = line.match(/^\s*\d+\s+([A-Z]+)?\s*(ether\d+|sfp\d+|wlan\d+|bridge\d+|bonding\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(\S*)/);
+    if (!match) continue;
+    const flags = (match[1] ?? '').trim();
+    const name = match[2];
+    if (name.startsWith('bridge') || name.startsWith('bonding')) continue;
+    const running = flags.includes('R');
+    const disabled = flags.includes('X');
+    // Columns after the name are MTU, MAC, ARP, then the negotiated rate.
+    const speedToken = match[6] ?? '';
+    result.push({
+      name,
+      portIndex: detectIndex(name, result.length + 1),
+      description: '',
+      adminStatus: disabled ? 'down' : 'up',
+      operStatus: running ? 'up' : 'down',
+      vlanId: null,
+      speedMbps: parseSpeedMbps(speedToken),
+      duplex: '',
+      poeSupported: false,
+      poeEnabled: false,
+      poePowerMw: null,
+      lastStatusChange: '',
+    });
+  }
+  return result;
+}
+
+export const mikrotikRouterOs: Adapter = {
+  id: 'mikrotik_routeros',
+  label: 'MikroTik RouterOS',
+  identifyPatterns: [/RouterOS/i, /MikroTik/i],
+  capabilities: new Set<Capability>([
+    'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
+    'portEnable', 'portDisable', 'description', 'speed', 'statistics',
+  ]),
+  prepareCommands: [],
+  exitConfigCommands: [],
+  commands: {
+    identify: '/system resource print',
+    interfaces: '/interface ethernet print detail',
+    vlans: '/interface vlan print',
+    stats: (name) => '/interface ethernet print stats where name=' + name,
+    runningConfig: '/export',
+  },
+  parseIdentify: (output) => ({
+    model: (output.match(/board-name:\s*(.+)/i)?.[1] ?? '').trim(),
+    version: (output.match(/version:\s*(\S+)/i)?.[1] ?? '').trim(),
+  }),
+  parseInterfaces: parseRouterOsInterfaces,
+  parseVlans: (output) => {
+    const result: ParsedVlan[] = [];
+    for (const line of output.split(/\r?\n/)) {
+      const match = line.match(/\bvlan-id=(\d{1,4})/i) ?? line.match(/^\s*\d+\s+\S+\s+(\d{1,4})\s/);
+      if (!match) continue;
+      const id = Number(match[1]);
+      if (!Number.isInteger(id) || id < 1 || id > 4094) continue;
+      if (result.some((entry) => entry.vlanId === id)) continue;
+      result.push({ vlanId: id, name: (line.match(/name="([^"]+)"/i)?.[1] ?? ''), status: 'active' });
+    }
+    return result;
+  },
+  parseStats: (output) => ({
+    rxBytes: Number(output.match(/rx-byte:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txBytes: Number(output.match(/tx-byte:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    rxPackets: Number(output.match(/rx-packet:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txPackets: Number(output.match(/tx-packet:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    rxErrors: null,
+    txErrors: null,
+    rxDiscards: Number(output.match(/rx-drop:\s*(\d+)/i)?.[1] ?? NaN) || null,
+    txDiscards: Number(output.match(/tx-drop:\s*(\d+)/i)?.[1] ?? NaN) || null,
+  }),
+  buildPortCommands: (name, setting) => {
+    // RouterOS uses an imperative path, not an interactive sub-mode.
+    switch (setting.kind) {
+      case 'enable': return ['/interface ethernet enable ' + name];
+      case 'disable': return ['/interface ethernet disable ' + name];
+      case 'description': return ['/interface ethernet set ' + name + ' comment="' + setting.value.replace(/"/g, '') + '"'];
+      case 'speed': return ['/interface ethernet set ' + name + ' speed=' + setting.value];
+      default: return [];
+    }
+  },
+  verifyCommand: (name) => '/interface ethernet print detail where name=' + name,
+  errorPatterns: [...genericErrorPatterns, /bad command name/i, /expected command suffix/i],
+};
+
+/* --------------------------------------------------------------------- generic */
+
+/**
+ * Nothing is claimed for an unknown vendor: the adapter can read the device's
+ * own configuration, and that is all. Every write capability is absent, so the
+ * UI cannot offer a command that has never been verified for this device.
+ */
+export const genericAdapter: Adapter = {
+  id: 'generic',
+  label: 'Generic (read-only)',
+  identifyPatterns: [/.*/],
+  capabilities: new Set<Capability>(['identify', 'runningConfig']),
+  prepareCommands: [],
+  exitConfigCommands: [],
+  commands: { identify: '', runningConfig: 'show running-config' },
+  parseIdentify: () => ({ model: '', version: '' }),
+  errorPatterns: [...genericErrorPatterns],
+};
+
+export const ADAPTERS: Record<Exclude<VendorId, never>, Adapter> = {
+  cisco_ios: ciscoIos,
+  cisco_iosxe: ciscoIosxe,
+  hp_comware: hpComware,
+  hp_procurve: hpProcurve,
+  aruba_os: arubaOs,
+  mikrotik_routeros: mikrotikRouterOs,
+  generic: genericAdapter,
+};
+
+/** Adapter for a stored vendor choice; `auto` falls through to detection. */
+export function adapterFor(vendor: string): Adapter {
+  return (ADAPTERS as Record<string, Adapter>)[vendor] ?? genericAdapter;
+}
+
+/** Detect a vendor from a device banner. The generic adapter matches everything last. */
+export function detectAdapter(banner: string): Adapter {
+  for (const adapter of [ciscoIosxe, ciscoIos, hpComware, arubaOs, hpProcurve, mikrotikRouterOs]) {
+    if (adapter.identifyPatterns.some((pattern) => pattern.test(banner))) return adapter;
+  }
+  return genericAdapter;
+}
+
+/** True when the CLI output contains a rejection for the vendor. */
+export function commandFailed(output: string, adapter: Adapter): boolean {
+  return adapter.errorPatterns.some((pattern) => pattern.test(output));
+}
+
+export function capabilitiesOf(adapter: Adapter): Record<Capability, boolean> {
+  const result = {} as Record<Capability, boolean>;
+  for (const capability of ALL_CAPABILITIES) result[capability] = adapter.capabilities.has(capability);
+  return result;
+}

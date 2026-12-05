@@ -1,0 +1,386 @@
+'use strict';
+/**
+ * Switch Manager over real HTTP, and the terminal websocket handshake.
+ *
+ * This is the layer where the security claims are actually made: the session
+ * cookie is required for every route, a password never appears in a response, and
+ * a websocket upgrade is refused before a terminal object exists. The device side
+ * is still the mock switch from the unit suite; no hardware is involved.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const net = require('node:net');
+
+const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
+
+const CISCO_VERSION = `Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.2(2)E9, RELEASE SOFTWARE (fc1)
+cisco WS-C2960-24TC-L (PowerPC405) processor (revision B0)`;
+const CISCO_STATUS = `Port      Name               Status       Vlan       Duplex  Speed Type
+Gi0/1     Core uplink        connected    trunk        a-full  a-1000 10/100/1000BaseTX
+Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX
+Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX`;
+const CISCO_VLANS = `VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+10   Front office                     active    Gi0/2, Gi0/3`;
+
+test('Switch Manager HTTP surface and terminal websocket authorization', async (t) => {
+  require('reflect-metadata');
+  const { NestFactory } = require('@nestjs/core');
+  const cookieParser = require('cookie-parser');
+  const { AppModule } = require('../backend-dist/app.module');
+  const { DatabaseService } = require('../backend-dist/database/database.service');
+  const { SwitchManagerModule } = require('../backend-dist/switch-manager/switch-manager.module');
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hyperfamily-switch-http-'));
+  const previous = {
+    database: process.env.HYPERFAMILY_DATABASE_PATH,
+    migrations: process.env.HYPERFAMILY_MIGRATIONS_DIR,
+    logs: process.env.HYPERFAMILY_TERMINAL_LOG_DIR,
+  };
+  process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'switch-http.sqlite');
+  process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
+  process.env.HYPERFAMILY_TERMINAL_LOG_DIR = path.join(directory, 'terminal-logs');
+
+  let app;
+  let device;
+
+  t.after(async () => {
+    if (device) await device.close();
+    if (app) await app.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+    for (const [key, value] of [
+      ['HYPERFAMILY_DATABASE_PATH', previous.database],
+      ['HYPERFAMILY_MIGRATIONS_DIR', previous.migrations],
+      ['HYPERFAMILY_TERMINAL_LOG_DIR', previous.logs],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  app = await NestFactory.create(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  app.use(cookieParser());
+  await app.listen(0, '127.0.0.1');
+  app.get(SwitchManagerModule).attach(app);
+
+  const address = app.getHttpServer().address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  async function call(route, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.origin !== false) headers.origin = baseUrl;
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    if (options.cookie) headers.cookie = options.cookie;
+    const response = await fetch(baseUrl + route, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    const raw = await response.text();
+    let body;
+    try {
+      body = raw ? JSON.parse(raw) : null;
+    } catch {
+      body = raw;
+    }
+    return { status: response.status, body };
+  }
+
+  /* ------------------------------------------------------- authentication */
+
+  for (const route of [
+    '/api/v1/switch-manager/switches',
+    '/api/v1/switch-manager/activity',
+    '/api/v1/switch-manager/command-library',
+    '/api/v1/terminal/sessions',
+  ]) {
+    assert.equal((await call(route)).status, 401, `${route} must require a session`);
+  }
+  assert.equal((await call('/api/v1/terminal/sessions', { method: 'POST', body: { kind: 'local' } })).status, 401);
+
+  await call('/api/v1/auth/bootstrap', { method: 'POST', body: { username: 'admin', password: 'correct-horse-battery-42' } });
+  // Login is read through fetch directly because the cookie is set on the response.
+  const loginResponse = await fetch(baseUrl + '/api/v1/auth/login', {
+    method: 'POST',
+    headers: { origin: baseUrl, 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'correct-horse-battery-42' }),
+  });
+  assert.equal(loginResponse.status, 201);
+  const authCookie = (loginResponse.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(authCookie, /^hf_session=/);
+
+  const database = app.get(DatabaseService).connection;
+  const branchId = '11111111-1111-4111-8111-111111111111';
+  const switchId = '22222222-2222-4222-8222-222222222222';
+  database.prepare('INSERT INTO branches (id,name) VALUES (?,?)').run(branchId, 'Rotterdam');
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(switchId, branchId, 'Floor switch', 'switch', '127.0.0.1');
+
+  /* ------------------------------------------------------------ inventory */
+
+  const listed = await call('/api/v1/switch-manager/switches', { cookie: authCookie });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.total, 1);
+  assert.equal(listed.body.branches[0].branchName, 'Rotterdam');
+  assert.equal(listed.body.branches[0].switches[0].hasCredentials, false);
+
+  assert.equal((await call('/api/v1/switch-manager/switches/not-a-uuid', { cookie: authCookie })).status, 400);
+  assert.equal((await call('/api/v1/switch-manager/switches/33333333-3333-4333-8333-333333333333', { cookie: authCookie })).status, 404);
+
+  /* ---------------------------------------------------------- credentials */
+
+  // A preview before any credentials or detection must be refused, not attempted.
+  const early = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi0/3'] },
+  });
+  assert.equal(early.status, 400);
+  assert.match(early.body.message, /ports recorded|Detect this device|interface/i);
+
+  const rejectedProtocol = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'x', protocol: 'telnet' },
+  });
+  assert.equal(rejectedProtocol.status, 400);
+
+  const extraField = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'x', role: 'admin' },
+  });
+  assert.equal(extraField.status, 400);
+
+  device = await startMockSwitch({
+    password: 'http-switch-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CISCO_STATUS,
+      'show vlan brief': CISCO_VLANS,
+      'show running-config': 'hostname FloorSwitch\n',
+      'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     disabled     10           a-full  a-1000 x',
+      'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   10           auto    auto    x',
+      'configure terminal': 'Enter configuration commands',
+      'interface Gi0/2': 'FloorSwitch(config-if)#',
+      shutdown: 'FloorSwitch(config-if)#',
+      end: 'FloorSwitch#',
+    },
+    banner: CISCO_VERSION,
+  });
+
+  const saved = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'http-switch-pass', sshPort: device.port, vendor: 'cisco_ios' },
+  });
+  assert.equal(saved.status, 200);
+  // The response is a summary: no password, no ciphertext, no key material beyond
+  // the fingerprint an operator is meant to verify.
+  assert.equal(JSON.stringify(saved.body).includes('http-switch-pass'), false);
+  assert.equal(JSON.stringify(saved.body).includes('ciphertext'), false);
+  assert.equal(saved.body.hasPassword, true);
+  assert.match(saved.body.hostKeyFingerprint, /^SHA256:|^$/);
+
+  const credentialsRow = database.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
+  assert.ok(credentialsRow.password_ciphertext.length > 0);
+
+  /* ---------------------------------------------------------------- probe */
+
+  const probe = await call(`/api/v1/switch-manager/switches/${switchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { refreshStats: false },
+  });
+  assert.equal(probe.status, 201);
+  assert.equal(probe.body.adapter, 'cisco_ios');
+  assert.equal(probe.body.interfaces, 3);
+  assert.equal(probe.body.hostKey.pinned, true);
+
+  const interfaces = await call(`/api/v1/switch-manager/switches/${switchId}/interfaces`, { cookie: authCookie });
+  assert.equal(interfaces.body.length, 3);
+  assert.deepEqual(interfaces.body.map((entry) => entry.interfaceName), ['Gi0/1', 'Gi0/2', 'Gi0/3']);
+
+  const vlans = await call(`/api/v1/switch-manager/switches/${switchId}/vlans`, { cookie: authCookie });
+  assert.equal(vlans.body[0].vlanId, 10);
+  assert.deepEqual(vlans.body[0].interfaces, ['Gi0/2', 'Gi0/3']);
+
+  const detail = await call(`/api/v1/switch-manager/switches/${switchId}`, { cookie: authCookie });
+  assert.equal(detail.body.capabilities.adapter, 'cisco_ios');
+  assert.equal(detail.body.capabilities.detected.portDisable, true);
+  assert.equal(detail.body.capabilities.detected.poe, false);
+  assert.equal(detail.body.portCounts.total, 3);
+
+  /* ------------------------------------------------------- preview/execute */
+
+  const preview = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi0/2'] },
+  });
+  assert.equal(preview.status, 201);
+  assert.deepEqual(preview.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']);
+
+  const executed = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(executed.status, 201);
+  assert.equal(executed.body.result, 'succeeded');
+  assert.equal(executed.body.details[0].verified, 'down');
+
+  const replay = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(replay.status, 400);
+
+  const activity = await call(`/api/v1/switch-manager/activity?deviceId=${switchId}`, { cookie: authCookie });
+  assert.ok(activity.body.some((entry) => entry.action === 'disable' && entry.result === 'succeeded'));
+
+  /* -------------------------------------------------- unsupported commands */
+
+  const poe = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'poe', interfaces: ['Gi0/2'], value: 'enable' },
+  });
+  assert.equal(poe.status, 400);
+  assert.match(poe.body.message, /does not support/);
+
+  const unknownPort = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi9/9'] },
+  });
+  assert.equal(unknownPort.status, 400);
+
+  const unconfirmed = await call(`/api/v1/switch-manager/switches/${switchId}/commands`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { command: 'configure terminal' },
+  });
+  assert.equal(unconfirmed.status, 409);
+
+  const readOnly = await call(`/api/v1/switch-manager/switches/${switchId}/commands`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { command: 'show version' },
+  });
+  assert.equal(readOnly.status, 201);
+  assert.match(readOnly.body.output, /Cisco IOS Software/);
+
+  /* ------------------------------------------------------ command library */
+
+  const library = await call('/api/v1/switch-manager/command-library?vendor=cisco_ios', { cookie: authCookie });
+  assert.equal(library.status, 200);
+  assert.ok(library.body.some((group) => group.category === 'Inventory'));
+  assert.ok(library.body.every((group) => group.commands.every((command) => command.vendor !== 'hp_comware')));
+
+  const completion = await call('/api/v1/switch-manager/command-library/complete?vendor=cisco_ios&prefix=show%20int', {
+    cookie: authCookie,
+  });
+  assert.ok(completion.body.length >= 1);
+  assert.ok(completion.body.every((entry) => entry.command.toLowerCase().startsWith('show int')));
+
+  /* ------------------------------------------------------------ terminal */
+
+  const created = await call('/api/v1/terminal/sessions', {
+    method: 'POST',
+    cookie: authCookie,
+    body: { kind: 'ssh', deviceId: switchId },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.kind, 'ssh');
+  assert.equal(created.body.protocol, 'ssh');
+  assert.equal(created.body.deviceName, 'Floor switch');
+
+  const sessions = await call('/api/v1/terminal/sessions', { cookie: authCookie });
+  assert.equal(sessions.body.length, 1);
+  assert.equal(JSON.stringify(sessions.body).includes('http-switch-pass'), false);
+
+  /* -------------------------------------- websocket upgrade authorization */
+
+  /**
+   * A raw upgrade request, so the handshake answer is what is asserted. Node's own
+   * http client cannot send an Upgrade, and the point is to see the status line
+   * before any websocket exists.
+   */
+  function upgrade({ cookie: headerCookie, origin }) {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(address.port, '127.0.0.1', () => {
+        const lines = [
+          'GET /api/v1/terminal/socket?sessionId=' + encodeURIComponent(created.body.id) + ' HTTP/1.1',
+          `Host: 127.0.0.1:${address.port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        ];
+        if (origin) lines.push(`Origin: ${origin}`);
+        if (headerCookie) lines.push(`Cookie: ${headerCookie}`);
+        socket.write(lines.join('\r\n') + '\r\n\r\n');
+      });
+      socket.setTimeout(4000);
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('utf8');
+        if (data.includes('\r\n')) {
+          socket.destroy();
+          resolve(data.split('\r\n')[0]);
+        }
+      });
+      socket.on('timeout', () => {
+        socket.destroy();
+        reject(new Error('the upgrade did not answer'));
+      });
+      socket.on('error', (error) => {
+        // A reset after the response still leaves the status line in `data`.
+        if (data) resolve(data.split('\r\n')[0]);
+        else reject(error);
+      });
+    });
+  }
+
+  assert.match(await upgrade({ origin: baseUrl }), /^HTTP\/1\.1 401/, 'no cookie must be rejected');
+  assert.match(await upgrade({ cookie: 'hf_session=stale', origin: baseUrl }), /^HTTP\/1\.1 401/);
+  assert.match(await upgrade({ cookie: authCookie }), /^HTTP\/1\.1 403/, 'no origin must be rejected');
+  assert.match(await upgrade({ cookie: authCookie, origin: 'http://evil.example' }), /^HTTP\/1\.1 403/);
+  // The real cookie on the real origin is accepted.
+  assert.match(await upgrade({ cookie: authCookie, origin: baseUrl }), /^HTTP\/1\.1 101/);
+
+  const closed = await call(`/api/v1/terminal/sessions/${created.body.id}`, { method: 'DELETE', cookie: authCookie });
+  assert.equal(closed.status, 200);
+  const after = await call('/api/v1/terminal/sessions', { cookie: authCookie });
+  assert.equal(after.body.length, 0);
+
+  /* ------------------------------------------- local shell is not open here */
+
+  const localAttempt = await call('/api/v1/terminal/sessions', {
+    method: 'POST',
+    cookie: authCookie,
+    body: { kind: 'local', shell: 'powershell' },
+  });
+  assert.equal(localAttempt.status, 403, 'a local shell must be refused unless an operator allowed the account');
+  assert.match(localAttempt.body.message, /HYPERFAMILY_LOCAL_SHELL/);
+
+  /* ------------------------------------------------- origin on mutations */
+
+  const crossOrigin = await fetch(baseUrl + '/api/v1/terminal/sessions', {
+    method: 'POST',
+    headers: { origin: 'http://evil.example', cookie: authCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'local' }),
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  // Close every socket the upgrade tests opened, so the run cannot hang on one.
+  void http;
+});

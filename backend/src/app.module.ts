@@ -13,6 +13,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
 import { SystemModule } from './system/system.module';
 import { CamerasModule } from './cameras/cameras.module';
 import { SnmpModule } from './snmp/snmp.module';
+import { SwitchManagerModule } from './switch-manager/switch-manager.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { SnmpModule } from './snmp/snmp.module';
     SystemModule,
     CamerasModule,
     SnmpModule,
+    SwitchManagerModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],

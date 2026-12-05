@@ -864,6 +864,90 @@ verification commands with real output, the risk and the rollback.
 `.github/CODEOWNERS` covers workflows, packaging, scripts, migrations, the
 updater and the inventory service.
 
+## 6q. Switch Manager and integrated terminal (1.1.0)
+
+
+Delivered on `arena/cc9f419d-hyperfamily-infrastructure-man` from `develop`
+@ `6a792b5`. Migration `0011_switch_manager`; new backend module
+`backend/src/switch-manager/`; new console pages `/switches`, `/switches/:id` and
+`/terminal`.
+
+### What exists now
+
+- **Inventory-driven switch list.** Every row is a device already registered with
+  type `Switch`. Branches, search, sorting and port counts; the count comes from
+  the device once read (`portSource: 'device'`), from the operator's `device_ports`
+  rows before that (`'manual'`), or is zero (`'none'`). A vendor chosen explicitly
+  for the connection wins; otherwise the free-text inventory vendor is mapped
+  (`vendorFromInventory`), and an unknown vendor stays `generic` rather than
+  guessing a command set.
+- **Details page.** Header, four stat cards, six tabs (Port map, Port list, VLANs,
+  Statistics, Settings, Activity). The port map is generated from the identifiers
+  the device reported and grouped by module, so it is a logical grid, not a model
+  drawing.
+- **One selection model** (`theme/src/lib/port-selection.ts`) for the map and the
+  list: click, Ctrl/Cmd-click, Shift-click over the visible order, right-click that
+  preserves an existing selection or replaces it. Count plus a clear control are
+  always visible.
+- **Change flow.** Preview returns the exact command list, execute runs it,
+  then the service **re-reads the device** and compares. A command the CLI accepted
+  that did not change state is a failure. A bulk change reports each port.
+- **Capability gating.** Capabilities are measured on read; an action the adapter
+  cannot build is disabled with the reason rather than failing after confirmation.
+- **Adapters.** `cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`,
+  `aruba_os`, `mikrotik_routeros`, `generic` (read-only). Detection uses the
+  banner; an explicit choice never silently falls back.
+- **Credentials.** AES-256-GCM at rest (shared helper with camera credentials),
+  never returned by an endpoint. SSH host keys are pinned on first use and a
+  changed key is refused; the pin can only be cleared deliberately.
+- **Terminal.** SSH sessions per registered switch by device id (the browser never
+  receives a password) and local PTY sessions gated by
+  `HYPERFAMILY_LOCAL_SHELL=1` **and** a non-empty
+  `HYPERFAMILY_LOCAL_SHELL_ALLOW`. Tabs, split, resize, search, copy, themes,
+  full screen. Server-side audit log at mode 0600; a session belongs to the account
+  that opened it; sessions left `open` by a restart are closed at start-up with
+  that reason, so the list never shows a process that does not exist.
+- **Websocket.** The session cookie and a matching `Origin` are validated **during
+  the upgrade**. `TerminalGateway` carries `@Injectable()` — without it Nest emitted
+  no `design:paramtypes`, built the gateway with zero arguments, and every upgrade
+  was denied with a generic 401.
+- **Host binding.** `backend/src/common/host-policy.ts`: loopback by default; a LAN
+  address requires that address plus `HYPERFAMILY_ALLOW_LAN=1` exactly (not
+  `'true'`); wildcards are refused with or without the flag. No TLS is added, so the
+  default remains loopback.
+
+### Tests
+
+`tests/switch-adapters.test.cjs` 24, `tests/switch-manager.test.cjs` 42,
+`tests/switch-selection.test.cjs` 14, `tests/switch-vendor-map.test.cjs` 3,
+`tests/host-policy.test.cjs` 6, plus `tests/switch-manager-http.integration.test.cjs`
+(real HTTP through the app plus a raw websocket upgrade). Root `npm test` runs
+`backend:build`, then unit, then integration.
+
+### Not verified here — do not claim otherwise
+
+- **No physical switch.** Every SSH path runs against
+  `tests/support/mock-ssh-server.cjs`, a real SSH server returning recorded CLI
+  output. Vendor syntax and parsers are verified against fixtures, not hardware.
+  A first acceptance run on real Cisco IOS/IOS-XE, Comware, ProCurve, ArubaOS-Switch
+  and RouterOS hardware is outstanding.
+- **No Windows host and no ConPTY.** The local shell is exercised on Linux only;
+  `node-pty` on Windows and the PowerShell/`cmd.exe` spawn paths are unverified in
+  this environment.
+- **No LAN acceptance.** A LAN bind and a second-machine browser were not tested;
+  plain HTTP over LAN is a deliberate, documented, opt-in limitation.
+- Enabling a firewall rule, TLS, and a durable rate limit remain P2 work.
+
+### Known gaps
+
+- `terminal_sessions` list payload shape and activity/statistics field casing were
+  checked only through the UI/HTTP responses, not pinned by a contract test.
+- Running-config backup is implemented (`config-recorder.ts`) but no page surfaces
+  it yet.
+- MAC table is advertised as unsupported across adapters.
+
+---
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

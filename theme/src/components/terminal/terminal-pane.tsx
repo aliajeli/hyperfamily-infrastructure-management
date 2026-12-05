@@ -1,0 +1,383 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Terminal as XTerm } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
+import '@xterm/xterm/css/xterm.css';
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconChevronDown,
+  IconClipboardCopy,
+  IconEraser,
+  IconSearch,
+  IconX,
+} from '@tabler/icons-react';
+import { api, type TerminalSession } from '@/lib/api';
+import { cn } from '@/lib/utils';
+
+/**
+ * One terminal pane: an xterm.js view onto a backend session over a websocket.
+ *
+ * The browser never holds a credential. It opens a session by id, the backend
+ * attaches that id to the process it already owns, and the socket is authorised by
+ * the session cookie during the upgrade. A dropped socket therefore loses nothing:
+ * the process keeps running, the backend keeps the scrollback, and a reconnect
+ * replays it.
+ */
+
+export type TerminalTheme = 'midnight' | 'carbon' | 'light';
+
+const THEMES: Record<TerminalTheme, { label: string; background: string; foreground: string; palette: string[] }> = {
+  midnight: {
+    label: 'Midnight',
+    background: '#0b1120',
+    foreground: '#e8eef7',
+    palette: ['#0b1120', '#f87171', '#34d399', '#fbbf24', '#60a5fa', '#c084fc', '#22d3ee', '#cbd5e1'],
+  },
+  carbon: {
+    label: 'Carbon',
+    background: '#111111',
+    foreground: '#e5e5e5',
+    palette: ['#111111', '#ff6b6b', '#51cf66', '#ffd43b', '#4dabf7', '#b197fc', '#22b8cf', '#d4d4d4'],
+  },
+  light: {
+    label: 'Paper',
+    background: '#f8fafc',
+    foreground: '#0f172a',
+    palette: ['#0f172a', '#b91c1c', '#15803d', '#b45309', '#1d4ed8', '#7e22ce', '#0e7490', '#334155'],
+  },
+};
+
+const xtermTheme = (theme: TerminalTheme) => {
+  const chosen = THEMES[theme];
+  const [black, red, green, yellow, blue, magenta, cyan, white] = chosen.palette;
+  return {
+    background: chosen.background,
+    foreground: chosen.foreground,
+    cursor: chosen.foreground,
+    selectionBackground: '#38bdf855',
+    black, red, green, yellow, blue, magenta, cyan, white,
+    brightBlack: '#64748b', brightRed: '#fb7185', brightGreen: '#4ade80', brightYellow: '#facc15',
+    brightBlue: '#93c5fd', brightMagenta: '#d8b4fe', brightCyan: '#67e8f9', brightWhite: '#f8fafc',
+  };
+};
+
+type Props = {
+  session: TerminalSession;
+  active: boolean;
+  theme: TerminalTheme;
+  fontSize: number;
+  onClose: () => void;
+  onFocus: () => void;
+  reconnectToken: number;
+};
+
+export function TerminalPane({ session, active, theme, fontSize, onClose, onFocus, reconnectToken }: Props) {
+  const holder = useRef<HTMLDivElement | null>(null);
+  const terminal = useRef<XTerm | null>(null);
+  const fit = useRef<FitAddon | null>(null);
+  const search = useRef<SearchAddon | null>(null);
+  const socket = useRef<WebSocket | null>(null);
+  const [state, setState] = useState<'connecting' | 'open' | 'closed' | 'failed'>(
+    session.status === 'open' ? 'connecting' : 'failed',
+  );
+  const [reason, setReason] = useState(session.closeReason);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  const write = useCallback((text: string) => {
+    terminal.current?.write(text);
+  }, []);
+
+  /* Create the terminal once; theme and font changes are applied in place so the
+     scrollback survives a settings change. */
+  useEffect(() => {
+    if (!holder.current) return;
+    const term = new XTerm({
+      cursorBlink: true,
+      fontSize,
+      fontFamily: "'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+      scrollback: 5000,
+      allowProposedApi: true,
+      theme: xtermTheme(theme),
+      convertEol: false,
+      macOptionIsMeta: true,
+    });
+    const fitAddon = new FitAddon();
+    const searchAddon = new SearchAddon();
+    term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
+    term.open(holder.current);
+    fitAddon.fit();
+    terminal.current = term;
+    fit.current = fitAddon;
+    search.current = searchAddon;
+    if (session.status !== 'open' && session.closeReason) {
+      term.writeln(`\x1b[31m${session.closeReason}\x1b[0m`);
+    }
+
+    const disposable = term.onData((data) => {
+      const current = socket.current;
+      if (current && current.readyState === WebSocket.OPEN) {
+        current.send(JSON.stringify({ type: 'input', data }));
+      }
+    });
+
+    const observer = new ResizeObserver(() => {
+      try {
+        fitAddon.fit();
+      } catch {
+        // A hidden pane has no measurable size; the next show fits it again.
+      }
+    });
+    observer.observe(holder.current);
+
+    return () => {
+      observer.disconnect();
+      disposable.dispose();
+      term.dispose();
+      terminal.current = null;
+    };
+    // The terminal instance is created once per pane; `fontSize` and `theme` are
+    // applied by the effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const term = terminal.current;
+    if (!term) return;
+    term.options.fontSize = fontSize;
+    term.options.theme = xtermTheme(theme);
+    try {
+      fit.current?.fit();
+    } catch {
+      // ignore
+    }
+  }, [fontSize, theme]);
+
+  /* Connect, and reconnect with backoff while the pane is open. */
+  useEffect(() => {
+    if (session.status !== 'open') {
+      setState('failed');
+      return;
+    }
+    let cancelled = false;
+    let retry: number | undefined;
+
+    const connect = () => {
+      if (cancelled) return;
+      setState('connecting');
+      const ws = new WebSocket(api.terminal.socketUrl(session.id));
+      socket.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) return;
+        setState('open');
+        const term = terminal.current;
+        if (term) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      };
+      ws.onmessage = (event) => {
+        let message: { type?: string; data?: string; message?: string; replay?: boolean; reason?: string; status?: string };
+        try {
+          message = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (message.type === 'data' && typeof message.data === 'string') {
+          // A replay replaces the screen rather than appending to it, because the
+          // local buffer may already hold a partial copy of the same output.
+          if (message.replay) write('\x1b[2J\x1b[H' + message.data);
+          else write(message.data);
+        } else if (message.type === 'error' && message.message) {
+          write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
+        } else if (message.type === 'exit') {
+          setState('closed');
+          setReason(message.reason ?? '');
+          write(`\r\n\x1b[90m[session closed${message.reason ? `: ${message.reason}` : ''}]\x1b[0m\r\n`);
+        }
+      };
+      ws.onclose = () => {
+        if (cancelled) return;
+        setState((current) => (current === 'closed' ? current : 'connecting'));
+        // The session may still exist; retry a few times with backoff.
+        retry = window.setTimeout(() => setAttempt((value) => value + 1), 1500);
+      };
+      ws.onerror = () => {
+        setState((current) => (current === 'closed' ? current : 'failed'));
+      };
+    };
+
+    connect();
+    return () => {
+      cancelled = true;
+      if (retry) window.clearTimeout(retry);
+      socket.current?.close();
+      socket.current = null;
+    };
+  }, [session.id, session.status, reconnectToken, attempt, write]);
+
+  /* Tell the backend the pane size after a fit, so wrapped output matches. */
+  const sendResize = useCallback(() => {
+    const term = terminal.current;
+    const ws = socket.current;
+    if (term && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    try {
+      fit.current?.fit();
+    } catch {
+      // ignore
+    }
+    sendResize();
+    terminal.current?.focus();
+  }, [active, sendResize]);
+
+  const close = () => {
+    onClose();
+  };
+
+  const actions = useMemo(
+    () => [
+      { key: 'search', label: 'Search', icon: IconSearch, run: () => setSearchOpen((value) => !value) },
+      { key: 'clear', label: 'Clear', icon: IconEraser, run: () => terminal.current?.clear() },
+      {
+        key: 'copy',
+        label: 'Copy selection',
+        icon: IconClipboardCopy,
+        run: () => {
+          const selection = terminal.current?.getSelection();
+          if (selection) void navigator.clipboard?.writeText(selection).catch(() => undefined);
+        },
+      },
+      {
+        key: 'scroll-up',
+        label: 'Scroll up',
+        icon: IconArrowUp,
+        run: () => terminal.current?.scrollPages(-1),
+      },
+      {
+        key: 'scroll-down',
+        label: 'Scroll down',
+        icon: IconArrowDown,
+        run: () => terminal.current?.scrollPages(1),
+      },
+    ],
+    [],
+  );
+
+  return (
+    <div
+      className={cn(
+        'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card',
+        active ? 'border-primary/50' : 'border-border',
+      )}
+      onMouseDown={onFocus}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-secondary/30 px-2 py-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              state === 'open' ? 'bg-success' : state === 'connecting' ? 'bg-warning' : 'bg-error',
+            )}
+            aria-hidden
+          />
+          <span className="truncate text-[11px] font-medium">{session.title}</span>
+          <span className="hidden truncate text-[10px] text-muted-foreground sm:inline">
+            {session.kind === 'local'
+              ? `${session.shell} · local`
+              : `${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}`}
+          </span>
+          {reason && state !== 'open' && (
+            <span className="truncate text-[10px] text-error" title={reason}>
+              {state === 'failed' ? 'failed' : 'closed'}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {state === 'closed' || state === 'failed' ? (
+            <button
+              type="button"
+              className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={() => {
+                setReason('');
+                setState('connecting');
+                setAttempt((value) => value + 1);
+              }}
+            >
+              {session.status === 'open' ? 'Reconnect' : 'Session ended'}
+            </button>
+          ) : null}
+          {actions.map((action) => (
+            <button
+              key={action.key}
+              type="button"
+              title={action.label}
+              aria-label={action.label}
+              className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={action.run}
+            >
+              <action.icon className="size-3.5" />
+            </button>
+          ))}
+          <button
+            type="button"
+            title="Close pane"
+            aria-label="Close pane"
+            className="rounded p-1 text-muted-foreground hover:bg-error/15 hover:text-error"
+            onClick={close}
+          >
+            <IconX className="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {searchOpen && (
+        <div className="flex items-center gap-1 border-b border-border/70 bg-secondary/20 px-2 py-1">
+          <input
+            autoFocus
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              search.current?.findNext(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                if (event.shiftKey) search.current?.findPrevious(query);
+                else search.current?.findNext(query);
+              }
+              if (event.key === 'Escape') setSearchOpen(false);
+              event.stopPropagation();
+            }}
+            placeholder="Find in scrollback…"
+            className="h-7 flex-1 rounded border border-border bg-input px-2 text-[11px] outline-none focus:border-primary/60"
+          />
+          <button type="button" className="rounded p-1 hover:bg-accent" aria-label="Previous match" onClick={() => search.current?.findPrevious(query)}>
+            <IconArrowUp className="size-3.5" />
+          </button>
+          <button type="button" className="rounded p-1 hover:bg-accent" aria-label="Next match" onClick={() => search.current?.findNext(query)}>
+            <IconChevronDown className="size-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={holder} className="absolute inset-0 p-1" />
+        {state === 'connecting' && (
+          <div className="pointer-events-none absolute right-2 top-2 rounded bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            connecting…
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export const TERMINAL_THEMES = Object.entries(THEMES).map(([id, value]) => ({ id: id as TerminalTheme, label: value.label }));

@@ -1,5 +1,99 @@
 # Changelog
 
+## 1.1.0 — Switch Manager and an integrated terminal
+
+`1.1.0` adds the two pieces 1.0.0 did not have: a Switch Manager that reads a
+registered switch over SSH and can change its ports, and a terminal that is a
+real session rather than a preview.
+
+### Switch Manager
+
+- **A switch list grouped by branch**, with search, branch filter and sorting.
+  Every row is a switch already registered in the inventory; nothing is
+  discovered or invented. Port counts come from the device once it has been read,
+  and from the operator's own port rows before that — the row says which.
+- **A details page per switch** with the header, the four stat cards (total,
+  connected, disconnected, PoE), and the six tabs: Port map, Port list, VLANs,
+  Statistics, Settings, Activity.
+- **The port map is generated** from the identifiers the device reported, grouped
+  by the module or stack they belong to, so an 8-port, 24-port or 48-port switch
+  with or without uplinks all read correctly. It is a logical grid, not a
+  photograph of a model.
+- **Selection works the way an operator expects**: click, Ctrl/Cmd-click,
+  Shift-click over the visible order, and a right-click that either acts on the
+  selection it landed in or replaces it. The same model drives the map and the
+  list, and the count is always shown with a way to clear it.
+- **Every change is previewed as its exact command list**, confirmed, executed,
+  and then **verified by reading the device again**. A command the CLI accepted
+  that did not change the state is reported as a failure, not a success. A bulk
+  change reports each port separately.
+- **Nothing unsupported is offered.** Capabilities are measured when the device is
+  read, and an action the adapter cannot build is shown as unavailable with the
+  reason instead of failing after a confirmation.
+
+### Vendor adapters
+
+`cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`, `aruba_os`,
+`mikrotik_routeros`, and a `generic` adapter that claims nothing beyond reading
+the running configuration. Detection uses the device's own banner, an explicit
+vendor choice never falls back silently, and a write command exists only where the
+adapter has a template for it. The output parsers are tested against captured
+output shapes, including the awkward ones: a description containing spaces, a
+port list where 10 must sort after 2, and a table with no separator line.
+
+### Integrated terminal
+
+- **SSH sessions to registered switches** using the stored credentials: the
+  browser never receives a password, and the session is opened by device id.
+- **A local shell** (PowerShell, Command Prompt, or a POSIX shell) through a real
+  pseudo-terminal — a real shell, not a simulation — but only when the
+  installation enables it *and* lists the account.
+- **Tabs, split view, resizable panes, search, copy, clear, scrollback, font size,
+  themes and full screen.** Sessions are a backend process, so navigating away
+  does not close one; a reconnect replays the scrollback the server kept.
+- **The websocket is authenticated during the upgrade**: the session cookie is
+  validated and the `Origin` header must match the request host before a terminal
+  object is reachable at all.
+
+### Credentials and security
+
+- Per-switch username, password, SSH port, protocol and vendor, stored with
+  AES-256-GCM (the same helper the camera credentials use) and never returned by
+  any endpoint, not even to an administrator.
+- **SSH host keys are pinned** on first use and a different key is refused. There
+  is no setting that skips the check; an operator can only clear the pin when the
+  device was replaced.
+- Every session is recorded to a server-side audit log under a file mode of 0600,
+  a session cannot be attached to by another account, and a session left open by a
+  restart is closed with that reason at the next start.
+
+### Database
+
+Migration `0011_switch_manager` adds `device_credentials`, `device_capabilities`,
+`switch_interfaces`, `switch_vlans`, `interface_snapshots`, `switch_operations`,
+`config_backups`, `command_library`, `command_snippets` and `terminal_sessions`,
+with indexes on device/time and interface/time. The operator's `device_ports` rows
+are never overwritten by a probe: the device's own view is stored next to them.
+
+### Host binding
+
+Loopback remains the default. A LAN address is now possible, but only as an
+explicit operator decision (`HYPERFAMILY_ALLOW_LAN=1` plus a named address, never
+a wildcard), because it changes who can reach the API. There is still no TLS in
+this build, which is why the default did not change.
+
+### Verified
+
+- 255 unit tests (one Windows-only scheduler test is skipped on other platforms)
+  and 3 HTTP integration tests, all passing.
+- The adapter, selection, SSH lifecycle, preview/confirm/verify, credential
+  sealing, host-key pinning, websocket authorization and local-shell authorization
+  paths are covered.
+- **No physical switch, Windows host or ConPTY was exercised here.** Every SSH path
+  is tested against a mock SSH server that speaks the real protocol and returns
+  recorded CLI output; the vendor syntax and parsers are therefore verified
+  against fixtures, not against hardware.
+
 ## 1.0.0 — First production release
 
 `1.0.0` is the first release promoted to `main`. It contains everything from

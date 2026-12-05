@@ -4,6 +4,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { Sidebar } from '@/components/layout/sidebar';
 import { Header } from '@/components/layout/header';
 import { ConsoleProvider } from '@/state/console-provider';
+import { TerminalProvider } from '@/state/terminal-provider';
 import { useConsole } from '@/state/use-console';
 import { DashboardView } from '@/views/dashboard-view';
 import { BranchesView } from '@/views/branches-view';
@@ -14,7 +15,11 @@ import { SwitchPortsView } from '@/views/switch-ports-view';
 import { MonitoringView } from '@/views/monitoring-view';
 import { SettingsView } from '@/views/settings-view';
 import { CamerasView } from '@/views/cameras-view';
-import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, ReportsView, TerminalView, TopologyView } from '@/views/operations-views';
+import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, ReportsView, TopologyView } from '@/views/operations-views';
+import { SwitchManagerView } from '@/views/switch-manager-view';
+import { SwitchDetailsView } from '@/views/switch-details-view';
+import { TerminalView } from '@/views/terminal-view';
+import { TerminalPanel, TerminalLauncher } from '@/components/terminal/terminal-panel';
 import { cn } from '@/lib/utils';
 
 type Theme = 'dark' | 'light';
@@ -25,6 +30,8 @@ function pageTitle(page: string): string {
     : page === 'DeviceEditor' ? 'Device editor'
     : page === 'SwitchPorts' ? 'Switch ports'
     : page === 'Branch' ? 'Branch details'
+    : page === 'SwitchManager' ? 'Switch Manager'
+    : page === 'SwitchDetails' ? 'Switch details'
     : page === 'RemoteDesktop' ? 'Remote desktop'
     : page === 'HelpCenter' ? 'Help centre'
     : page;
@@ -50,6 +57,7 @@ function Shell() {
 
   const navId = route.page === 'Branch' || route.page === 'BranchEditor' ? 'Branches'
     : route.page === 'DeviceEditor' || route.page === 'SwitchPorts' ? 'Devices'
+    : route.page === 'SwitchDetails' ? 'SwitchManager'
     : route.page === 'Notifications' ? 'Notifications'
     : route.page;
 
@@ -69,6 +77,8 @@ function Shell() {
       case 'Reports': return <ReportsView />;
       case 'Notifications': return <NotificationsView />;
       case 'Settings': return <SettingsView />;
+      case 'SwitchManager': return <SwitchManagerView />;
+      case 'SwitchDetails': return <SwitchDetailsView deviceId={route.deviceId} tab={route.tab} />;
       case 'Terminal': return <TerminalView />;
       case 'RemoteDesktop': return <RemoteDesktopView />;
       case 'HelpCenter': return <HelpCenterView />;
@@ -103,6 +113,8 @@ function Shell() {
           )}
           {view}
         </main>
+        <TerminalPanel />
+        <TerminalLauncher />
         {console.notice && (
           <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg" role="status">
             {console.notice}
@@ -117,7 +129,9 @@ export function App({ user, onSignOut }: { user: string; onSignOut: () => void }
   return (
     <TooltipProvider delayDuration={200}>
       <ConsoleProvider user={user} onSignOut={onSignOut}>
-        <Shell />
+        <TerminalProvider>
+          <Shell />
+        </TerminalProvider>
       </ConsoleProvider>
     </TooltipProvider>
   );
