@@ -1,5 +1,199 @@
 # Changelog
 
+## 1.1.0 — Switch Manager and an integrated terminal
+
+`1.1.0` adds the two pieces 1.0.0 did not have: a Switch Manager that reads a
+registered switch over SSH and can change its ports, and a terminal that is a
+real session rather than a preview.
+
+### Switch Manager
+
+- **A switch list grouped by branch**, with search, branch filter and sorting.
+  Every row is a switch already registered in the inventory; nothing is
+  discovered or invented. Port counts come from the device once it has been read,
+  and from the operator's own port rows before that — the row says which.
+- **A details page per switch** with the header, the four stat cards (total,
+  connected, disconnected, PoE), and the six tabs: Port map, Port list, VLANs,
+  Statistics, Settings, Activity.
+- **The port map is generated** from the identifiers the device reported, grouped
+  by the module or stack they belong to, so an 8-port, 24-port or 48-port switch
+  with or without uplinks all read correctly. It is a logical grid, not a
+  photograph of a model.
+- **Selection works the way an operator expects**: click, Ctrl/Cmd-click,
+  Shift-click over the visible order, and a right-click that either acts on the
+  selection it landed in or replaces it. The same model drives the map and the
+  list, and the count is always shown with a way to clear it.
+- **Every change is previewed as its exact command list**, confirmed, executed,
+  and then **verified by reading the device again**. A command the CLI accepted
+  that did not change the state is reported as a failure, not a success. A bulk
+  change reports each port separately.
+- **Nothing unsupported is offered.** Capabilities are measured when the device is
+  read, and an action the adapter cannot build is shown as unavailable with the
+  reason instead of failing after a confirmation.
+
+### Vendor adapters
+
+`cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`, `aruba_os`,
+`mikrotik_routeros`, and a `generic` adapter that claims nothing beyond reading
+the running configuration. Detection uses the device's own banner, an explicit
+vendor choice never falls back silently, and a write command exists only where the
+adapter has a template for it. The output parsers are tested against captured
+output shapes, including the awkward ones: a description containing spaces, a
+port list where 10 must sort after 2, and a table with no separator line.
+
+### Integrated terminal
+
+- **SSH sessions to registered switches** using the stored credentials: the
+  browser never receives a password, and the session is opened by device id.
+- **A local shell** (PowerShell, Command Prompt, or a POSIX shell) through a real
+  pseudo-terminal — a real shell, not a simulation — but only when the
+  installation enables it *and* lists the account.
+- **Tabs, split view, resizable panes, search, copy, clear, scrollback, font size,
+  themes and full screen.** Sessions are a backend process, so navigating away
+  does not close one; a reconnect replays the scrollback the server kept.
+- **The websocket is authenticated during the upgrade**: the session cookie is
+  validated and the `Origin` header must match the request host before a terminal
+  object is reachable at all.
+
+### Credentials and security
+
+- Per-switch username, password, SSH port, protocol and vendor, stored with
+  AES-256-GCM (the same helper the camera credentials use) and never returned by
+  any endpoint, not even to an administrator.
+- **SSH host keys are pinned** on first use and a different key is refused. There
+  is no setting that skips the check; an operator can only clear the pin when the
+  device was replaced.
+- Every session is recorded to a server-side audit log under a file mode of 0600,
+  a session cannot be attached to by another account, and a session left open by a
+  restart is closed with that reason at the next start.
+
+### Database
+
+Migration `0011_switch_manager` adds `device_credentials`, `device_capabilities`,
+`switch_interfaces`, `switch_vlans`, `interface_snapshots`, `switch_operations`,
+`config_backups`, `command_library`, `command_snippets` and `terminal_sessions`,
+with indexes on device/time and interface/time. The operator's `device_ports` rows
+are never overwritten by a probe: the device's own view is stored next to them.
+
+### Host binding
+
+Loopback remains the default. A LAN address is now possible, but only as an
+explicit operator decision (`HYPERFAMILY_ALLOW_LAN=1` plus a named address, never
+a wildcard), because it changes who can reach the API. There is still no TLS in
+this build, which is why the default did not change.
+
+### Verified
+
+- 255 unit tests (one Windows-only scheduler test is skipped on other platforms)
+  and 3 HTTP integration tests, all passing.
+- The adapter, selection, SSH lifecycle, preview/confirm/verify, credential
+  sealing, host-key pinning, websocket authorization and local-shell authorization
+  paths are covered.
+- **No physical switch, Windows host or ConPTY was exercised here.** Every SSH path
+  is tested against a mock SSH server that speaks the real protocol and returns
+  recorded CLI output; the vendor syntax and parsers are therefore verified
+  against fixtures, not against hardware.
+
+## 1.0.0 — First production release
+
+`1.0.0` is the first release promoted to `main`. It contains everything from
+`0.9.0` — switch ports defined by hand or read over SNMP, and the Updates page
+fixed so it can actually check, download and install — promoted to the stable
+channel after passing both CI validation suites on a real Windows runner.
+
+### What 1.0.0 means for this installation
+
+- **The stable channel now exists.** Until now only develop and beta
+  prereleases had ever been published, so `main` had no release and nothing to
+  diff against. `v1.0.0` publishes the installer, the full update package, an
+  incremental package built against the newest beta payload, and
+  `SHA256SUMS.txt`.
+- **Updates from `1.0.0` onward are incremental.** The next stable release is
+  built against this payload, so a workstation on `v1.0.0` receives the changed
+  files only.
+- **Everything below is unchanged and already documented** in `0.9.0`: measured
+  device status, the release channels that publish themselves, cameras, the
+  resumable updater, and switch ports by hand or over SNMP.
+
+### A first stable release no longer fails on its own guard
+
+The stable-release guard asked GitHub whether `v1.0.0` already existed. For a
+brand-new version the honest answer is a 404, and that is precisely the case the
+guard has to allow — but GitHub's `pwsh` wrapper ends every step with
+`exit $LASTEXITCODE`, so the failed lookup left the step exiting with 1 and the
+job died before the installer was even compiled. It could only ever have worked
+on a second attempt.
+
+The step now captures the lookup's output and exit code explicitly, reports what
+it found, exits 0 once the guard has decided, and still **refuses to republish**
+a version already published from another commit — the one case that must stop a
+release.
+
+### Supported and verified at 1.0.0
+
+- 165 backend unit tests, 2 HTTP integration tests, and both CI validation suites
+  green on Ubuntu and Windows.
+- Windows Service validation registers and runs the update helper through Task
+  Scheduler, installs an immutable release, rejects a deliberately broken
+  upgrade, and verifies the rollback.
+
+## 0.9.0 — Switch ports, by hand or from the switch, and an Updates page you can use
+
+### Switch ports can be defined
+
+The `device_ports` table has existed since the first schema, and the API could
+already create a port — but nothing in the console could reach it, so a switch's
+ports could not be defined at all. There is now a **Ports** action on every
+device of type *Switch*, and two ways to fill it in.
+
+**1. Enter them by hand.** Port number (1–4096), label, VLAN (1–4094), status
+and a free-text note. This is the path for a patch panel: the label and the note
+are facts about the building, not about the switch.
+
+**2. Read them from the switch over SNMP.** One request per switch reads the
+interface table with SNMPv2c and shows the port name, link state and access VLAN.
+Details that matter:
+
+- **`ifAlias` beats `ifDescr`.** On a real switch the operator's own description
+  is the useful name; `GigabitEthernet0/1/1` is what is left when nobody named it.
+- **Only physical interfaces.** `ifType` 6 (`ethernetCsmacd`) is kept; loopback,
+  VLAN and tunnel pseudo-interfaces are excluded, because listing `Vlan1` as a
+  patch-panel port is misleading.
+- **The VLAN is the real one.** `dot1qPvid` (Q-BRIDGE-MIB) is read, because an
+  unnamed interface is not necessarily untagged on VLAN 1.
+- **A manual port is never destroyed.** A port typed in by an operator keeps its
+  label and note; a query only refreshes its measured status and VLAN. A port the
+  switch no longer reports is removed only if a query recorded it in the first
+  place.
+- **A failed query writes nothing.** A timeout, a wrong community string or an
+  unreachable switch leaves the inventory exactly as it was, and the failure is
+  reported as the thing that actually went wrong — timeout, unreachable,
+  authorization error, or a `noSuchName` for a single OID.
+- **The community string is not stored.** It is used for that one request and is
+  not written to the database, the log or browser storage. The SNMP UDP port is
+  configurable for switches that do not use 161.
+
+The SNMP client is hand-written against `node:dgram` rather than added as a
+dependency: it needs one PDU type, and a second vendored module inside a 54 MB
+installer is not worth it. It is a real BER encoder and decoder, tested by
+building and parsing actual packets.
+
+### The Updates page no longer reloads in a loop
+
+After an installation the helper records `completed` in the status file, and
+nothing ever cleared it. Every visit to the Updates page therefore read a
+finished installation, showed **“Installed — reloading”**, and reloaded itself —
+and the “already reloaded” marker lived in memory, which the reload discarded. The
+loop repeated indefinitely and the operator could not reach Check or Download.
+
+Three changes break it: the service now clears the notice when the page
+acknowledges it (`POST /api/v1/updates/acknowledge`) and falls back to `idle`
+with the installed version as its message; the “already reloaded for this
+version” marker is kept in `localStorage`, so it survives the reload; and a
+reload happens at most once per installed version. A stale `completed` state
+found on first load is acknowledged immediately, so an installation that finished
+while the tab was closed no longer traps the page.
+
 ## 0.8.1 — Updates that download, resume, install and prefer the delta
 
 Three update failures were reported: *sometimes it does not download*,

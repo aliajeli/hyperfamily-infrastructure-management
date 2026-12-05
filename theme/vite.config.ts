@@ -19,7 +19,11 @@ export default defineConfig({
     port: 5273,
     allowedHosts: true,
     proxy: {
-      '/api': { target: 'http://127.0.0.1:4317', changeOrigin: false },
+      // `ws: true` is required for the terminal: the terminal socket shares the
+      // /api prefix, and without it the dev server answers the upgrade with a 404
+      // while production (same origin, no proxy) would work — a difference that
+      // would only show up in development.
+      '/api': { target: 'http://127.0.0.1:4317', changeOrigin: false, ws: true },
       '/health': { target: 'http://127.0.0.1:4317', changeOrigin: false },
     },
   },

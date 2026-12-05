@@ -86,6 +86,31 @@ export function recoverPersistedUpdate(state: State, helperIsRunning: boolean, n
   return state;
 }
 
+/**
+ * A finished installation is a one-shot notice, not a persistent state.
+ *
+ * The helper writes `completed` to the status file. Nothing used to clear it, so
+ * the console saw "Installed — reloading" on every single visit to the Updates
+ * page and reloaded itself in a loop, which also hid the Check/Download buttons
+ * the operator needed. The status is now acknowledged once (and is always
+ * acknowledged when the page asks for it after the reload), then falls back to
+ * `idle` so the page is usable again.
+ */
+export function acknowledgeCompleted(state: State, acknowledgedAt?: string): State {
+  if (state.state !== 'completed') return state;
+  return {
+    state: 'idle',
+    channel: state.channel,
+    version: state.version,
+    packageType: state.packageType,
+    baseVersion: state.baseVersion,
+    releaseUrl: state.releaseUrl,
+    message: 'Update ' + (state.version ?? '') + ' is installed. This build is now the running version.',
+    percent: 100,
+    updatedAt: acknowledgedAt ?? new Date().toISOString(),
+  };
+}
+
 export function resolveHelperExitState(state: State, exitCode: number | null): State {
   if (state.state !== 'installing') return state;
   const detail = exitCode === null ? 'without an exit code' : 'with exit code ' + exitCode;
@@ -236,6 +261,18 @@ export class UpdatesService {
       downloadedPath: destination, deltaFallback, downloadAttempt: 0, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
       helperPid: undefined });
     void this.download(selected, manifestAsset, release.tag_name, channel, release.html_url, destination);
+    return this.publicStatus();
+  }
+
+  /**
+   * Called by the console after it has shown (and reloaded for) a finished
+   * installation, so the next visit starts from a usable page.
+   */
+  acknowledge() {
+    this.refreshPersistedState();
+    if (this.state.state === 'completed') {
+      this.set(acknowledgeCompleted(this.state) as never);
+    }
     return this.publicStatus();
   }
 

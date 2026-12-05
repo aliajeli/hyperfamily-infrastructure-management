@@ -1,0 +1,263 @@
+import { Client, type ConnectConfig } from 'ssh2';
+import type { Socket } from 'node:net';
+
+/**
+ * Minimal SSH transport used by the switch adapters and the terminal.
+ *
+ * Two rules are enforced here rather than in the callers:
+ *
+ *  1. A password never travels further than this module. It is handed to ssh2
+ *     and dropped; it is not attached to errors, logs or returned objects.
+ *  2. Host keys are verified. A device with a pinned key must present exactly
+ *     that key; a device without one is only accepted when the caller explicitly
+ *     allowed a first-time (trust-on-first-use) connection, and the key is then
+ *     reported back so it can be pinned. There is no switch to skip this.
+ */
+
+export type HostKey = { algorithm: string; base64: string };
+
+export type SshTarget = {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  /** The pinned key, or null for a first-time connection. */
+  hostKey: HostKey | null;
+};
+
+export type ExecResult = { output: string; exitCode: number | null };
+
+export type SshSession = {
+  /** The key the device actually presented. Null when verification was bypassed by ssh2 itself. */
+  hostKey: HostKey | null;
+  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
+  /** Raw channel for an interactive terminal. */
+  shell(columns: number, rows: number): Promise<SshShellChannel>;
+  close(): void;
+};
+
+export type SshShellChannel = {
+  write(data: string): void;
+  resize(columns: number, rows: number): void;
+  onData(handler: (chunk: string) => void): void;
+  onClose(handler: (reason: string) => void): void;
+  close(): void;
+};
+
+export class SshError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'auth' | 'hostkey' | 'network' | 'timeout' | 'protocol' | 'closed',
+  ) {
+    super(message);
+    this.name = 'SshError';
+  }
+}
+
+/**
+ * The algorithm name of a raw SSH host key blob. The blob starts with a
+ * length-prefixed string holding its own name, which is exactly what ssh-keyscan
+ * prints, so a pinned key can be compared without knowing the algorithm up front.
+ */
+export function keyAlgorithm(blob: Buffer): string {
+  if (blob.length < 4) return '';
+  const length = blob.readUInt32BE(0);
+  if (length <= 0 || length > 64 || blob.length < 4 + length) return '';
+  return blob.subarray(4, 4 + length).toString('ascii');
+}
+
+export function toHostKey(blob: Buffer): HostKey {
+  return { algorithm: keyAlgorithm(blob), base64: blob.toString('base64') };
+}
+
+/** Map an ssh2 failure onto the classifications the API and the UI report. */
+export function classifySshError(error: Error & { level?: string; code?: string }): SshError {
+  const message = error.message || '';
+  const level = error.level ?? '';
+  // ssh2 reports the failing authentication methods in a separate field, and its
+  // message ("All configured authentication methods failed") says nothing about
+  // why. The reason is only useful if it is kept.
+  const attempts = (error as Error & { errors?: { message?: string; level?: string }[] }).errors ?? [];
+  const detail = attempts.map((attempt) => attempt.message ?? '').filter(Boolean).join(' ');
+  const failedMethods = (error as Error & { methods?: string[] }).methods ?? [];
+  if (
+    attempts.some((attempt) => attempt.level === 'client-authentication') ||
+    /authentication|permission denied/i.test(message + ' ' + detail) ||
+    level === 'client-authentication' ||
+    failedMethods.length > 0
+  ) {
+    return new SshError('The device rejected the stored username or password.', 'auth');
+  }
+  if (level === 'client-timeout') {
+    return new SshError('The device did not answer in time.', 'timeout');
+  }
+  if (error.code === 'ECONNREFUSED' || /ECONNREFUSED/.test(message)) {
+    return new SshError('Nothing is listening on that address and port.', 'network');
+  }
+  if (error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH' || /ENOTFOUND|EAI_AGAIN/.test(String(error.code ?? ''))) {
+    return new SshError('The device address is not reachable from this host.', 'network');
+  }
+  if (/handshake|protocol|kex/i.test(message)) {
+    return new SshError('SSH negotiation failed; the device does not accept this client configuration.', 'protocol');
+  }
+  return new SshError(message ? 'SSH connection failed: ' + message : 'SSH connection failed.', 'network');
+}
+
+export type OpenSshOptions = SshTarget & {
+  /** Permit a connection whose key is not pinned yet. The key is then returned. */
+  allowFirstUse?: boolean;
+  readyTimeoutMs?: number;
+};
+
+/**
+ * Connect and authenticate. Resolves only once the session is usable, so a
+ * caller never runs a command against a half-open connection.
+ */
+export function openSshSession(options: OpenSshOptions): Promise<SshSession> {
+  const readyTimeout = options.readyTimeoutMs ?? 15_000;
+  const configured = Boolean(options.hostKey?.base64);
+
+  return new Promise<SshSession>((resolve, reject) => {
+    const client = new Client();
+    let settled = false;
+    let presented: HostKey | null = null;
+
+    const fail = (error: SshError) => {
+      if (settled) return;
+      settled = true;
+      client.end();
+      reject(error);
+    };
+
+    const config: ConnectConfig = {
+      host: options.host,
+      port: options.port,
+      username: options.username,
+      password: options.password,
+      readyTimeout,
+      // Network equipment very often offers only keyboard-interactive with the
+      // same password; ssh2 does not fall back on its own.
+      tryKeyboard: true,
+      keepaliveInterval: 30_000,
+      hostVerifier: (blob: Buffer) => {
+        const key = toHostKey(blob);
+        presented = key;
+        if (!configured) {
+          if (!options.allowFirstUse) {
+            fail(new SshError('This device has no pinned host key. Approve the key before connecting.', 'hostkey'));
+            return false;
+          }
+          return true;
+        }
+        if (key.base64 === options.hostKey?.base64) return true;
+        fail(
+          new SshError(
+            'The SSH host key does not match the key pinned for this device. The connection was refused.',
+            'hostkey',
+          ),
+        );
+        return false;
+      },
+    };
+
+    client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+      finish(prompts.map(() => options.password));
+    });
+    client.on('error', (error: Error & { level?: string; code?: string }) => fail(classifySshError(error)));
+    client.on('ready', () => {
+      if (settled) {
+        client.end();
+        return;
+      }
+      settled = true;
+      resolve({
+        hostKey: presented,
+        exec: (command, timeoutMs = 20_000) => execOn(client, command, timeoutMs),
+        shell: (columns, rows) => openShell(client, columns, rows),
+        close: () => client.end(),
+      });
+    });
+    try {
+      client.connect(config);
+    } catch (error) {
+      fail(classifySshError(error as Error));
+    }
+  });
+}
+
+function execOn(client: Client, command: string, timeoutMs: number): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let exitCode: number | null = null;
+    let finished = false;
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      reject(new SshError('The device did not answer the command in time.', 'timeout'));
+    }, timeoutMs);
+
+    client.exec(command, (error, channel) => {
+      if (error) {
+        clearTimeout(timer);
+        finished = true;
+        reject(classifySshError(error));
+        return;
+      }
+      channel.on('data', (chunk: Buffer) => {
+        output += chunk.toString('utf8');
+        // Bound the buffer: a switch can print a megabyte of configuration and
+        // the operator only needs the head of it plus a marker that it was cut.
+        if (output.length > 512 * 1024) {
+          output = output.slice(0, 512 * 1024);
+          channel.close();
+        }
+      });
+      channel.stderr.on('data', (chunk: Buffer) => {
+        output += chunk.toString('utf8');
+      });
+      channel.on('exit', (code: number | null) => {
+        exitCode = typeof code === 'number' ? code : null;
+      });
+      channel.on('close', () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve({ output, exitCode });
+      });
+    });
+  });
+}
+
+function openShell(client: Client, columns: number, rows: number): Promise<SshShellChannel> {
+  return new Promise((resolve, reject) => {
+    client.shell({ term: 'xterm-256color', cols: columns, rows }, (error, stream) => {
+      if (error) {
+        reject(classifySshError(error));
+        return;
+      }
+      const dataHandlers: ((chunk: string) => void)[] = [];
+      const closeHandlers: ((reason: string) => void)[] = [];
+      stream.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        for (const handler of dataHandlers) handler(text);
+      });
+      stream.stderr.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        for (const handler of dataHandlers) handler(text);
+      });
+      stream.on('close', () => {
+        for (const handler of closeHandlers) handler('The device closed the session.');
+      });
+      resolve({
+        write: (data) => stream.write(data),
+        resize: (nextColumns, nextRows) => stream.setWindow(nextRows, nextColumns, 0, 0),
+        onData: (handler) => dataHandlers.push(handler),
+        onClose: (handler) => closeHandlers.push(handler),
+        close: () => stream.close(),
+      });
+    });
+  });
+}
+
+/** A socket-shaped handle kept only so a caller can drop a hung session. */
+export type ClosableSocket = Socket;

@@ -2,16 +2,24 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
+import { HostPolicyError, resolveListenHost } from './common/host-policy';
+import { SwitchManagerModule } from './switch-manager/switch-manager.module';
 import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
 
 export async function startBackend(): Promise<NestExpressApplication> {
-  const host = process.env.HYPERFAMILY_HOST ?? '127.0.0.1';
   const port = Number(process.env.HYPERFAMILY_PORT ?? 4317);
 
-  // The backend remains loopback-only; this test shell does not enable LAN access.
-  if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
-    throw new Error('Backend is restricted to loopback until LAN security gates are complete.');
+  // Loopback by default. A LAN address needs HYPERFAMILY_ALLOW_LAN=1 as well, and
+  // a wildcard is never accepted: see common/host-policy.ts for the reasoning.
+  let host: string;
+  try {
+    host = resolveListenHost(process.env).host;
+  } catch (error) {
+    if (error instanceof HostPolicyError) {
+      throw new Error(error.message);
+    }
+    throw error;
   }
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     throw new Error('HYPERFAMILY_PORT must be an integer between 1024 and 65535.');
@@ -27,6 +35,10 @@ export async function startBackend(): Promise<NestExpressApplication> {
 
   app.enableShutdownHooks();
   await app.listen(port, host);
+
+  // The terminal websocket shares the HTTP server and validates the session cookie
+  // and Origin during the upgrade, before any terminal state is reachable.
+  app.get(SwitchManagerModule).attach(app);
   return app;
 }
 

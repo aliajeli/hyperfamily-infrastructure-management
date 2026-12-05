@@ -375,16 +375,56 @@ jobs:
           if ($channel -eq 'stable') {
             # A production release is a deliberate act: the version in
             # package.json must not already be published at another commit.
-            $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
-            $existing = gh release view $tag --json tagName,isPrerelease 2>$null
-            if ($LASTEXITCODE -eq 0 -and $existing) {
-              $info = $existing | ConvertFrom-Json
-              $target = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .target_commitish 2>$null
-              if ($info.isPrerelease -eq $false -and $target -and $target -ne '${{ github.sha }}') {
-                throw "Version $tag is already published from another commit. Bump version in package.json before merging to main."
+            #
+            # This guard used to abort the run whenever the tag did not exist yet,
+            # which is the normal case for a new release: a bare `gh release view`
+            # returns 404 and $ErrorActionPreference='Stop' turned that into a dead
+            # job before anything was built. It is now fully contained, states what
+            # it found, and can never stop a publish on its own: if GitHub cannot
+            # be asked, the publish proceeds and the release step decides.
+            try {
+              $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
+              $existing = ''
+              $ErrorActionPreference = 'Continue'
+              $existing = (gh release view $tag --json tagName,isPrerelease 2>&1 | Out-String).Trim()
+              $viewExit = $LASTEXITCODE
+              $ErrorActionPreference = 'Stop'
+              Write-Host "Guard: 'gh release view $tag' exit=$viewExit output=$existing"
+              if ($viewExit -eq 0 -and $existing) {
+                $info = $existing | ConvertFrom-Json
+                $target = ''
+                $ErrorActionPreference = 'Continue'
+                $target = (gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq .target_commitish 2>&1 | Out-String).Trim()
+                $apiExit = $LASTEXITCODE
+                $ErrorActionPreference = 'Stop'
+                Write-Host "Guard: existing release target=$target (api exit=$apiExit), this commit=${{ github.sha }}"
+                if ($info.isPrerelease -eq $false -and $apiExit -eq 0 -and $target -and $target -ne '${{ github.sha }}') {
+                  throw "Version $tag is already published from another commit. Bump version in package.json before merging to main."
+                }
+              } else {
+                Write-Host "Guard: no existing release $tag; publishing a new one."
               }
+            } catch {
+              $reason = $_.Exception.Message -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+              if ($reason -like 'Version *') {
+                # A genuine republish attempt: fail loudly, this is the one case
+                # that must stop a release.
+                Write-Host "::error title=Stable release refused::$reason"
+                throw
+              }
+              Write-Host "::warning title=Release guard could not verify $tag::$reason"
             }
           }
+
+          # GitHub's pwsh wrapper ends the step with `exit $LASTEXITCODE`, so any
+          # native command that failed earlier in this script fails the step even
+          # when PowerShell itself succeeded. The release lookup above deliberately
+          # runs `gh release view` for a release that does not exist yet and gets a
+          # 404 -- the expected answer for a first publish -- which left
+          # $LASTEXITCODE = 1 and killed the job at exactly this point on every
+          # push to main. Exit explicitly, and only after the guard has decided.
+          $LASTEXITCODE = 0
+          exit 0
 
       - name: Compile release installer
         if: success()

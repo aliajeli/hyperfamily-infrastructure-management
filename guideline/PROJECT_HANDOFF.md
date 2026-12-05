@@ -774,6 +774,88 @@ the task XML principal and the restart recovery.
 **Still requires a real workstation:** an actual end-to-end upgrade through Task
 Scheduler, and the install acceptance gate in section 7.
 
+## 6o. Switch ports and the reload loop (0.9.0)
+
+### Switch ports had a table, an endpoint and no way to reach either
+
+`device_ports` has existed since `0001_core.sql`, `POST /devices/:id/ports`
+worked, and the console had nothing. A switch's ports therefore could not be
+defined at all. `0.9.0` adds the **Ports** action and two paths into the same
+table.
+
+Both paths are required; do not "simplify" to SNMP only. The manual row is where
+the patch-panel label and note live, and no switch knows them.
+
+- **`backend/src/snmp/snmp.client.ts`** — hand-written SNMPv2c over `node:dgram`
+  with a BER encoder/decoder. Written rather than added as a dependency because
+  the installer is already 54 MB and needs one PDU type only. Tests build real
+  packets; the `int()` helper in the test file must encode full 4-byte request
+  ids or replies are rejected as "a different request" (that failure is correct
+  behaviour and cost an hour to find).
+- **`backend/src/snmp/switch-ports.service.ts`** — the coexistence rules:
+  - a `manual` row keeps its `name` and `details` for ever; a probe updates only
+    `status`, `vlan_id` and `updated_at`;
+  - a row is deleted only when `source='snmp'` and the switch no longer reports
+    it;
+  - a failed probe writes nothing, so a flaky network cannot empty the inventory;
+  - only `ifType` 6 (ethernetCsmacd) becomes a port — `Vlan1` and loopback are
+    not patch-panel ports.
+- **`ifAlias` wins over `ifDescr`** for the name, and the VLAN comes from
+  `dot1qPvid`, not from a guess that an unnamed port is VLAN 1.
+- **The community string is never stored** — per request only, absent from the
+  database, the log and browser storage.
+- `HYPERFAMILY_SNMP_PORT` (or `port` in the request) overrides 161, which is how
+  the test agent on an unprivileged port is queried.
+
+### The Updates page reloaded itself for ever
+
+The helper writes `state: completed` to `update-status.json`. Nothing cleared it,
+so each visit read a finished installation, showed *“Installed — reloading”* and
+reloaded; the "already reloaded" flag was a `useRef`, which the reload discards,
+so it looped and Check/Download were unreachable.
+
+Three independent guards now exist — keep all three:
+
+1. `POST /api/v1/updates/acknowledge` clears `completed` to `idle` and persists
+   it (`acknowledgeCompleted()` in `updates.service.ts`), so the loop is broken on
+   disk even if the tab closes;
+2. `localStorage['hf-update-reloaded-version']` survives the reload, so a reload
+   happens at most once per installed version;
+3. a stale `completed` found on first load is acknowledged immediately, so an
+   install that finished while the tab was closed does not trap the page.
+
+## 6p. Publishing to `main` for the first time (1.0.0), and why it failed three times
+
+`main` had never had a release, so the first stable publish was the first time
+this code path ran. It failed three times at **Resolve release channel and tag**,
+with every later step skipped and only `Process completed with exit code 1` as
+evidence. Two of the three fixes were aimed at the wrong layer. Recorded here so
+it is not re-diagnosed from scratch:
+
+1. **Wrong diagnosis #1 — "the 404 throws".** The guard's `gh release view` was
+   wrapped in `try`/`catch`. PowerShell never threw, so nothing changed.
+2. **Wrong diagnosis #2 — "the step hides its reason".** The step was made to
+   print exit codes and output and to downgrade failures to warnings. Still failed,
+   because the step itself was returning 1.
+3. **Actual cause — the wrapper's exit code.** GitHub's `pwsh` shell writes the
+   step to a file ending in **`exit $LASTEXITCODE`**. The guard intentionally asks
+   for `v1.0.0`, which does not exist yet, and `gh` exits 1 for a missing release.
+   PowerShell succeeded and the script reached its end, but the step exited 1.
+   `develop` and `beta` never hit this because their guards do no lookup at all.
+
+The fix is `$LASTEXITCODE = 0; exit 0` at the end of that step, after the guard
+has decided. The guard still throws for the one case that must stop a release: a
+version already published from a **different commit**.
+
+**Rule for any future pwsh step that runs a command allowed to fail:** end the
+step with an explicit `exit 0` (or a deliberate non-zero), never rely on the
+wrapper. `$ErrorActionPreference='Stop'` does not cover native exit codes, and
+`2>$null` does not reset `$LASTEXITCODE`.
+
+Result: `v1.0.0` published with five assets — installer, payload (88,459,327 B),
+delta (283,182 B, 0.3 % of the payload), `DELTA-INFO.json` and
+`SHA256SUMS.txt` — and 1.0.0 is the baseline the next stable delta is built from.
+
 ### Pull request rules
 
 `arena/* or feature -> develop -> beta -> main`, pull request **into** the branch
@@ -781,6 +863,90 @@ being promoted to. `.github/pull_request_template.md` requires the symptom, the
 verification commands with real output, the risk and the rollback.
 `.github/CODEOWNERS` covers workflows, packaging, scripts, migrations, the
 updater and the inventory service.
+
+## 6q. Switch Manager and integrated terminal (1.1.0)
+
+
+Delivered on `arena/cc9f419d-hyperfamily-infrastructure-man` from `develop`
+@ `6a792b5`. Migration `0011_switch_manager`; new backend module
+`backend/src/switch-manager/`; new console pages `/switches`, `/switches/:id` and
+`/terminal`.
+
+### What exists now
+
+- **Inventory-driven switch list.** Every row is a device already registered with
+  type `Switch`. Branches, search, sorting and port counts; the count comes from
+  the device once read (`portSource: 'device'`), from the operator's `device_ports`
+  rows before that (`'manual'`), or is zero (`'none'`). A vendor chosen explicitly
+  for the connection wins; otherwise the free-text inventory vendor is mapped
+  (`vendorFromInventory`), and an unknown vendor stays `generic` rather than
+  guessing a command set.
+- **Details page.** Header, four stat cards, six tabs (Port map, Port list, VLANs,
+  Statistics, Settings, Activity). The port map is generated from the identifiers
+  the device reported and grouped by module, so it is a logical grid, not a model
+  drawing.
+- **One selection model** (`theme/src/lib/port-selection.ts`) for the map and the
+  list: click, Ctrl/Cmd-click, Shift-click over the visible order, right-click that
+  preserves an existing selection or replaces it. Count plus a clear control are
+  always visible.
+- **Change flow.** Preview returns the exact command list, execute runs it,
+  then the service **re-reads the device** and compares. A command the CLI accepted
+  that did not change state is a failure. A bulk change reports each port.
+- **Capability gating.** Capabilities are measured on read; an action the adapter
+  cannot build is disabled with the reason rather than failing after confirmation.
+- **Adapters.** `cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`,
+  `aruba_os`, `mikrotik_routeros`, `generic` (read-only). Detection uses the
+  banner; an explicit choice never silently falls back.
+- **Credentials.** AES-256-GCM at rest (shared helper with camera credentials),
+  never returned by an endpoint. SSH host keys are pinned on first use and a
+  changed key is refused; the pin can only be cleared deliberately.
+- **Terminal.** SSH sessions per registered switch by device id (the browser never
+  receives a password) and local PTY sessions gated by
+  `HYPERFAMILY_LOCAL_SHELL=1` **and** a non-empty
+  `HYPERFAMILY_LOCAL_SHELL_ALLOW`. Tabs, split, resize, search, copy, themes,
+  full screen. Server-side audit log at mode 0600; a session belongs to the account
+  that opened it; sessions left `open` by a restart are closed at start-up with
+  that reason, so the list never shows a process that does not exist.
+- **Websocket.** The session cookie and a matching `Origin` are validated **during
+  the upgrade**. `TerminalGateway` carries `@Injectable()` — without it Nest emitted
+  no `design:paramtypes`, built the gateway with zero arguments, and every upgrade
+  was denied with a generic 401.
+- **Host binding.** `backend/src/common/host-policy.ts`: loopback by default; a LAN
+  address requires that address plus `HYPERFAMILY_ALLOW_LAN=1` exactly (not
+  `'true'`); wildcards are refused with or without the flag. No TLS is added, so the
+  default remains loopback.
+
+### Tests
+
+`tests/switch-adapters.test.cjs` 24, `tests/switch-manager.test.cjs` 42,
+`tests/switch-selection.test.cjs` 14, `tests/switch-vendor-map.test.cjs` 3,
+`tests/host-policy.test.cjs` 6, plus `tests/switch-manager-http.integration.test.cjs`
+(real HTTP through the app plus a raw websocket upgrade). Root `npm test` runs
+`backend:build`, then unit, then integration.
+
+### Not verified here — do not claim otherwise
+
+- **No physical switch.** Every SSH path runs against
+  `tests/support/mock-ssh-server.cjs`, a real SSH server returning recorded CLI
+  output. Vendor syntax and parsers are verified against fixtures, not hardware.
+  A first acceptance run on real Cisco IOS/IOS-XE, Comware, ProCurve, ArubaOS-Switch
+  and RouterOS hardware is outstanding.
+- **No Windows host and no ConPTY.** The local shell is exercised on Linux only;
+  `node-pty` on Windows and the PowerShell/`cmd.exe` spawn paths are unverified in
+  this environment.
+- **No LAN acceptance.** A LAN bind and a second-machine browser were not tested;
+  plain HTTP over LAN is a deliberate, documented, opt-in limitation.
+- Enabling a firewall rule, TLS, and a durable rate limit remain P2 work.
+
+### Known gaps
+
+- `terminal_sessions` list payload shape and activity/statistics field casing were
+  checked only through the UI/HTTP responses, not pinned by a contract test.
+- Running-config backup is implemented (`config-recorder.ts`) but no page surfaces
+  it yet.
+- MAC table is advertised as unsupported across adapters.
+
+---
 
 ## 7. Remaining work and release gates
 

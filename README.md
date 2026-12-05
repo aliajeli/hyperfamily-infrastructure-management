@@ -61,9 +61,9 @@ Three branches, three channels, one workflow (`.github/workflows/windows-service
 
 | Branch pushed | Tag | GitHub release | Updater channel |
 | --- | --- | --- | --- |
-| `develop` | `0.8.1-develop.<run_id>` | prerelease | `develop` |
-| `beta` | `0.8.1-beta.<run_id>` | prerelease | `beta` |
-| `main` | `v0.8.1` | full release | `stable` |
+| `develop` | `1.0.0-develop.<run_id>` | prerelease | `develop` |
+| `beta` | `1.0.0-beta.<run_id>` | prerelease | `beta` |
+| `main` | `v1.0.0` | full release | `stable` |
 
 - `package.json` is the single source of the semantic version. `scripts/resolve-release-tag.ps1` turns it into the channel tag; the run id keeps two builds of the same commit distinguishable.
 - `scripts/publish-release.ps1` compiles the installer, zips the full payload, builds an incremental package against the previous release on the same channel, writes `SHA256SUMS.txt` and creates or updates the release. It is idempotent: re-running the job uploads with `--clobber` instead of failing.
@@ -116,6 +116,24 @@ The installer configures the local Windows Service and opens the browser workspa
 
 The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
 
+
+## Switch ports: by hand or over SNMP
+
+A device of type **Switch** has a **Ports** page with two ways to fill it, and both write the same table.
+
+**By hand** — port number, label, VLAN, link status and a free-text note. Nothing is guessed and nothing is overwritten later.
+
+**From the switch** — one SNMPv2c query reads the interface table: name from `ifAlias` (falling back to `ifDescr`), link state from `ifOperStatus`, access VLAN from `dot1qPvid`, and speed from `ifHighSpeed`. Only physical Ethernet interfaces are listed (`ifType` 6); loopback, VLAN and tunnel pseudo-interfaces are excluded. Pseudo-interfaces such as `Vlan1` are not ports on a patch panel.
+
+The two sources coexist safely, which is the part that needed designing:
+
+- a port entered by hand keeps its label and note for ever; an SNMP query only refreshes its measured status and VLAN, because the manual row is where the patch-panel note lives and no switch knows it;
+- a port the switch stops reporting is removed only when an earlier query recorded it — a manual row is never deleted by a probe;
+- a failed query writes nothing at all, so a flaky network cannot empty the inventory. The failure says which of timeout, unreachable, rejected community string or missing OID actually happened.
+
+The SNMP community string is used for that request only. It is not stored in the database, not written to the log, and not kept in browser storage. The SNMP port defaults to 161 and is configurable per query.
+
+SNMP is implemented in `backend/src/snmp/` against Node's built-in `dgram`, with a hand-written BER codec — no extra dependency in the installer. The client is tested against real encoded packets and a real UDP agent, not only mocks.
 
 ## Browser-based update workflow
 
@@ -187,4 +205,68 @@ Add --keep-recovered only when you intentionally want to retain the isolated val
 
 The Monitoring workspace can run one ICMP echo request against each registered device management IPv4 address (up to 25 targets per run). Results are persisted per device with timestamp, measured response time when available, and a clear no-reply/error distinction. Each check is audit logged. A no-reply result is not proof that the device is offline because ICMP may be filtered.
 
-This is an on-demand, read-only probe. It does not discover hosts, scan ports, poll SNMP, connect to routers/NVRs, or change device configuration. The backend remains bound to loopback; LAN monitoring is not enabled.
+This is an on-demand, read-only probe. It does not discover hosts, scan ports, poll SNMP, connect to routers/NVRs, or change device configuration. The backend is bound to loopback unless an operator deliberately enables a LAN bind (see *Binding* below).
+
+## Switch Manager and the integrated terminal
+
+Switch Manager manages switches that are **already registered** in the device
+inventory. It does not scan a network and it never invents a device.
+
+1. Register the switch under Devices with type `Switch` and its management
+   address, then open **Switch Manager**.
+2. In **Settings**, enter the SSH username and password, the SSH port and,
+   optionally, the vendor. Leaving the vendor on *detect automatically* reads the
+   device's own banner. Leaving the password blank keeps the stored one.
+3. **Refresh** reads the device: model and version, capabilities, interfaces,
+   VLANs, and (on request) interface counters.
+4. Select ports on the map or in the list — click, Ctrl-click, Shift-click, or
+   right-click for the action menu. Every change shows its exact command list
+   before it runs, and the result is verified by reading the device again.
+
+The adapter decides what is possible. `cisco_ios`, `cisco_iosxe`, `hp_comware`,
+`hp_procurve`, `aruba_os` and `mikrotik_routeros` each implement their own command
+syntax; anything else gets a read-only adapter, so an unsupported action is never
+offered. A capability is reported as supported only after the device was read.
+
+`device_ports` (the operator's own port rows from the Switch ports page) is a
+separate record from `switch_interfaces` (what the device reported). A probe never
+overwrites the operator's data, and a manual note stays attached to its port.
+
+### Credentials
+
+Switch passwords are sealed with AES-256-GCM using the same key derivation as the
+camera credentials, and no endpoint returns them — not even to an administrator.
+The SSH host key is pinned on first connection; a device that later presents a
+different key is refused. To replace a switch at the same address, clear the pin in
+Settings.
+
+### Terminal
+
+The terminal is a real session. An SSH session is opened for a registered switch
+by id, using its stored credentials, and the browser never receives a password. A
+local shell (PowerShell, Command Prompt, or a POSIX shell) runs through a real
+pseudo-terminal and is enabled only when both of these are set:
+
+```
+HYPERFAMILY_LOCAL_SHELL=1
+HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob
+```
+
+An empty allowlist denies everyone, and the flag alone does not grant access. Every
+session is written to a server-side log with mode 0600, a session belongs to the
+account that opened it, and the websocket that carries it is authenticated during
+the upgrade (session cookie plus a matching `Origin`).
+
+### Binding
+
+The backend stays on loopback by default. To listen on a LAN address, set the
+address **and** the explicit permission:
+
+```
+HYPERFAMILY_HOST=192.168.1.10
+HYPERFAMILY_ALLOW_LAN=1
+```
+
+A wildcard address is refused, and this build still serves plain HTTP, so only do
+this on a network the operator already trusts.
+
