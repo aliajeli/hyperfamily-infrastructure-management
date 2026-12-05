@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.2 — SNMP discovery actually reads a switch
+
+Reported after 1.1.1 fixed SSH: the terminal connects, but SNMP returns nothing.
+
+### The cause: discovery sent up to 144 datagrams, one at a time
+
+Reading a switch meant one GET per column per port — `ifDescr`, `ifAlias`,
+`ifOperStatus`, `ifType`, `dot1qPvid` and `ifHighSpeed`, six columns times
+`ifNumber` — as six serial chains. On a 24-port switch that is 144 round trips
+with a 3-second timeout each, so any device that answers slowly, rate-limits or
+filters SNMP between hosts timed out part-way and the whole discovery failed,
+while a single GET from the same machine answered fine.
+
+Discovery now **walks** each column with GETBULK. A 24-port switch is a handful of
+datagrams instead of 144, and the walk stops exactly at the end of the column
+instead of wandering the MIB.
+
+Two behaviours matter for real firmware and are both tested:
+
+- A device that refuses GETBULK outright (some old firmware answers `noSuchName`
+  for the PDU type) is walked with GETNEXT instead — slower, still correct.
+- A table indexed by a string rather than by ifIndex is no longer misread: the
+  walker records the instance suffix instead of assuming the last OID arc is the
+  port number.
+
+### The saved SNMP port was ignored
+
+Discovery always sent to port 161 regardless of the port saved on the switch's
+Settings page, so a device configured for another agent port could never be read.
+The stored port is now used (request → saved → default).
+
+### Also in this release
+
+- SNMPv2 exceptions (`noSuchObject`, `noSuchInstance`, `endOfMibView`) are decoded
+  as exceptions rather than as values, so a walk can no longer invent a port.
+- The discovery timeout is 4 seconds, and a real agent that answers with an empty
+  table now says so ("answered, but no Ethernet interfaces were found") instead of
+  reporting a timeout.
+
+### Verified
+
+- 274 unit tests (273 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- The walk is proven against a real `net-snmp` agent holding a 24-port IF-MIB
+  table: 72 varbinds across three columns in about 10 ms, and a full discovery
+  through the REST API returned 24 ports with the correct 20 up / 4 down.
+- **Still not verified against a physical switch**; the agent is a real SNMP
+  implementation, but the device is not.
+
 ## 1.1.1 — SSH negotiation with older firmware, and stored SNMP/FTP settings
 
 Two fixes reported from a real installation.
