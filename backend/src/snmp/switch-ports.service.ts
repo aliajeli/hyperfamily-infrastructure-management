@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { openSecret } from '../cameras/camera-crypto';
 import { DatabaseService } from '../database/database.service';
 import { SNMP_OIDS, SnmpError, oidIndex, readTable, snmpGet, type SnmpOptions, type SnmpValue } from './snmp.client';
 
@@ -141,7 +142,7 @@ export class SwitchPortsService {
     if (!isIpv4(device.host)) {
       throw new BadRequestException('The management address of this switch is not an IPv4 address.');
     }
-    const community = this.community(input);
+    const community = this.community(input, deviceId);
     // The port is overridable so a switch on a non-standard agent port, and a
     // test agent on an unprivileged port, can both be queried.
     const options: SnmpOptions = {
@@ -316,11 +317,30 @@ export class SwitchPortsService {
   /**
    * The community string is a password: it is read from the request or the
    * stored value, never returned to the browser, and never written to the log.
+   *
+   * The stored community is set on the switch's Settings page and sealed like
+   * every other credential, so an operator who already recorded it once does not
+   * have to retype it for every discovery.
    */
-  private community(input: Input): string {
+  private community(input: Input, deviceId: string): string {
     const provided = typeof input.community === 'string' ? input.community.trim() : '';
     if (provided) return provided;
-    throw new BadRequestException('An SNMP community string is required to query the switch.');
+    const stored = this.storedCommunity(deviceId);
+    if (stored) return stored;
+    throw new BadRequestException(
+      'An SNMP community string is required to query the switch. Save it on the switch Settings page, or send it with the request.',
+    );
+  }
+
+  /** The sealed community for a device, or '' when none was saved. */
+  private storedCommunity(deviceId: string): string {
+    const row = this.db.connection
+      .prepare(
+        'SELECT snmp_community_ciphertext AS c, snmp_community_iv AS iv, snmp_community_tag AS tag FROM device_services WHERE device_id = ?',
+      )
+      .get(deviceId) as { c: string; iv: string; tag: string } | undefined;
+    if (!row?.c) return '';
+    return openSecret({ ciphertext: row.c, iv: row.iv, tag: row.tag });
   }
 
   private audit(actorId: string, action: string, entityId: string, details: Record<string, unknown>): void {

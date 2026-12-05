@@ -7,6 +7,16 @@ import { TerminalService } from './terminal.service';
 
 const PROBE_FIELDS = ['refreshStats'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
+const SERVICE_FIELDS = [
+  'snmpCommunity',
+  'snmpPort',
+  'clearSnmp',
+  'ftpUsername',
+  'ftpPassword',
+  'ftpPort',
+  'clearFtpPassword',
+] as const;
+
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
 
 const actorOf = (request: Request): { id: string; username: string } =>
@@ -58,6 +68,16 @@ export class SwitchManagerController {
   @Get('switches/:deviceId/credentials')
   credentials(@Param('deviceId') deviceId: string) {
     return this.switches.getCredentials(deviceId);
+  }
+
+  @Get('switches/:deviceId/services')
+  services(@Param('deviceId') deviceId: string) {
+    return this.switches.getServices(deviceId);
+  }
+
+  @Patch('switches/:deviceId/services')
+  saveServices(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    return this.switches.saveServices(deviceId, parseInputObject(body, SERVICE_FIELDS), actorOf(request).id);
   }
 
   @Patch('switches/:deviceId/credentials')

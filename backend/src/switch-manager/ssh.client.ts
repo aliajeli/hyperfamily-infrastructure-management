@@ -1,5 +1,6 @@
 import { Client, type ConnectConfig } from 'ssh2';
 import type { Socket } from 'node:net';
+import { switchAlgorithms } from './ssh-algorithms';
 
 /**
  * Minimal SSH transport used by the switch adapters and the terminal.
@@ -98,7 +99,16 @@ export function classifySshError(error: Error & { level?: string; code?: string 
     return new SshError('The device address is not reachable from this host.', 'network');
   }
   if (/handshake|protocol|kex/i.test(message)) {
-    return new SshError('SSH negotiation failed; the device does not accept this client configuration.', 'protocol');
+    // The device's own reason ("no matching key exchange algorithm", "no
+    // matching host key format") is the only thing that tells an operator which
+    // suite the firmware insists on, so it is kept in parentheses instead of
+    // being flattened into the generic sentence.
+    const reason = message.replace(/^Handshake failed:\s*/i, '').trim();
+    return new SshError(
+      'SSH negotiation failed; the device does not accept this client configuration.' +
+        (reason ? ` (${reason})` : ''),
+      'protocol',
+    );
   }
   return new SshError(message ? 'SSH connection failed: ' + message : 'SSH connection failed.', 'network');
 }
@@ -138,6 +148,9 @@ export function openSshSession(options: OpenSshOptions): Promise<SshSession> {
       // Network equipment very often offers only keyboard-interactive with the
       // same password; ssh2 does not fall back on its own.
       tryKeyboard: true,
+      // Offer the legacy suites old firmware insists on, after every modern one.
+      // Without this, negotiation dies before the password is ever tried.
+      algorithms: switchAlgorithms(),
       keepaliveInterval: 30_000,
       hostVerifier: (blob: Buffer) => {
         const key = toHostKey(blob);

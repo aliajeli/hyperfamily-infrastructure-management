@@ -384,6 +384,167 @@ export class SwitchManagerService {
     };
   }
 
+  /* ------------------------------------------------ SNMP and FTP services */
+
+  private serviceRow(deviceId: string):
+    | {
+        snmp_community_ciphertext: string;
+        snmp_community_iv: string;
+        snmp_community_tag: string;
+        snmp_port: number;
+        ftp_username: string;
+        ftp_password_ciphertext: string;
+        ftp_password_iv: string;
+        ftp_password_tag: string;
+        ftp_port: number;
+        updated_at: string;
+      }
+    | undefined {
+    return this.db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(deviceId) as
+      | ReturnType<SwitchManagerService['serviceRow']>
+      | undefined;
+  }
+
+  /** The SNMP community, decrypted, for a server-side read. Never returned by the API. */
+  snmpCommunity(deviceId: string): string {
+    const row = this.serviceRow(deviceId);
+    if (!row || !row.snmp_community_ciphertext) return '';
+    return openSecret({
+      ciphertext: row.snmp_community_ciphertext,
+      iv: row.snmp_community_iv,
+      tag: row.snmp_community_tag,
+    });
+  }
+
+  getServices(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const row = this.serviceRow(deviceId);
+    return {
+      snmp: {
+        // The community is a credential: only whether one exists is disclosed.
+        hasCommunity: Boolean(row?.snmp_community_ciphertext),
+        port: row?.snmp_port ?? 161,
+      },
+      ftp: {
+        username: row?.ftp_username ?? '',
+        hasPassword: Boolean(row?.ftp_password_ciphertext),
+        port: row?.ftp_port ?? 21,
+      },
+      updatedAt: row?.updated_at ?? '',
+    };
+  }
+
+  /**
+   * Save the SNMP community and FTP account.
+   *
+   * A blank secret means "keep the stored one" so the form can be saved without
+   * retyping a password, and an explicit empty string with `clearSnmp`/`clearFtp`
+   * removes it. Both values are validated against what a switch CLI accepts
+   * before they are sealed, because a community string with a space would be
+   * rejected by the device and would only surface as an SNMP timeout.
+   */
+  saveServices(deviceId: string, input: Input, actorId: string) {
+    this.requireSwitch(deviceId);
+    const existing = this.serviceRow(deviceId);
+
+    const readPort = (value: unknown, fallback: number, field: string): number => {
+      if (value === undefined || value === null || value === '') return fallback;
+      const port = Number(value);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new BadRequestException(`${field} must be between 1 and 65535.`);
+      }
+      return port;
+    };
+
+    const snmpPort = readPort(input.snmpPort, existing?.snmp_port ?? 161, 'snmpPort');
+    const ftpPort = readPort(input.ftpPort, existing?.ftp_port ?? 21, 'ftpPort');
+
+    const community = typeof input.snmpCommunity === 'string' ? input.snmpCommunity.trim() : '';
+    if (community && !/^[A-Za-z0-9._@-]{1,32}$/.test(community)) {
+      throw new BadRequestException(
+        'The SNMP community must be 1-32 characters of letters, digits, dot, dash, underscore or @.',
+      );
+    }
+    const clearSnmp = input.clearSnmp === true;
+
+    const ftpUsername = input.ftpUsername === undefined ? existing?.ftp_username ?? '' : String(input.ftpUsername).trim();
+    if (ftpUsername.length > 120) throw new BadRequestException('ftpUsername is longer than 120 characters.');
+    if (ftpUsername && !/^[A-Za-z0-9._@\\-]+$/.test(ftpUsername)) {
+      throw new BadRequestException('ftpUsername contains characters a switch CLI would reject.');
+    }
+    const ftpPassword = typeof input.ftpPassword === 'string' ? input.ftpPassword : '';
+    if (ftpPassword.length > 256) throw new BadRequestException('ftpPassword is longer than 256 characters.');
+    const clearFtpPassword = input.clearFtpPassword === true;
+
+    const sealedSnmp = community ? sealSecret(community) : null;
+    const sealedFtp = ftpPassword ? sealSecret(ftpPassword) : null;
+    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_services
+           (device_id, snmp_community_ciphertext, snmp_community_iv, snmp_community_tag, snmp_port,
+            ftp_username, ftp_password_ciphertext, ftp_password_iv, ftp_password_tag, ftp_port, updated_at)
+         VALUES (@deviceId, @snmpCiphertext, @snmpIv, @snmpTag, @snmpPort,
+                 @ftpUsername, @ftpCiphertext, @ftpIv, @ftpTag, @ftpPort, ${now})
+         ON CONFLICT(device_id) DO UPDATE SET
+           snmp_community_ciphertext = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_ciphertext
+             ELSE snmp_community_ciphertext END,
+           snmp_community_iv = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_iv
+             ELSE snmp_community_iv END,
+           snmp_community_tag = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_tag
+             ELSE snmp_community_tag END,
+           snmp_port = excluded.snmp_port,
+           ftp_username = excluded.ftp_username,
+           ftp_password_ciphertext = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_ciphertext
+             ELSE ftp_password_ciphertext END,
+           ftp_password_iv = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_iv
+             ELSE ftp_password_iv END,
+           ftp_password_tag = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_tag
+             ELSE ftp_password_tag END,
+           ftp_port = excluded.ftp_port,
+           updated_at = ${now}`,
+      )
+      .run({
+        deviceId,
+        snmpCiphertext: sealedSnmp?.ciphertext ?? '',
+        snmpIv: sealedSnmp?.iv ?? '',
+        snmpTag: sealedSnmp?.tag ?? '',
+        snmpPort,
+        snmpProvided: sealedSnmp ? 1 : 0,
+        clearSnmp: clearSnmp ? 1 : 0,
+        ftpUsername,
+        ftpCiphertext: sealedFtp?.ciphertext ?? '',
+        ftpIv: sealedFtp?.iv ?? '',
+        ftpTag: sealedFtp?.tag ?? '',
+        ftpPort,
+        ftpProvided: sealedFtp ? 1 : 0,
+        clearFtpPassword: clearFtpPassword ? 1 : 0,
+      });
+
+    // Which fields changed is recorded; the values never are.
+    this.audit(actorId, 'switch.services.saved', deviceId, {
+      snmpCommunity: clearSnmp ? 'cleared' : Boolean(sealedSnmp),
+      ftpUsername,
+      ftpPassword: clearFtpPassword ? 'cleared' : Boolean(sealedFtp),
+      snmpPort,
+      ftpPort,
+    });
+    return this.getServices(deviceId);
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   getCredentials(deviceId: string) {
