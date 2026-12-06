@@ -1033,6 +1033,44 @@ Verified against an SSH server that requires the enable step and refuses exec:
 `privileged: true`, 24 ports read, and a description change applied, read back
 and verified (`succeeded`, `verified: "prueba-enable"`).
 
+### 1.1.5 follow-up: "every capability is green, the read still fails, and nothing says why"
+
+Reported with screenshots: capabilities all green except `macTable`, the SSH
+terminal working, and the read failing with no message anywhere and an empty
+Activity tab. The settings showed Command transport = **SSH exec channel** — that
+was the whole problem.
+
+An exec channel cannot answer `Password:`, so a session that needs `enable` can
+never become privileged over it. `onlyExec` in `device-session.ts` hardcoded
+`privileged: true`, ignored the enable secret, and treated an empty answer as a
+successful read. The read therefore returned nothing, stored nothing, and looked
+like a switch with no ports while every chip stayed green from the earlier
+detection. Two secondary causes made it invisible: the probe's explanation lived
+in a mutable field on the singleton service (one shared box for every device and
+concurrent request), and a connection failure was recorded only as an activity
+row, which nothing on the details page reads.
+
+Fixes: `onlyExec` settles privilege on a short-lived shell and reports what it
+proved; a `DeviceRunner` now carries `verification` (`prompt` | `exec`), and an
+empty answer over exec is returned as a named failure. `withSession` returns
+`SessionDiagnostics` instead of writing shared fields. The outcome, message,
+detail and device output are stored in `device_capabilities`
+(`last_result/last_message/last_detail/last_output/last_probe_at`, migration
+0015) by the probe *and* by `recordConnectionFailure`. The details payload gained
+`lastRead` and `connection.execMode`; the page renders a banner naming the actual
+cause, and Settings warns that exec cannot answer an enable prompt.
+
+Ordering matters in `describeReadProblem`: **what the device answered is checked
+before the privilege flag**, because a switch with no enable step reports
+"unknown privilege" on exec while having read every port perfectly. A test caught
+that exact regression.
+
+Verified live: a device with exec remembered and enable required returns
+"The connection stayed unprivileged… the switch never asked for a password — it
+answered "switch>"", stored as `lastRead.result = incomplete` and still visible
+after a reload; the same device reads 4 (mock) ports with the transport set to
+shell, `lastRead.result = ok`.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were

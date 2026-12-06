@@ -41,6 +41,16 @@ export type DeviceRunner = {
   privileged: boolean;
   /** The raw output of the enable step, so a failure can be explained. */
   enableOutput: string;
+  /**
+   * Whether this session can be trusted to report what the device said.
+   *
+   * A forced `exec` session cannot: an exec channel either answers a command or
+   * fails, and there is no way to reach privileged mode through it. It is still
+   * usable — a device that needs no enable step and supports exec is the common
+   * case — but a read that collects nothing from it is not evidence of anything,
+   * and the caller has to say so instead of storing an empty "success".
+   */
+  verification: 'prompt' | 'exec';
   exec(command: string, timeoutMs?: number): Promise<ExecResult>;
   close(): void;
 };
@@ -100,6 +110,7 @@ export async function openDeviceRunner(
       mode: 'shell',
       privileged: entered,
       enableOutput: output,
+      verification: 'prompt',
       exec,
       close: () => {
         channel.close();
@@ -113,7 +124,7 @@ export async function openDeviceRunner(
   }
 
   if (mode === 'exec') {
-    return await onlyExec(session, options.prepareCommands);
+    return await onlyExec(session, options);
   }
 
   // auto: prove the exec channel with a harmless command before trusting it.
@@ -124,26 +135,68 @@ export async function openDeviceRunner(
     if (kind !== 'noexec' && kind !== 'closed' && kind !== 'timeout') throw error;
     return await startShell();
   }
-  return await onlyExec(session, options.prepareCommands);
+  return await onlyExec(session, options);
 }
 
 /**
- * An exec-only session, with the enable step performed on a short-lived shell.
+ * An exec-only session.
  *
- * An exec channel cannot answer `Password:`, so a device that accepts exec for
- * commands but still needs enable has to be privileged on a shell first. That
- * shell is closed immediately; the commands afterwards go through exec, which
- * keeps their output unambiguous.
+ * Reported: this was the last thing standing between a working switch and a
+ * useless one. `privileged` was hardcoded to `true`, nothing was ever read back,
+ * and the enable secret was ignored — so with the mode forced to `exec` (or
+ * measured as `exec` on a device that happened to answer an empty channel) every
+ * command returned nothing at all and the application reported it as success.
+ *
+ * Commands still cannot be answered through exec, so privilege is settled the
+ * only way it can be: a short-lived shell. That shell answers `Password:`,
+ * confirms the `#` prompt, and is closed; the commands themselves go through
+ * exec. When the shell cannot be opened at all, nothing is claimed — the session
+ * says the privilege state is unknown rather than privileged.
  */
-async function onlyExec(session: SshSession, prepare: string[] = []): Promise<DeviceRunner> {
-  for (const command of prepare) {
+async function onlyExec(session: SshSession, options: RunnerOptions): Promise<DeviceRunner> {
+  let privileged = false;
+  let enableOutput = '';
+  try {
+    const channel = await session.shell(200, 50);
+    const entered = await enterEnableMode(channel, options.enableSecret ?? '', /#\s*$/, 12_000);
+    privileged = entered.entered;
+    enableOutput = entered.output;
+    channel.close();
+  } catch (error) {
+    // No shell at all: the device is exec-only and cannot be asked for privilege.
+    enableOutput = error instanceof Error ? error.message : '';
+  }
+  for (const command of options.prepareCommands ?? []) {
     await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
   }
   return {
     mode: 'exec',
-    privileged: true,
-    enableOutput: '',
-    exec: (command, timeoutMs) => session.exec(command, timeoutMs),
+    privileged,
+    enableOutput,
+    /**
+     * Exec never prints a prompt, so nothing here is proven by the device's own
+     * words. The caller treats an empty answer from such a session as a failure
+     * rather than as "the device has nothing to report".
+     */
+    verification: 'exec',
+    exec: async (command, timeoutMs) => {
+      const result = await session.exec(command, timeoutMs);
+      if (result.output.trim()) return result;
+      /**
+       * An empty answer is not an answer. On a switch that refuses every command
+       * (or an exec channel that opens and closes without running anything) the
+       * caller would otherwise treat silence as "the device has no ports", which
+       * is exactly the wrong conclusion. The prompt regex is not usable here, so
+       * the message names the transport instead.
+       */
+      return {
+        ...result,
+        output:
+          'The device opened the SSH exec channel but returned nothing for this command. ' +
+          'Either it does not run commands on exec, or the session is not privileged. ' +
+          'Set the transport to "Detect automatically" so the app can drive a shell instead.',
+      };
+    },
     close: () => session.close(),
   };
 }

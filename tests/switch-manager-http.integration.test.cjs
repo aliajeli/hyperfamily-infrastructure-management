@@ -202,6 +202,9 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.equal(probe.body.adapter, 'cisco_ios');
   assert.equal(probe.body.interfaces, 3);
   assert.equal(probe.body.hostKey.pinned, true);
+  // A read that worked says so: no problem, and the transport it used.
+  assert.equal(probe.body.problem, '');
+  assert.match(probe.body.mode, /exec|shell/);
 
   const interfaces = await call(`/api/v1/switch-manager/switches/${switchId}/interfaces`, { cookie: authCookie });
   assert.equal(interfaces.body.length, 3);
@@ -216,6 +219,12 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.equal(detail.body.capabilities.detected.portDisable, true);
   assert.equal(detail.body.capabilities.detected.poe, false);
   assert.equal(detail.body.portCounts.total, 3);
+  // The read status is stored with the device, so a later page load still knows how
+  // the last read went. Reported bug: that was only ever in one response.
+  assert.equal(detail.body.lastRead.result, 'ok');
+  assert.equal(detail.body.lastRead.message, '');
+  assert.notEqual(detail.body.lastRead.at, '');
+  assert.equal(detail.body.connection.execMode === 'auto', false, 'the measured transport is remembered');
 
   /* ------------------------------------------------------- preview/execute */
 
@@ -361,6 +370,52 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.equal(closed.status, 200);
   const after = await call('/api/v1/terminal/sessions', { cookie: authCookie });
   assert.equal(after.body.length, 0);
+
+  /* ------------------- a read that learns nothing must say so, durably ----- */
+
+  /*
+   * The reported state: the transport was remembered (or forced) as `exec` on a
+   * switch whose session needs enable. The exec channel opened and returned
+   * nothing for every command, so every read was empty — and the old code stored
+   * that as a plain success. The operator saw no ports, no error, and no activity
+   * entry that explained it.
+   */
+  const brokenSwitchId = '44444444-4444-4444-8444-444444444444';
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(brokenSwitchId, branchId, 'Silent switch', 'switch', '127.0.0.1');
+
+  // No responses configured, so the exec channel answers `% Invalid input` for every
+  // command and the shell answers the same: a device that is reachable, authenticates,
+  // and still yields nothing a parser can use.
+  const brokenDevice = await startMockSwitch({ password: 'silent-pass', responses: {}, banner: CISCO_VERSION });
+
+  const silentSaved = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'silent-pass', sshPort: brokenDevice.port, vendor: 'cisco_ios', execMode: 'exec' },
+  });
+  assert.equal(silentSaved.status, 200);
+  assert.equal(silentSaved.body.execMode, 'exec');
+
+  const silentProbe = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(silentProbe.status, 201);
+  // No ports, but the reason is part of the result rather than inferred by the UI.
+  assert.equal(silentProbe.body.interfaces, null);
+  assert.notEqual(silentProbe.body.problem, '', 'a read that learned nothing must report why');
+  assert.match(silentProbe.body.problem, /exec|privileg|nothing/i);
+
+  // And it is stored with the device, so the page the operator reloads still says
+  // it. This is the assertion that would have caught the original bug.
+  const silentDetail = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}`, { cookie: authCookie });
+  assert.equal(silentDetail.body.lastRead.result, 'incomplete');
+  assert.notEqual(silentDetail.body.lastRead.message, '');
+  assert.notEqual(silentDetail.body.lastRead.at, '');
+  await brokenDevice.close();
 
   /* ------------------------------------------- local shell is not open here */
 
