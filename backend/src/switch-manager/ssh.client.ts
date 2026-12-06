@@ -39,6 +39,7 @@ export type SshSession = {
 
 export type SshShellChannel = {
   write(data: string): void;
+  /** True while data is still arriving for the current command. */
   resize(columns: number, rows: number): void;
   onData(handler: (chunk: string) => void): void;
   onClose(handler: (reason: string) => void): void;
@@ -263,21 +264,39 @@ function openShell(client: Client, columns: number, rows: number): Promise<SshSh
       }
       const dataHandlers: ((chunk: string) => void)[] = [];
       const closeHandlers: ((reason: string) => void)[] = [];
-      stream.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
+      /**
+       * Everything the device has already sent, and a replay of it for a handler
+       * that subscribes later.
+       *
+       * A shell starts printing its banner the moment the channel opens, which can
+       * be before the first handler is attached (opening the channel is async). A
+       * handler that only listened for *future* data missed the prompt entirely and
+       * then waited forever — for a command, for enable mode, for a verification
+       * read. Keeping the recent output and replaying it on subscribe makes the
+       * channel behave the way a caller expects.
+       */
+      let buffered = '';
+      const replay = (handler: (chunk: string) => void) => {
+        if (buffered) handler(buffered);
+      };
+      const push = (text: string) => {
+        // Bounded: a session that prints a megabyte must not grow the buffer.
+        buffered = (buffered + text).slice(-64 * 1024);
         for (const handler of dataHandlers) handler(text);
-      });
-      stream.stderr.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        for (const handler of dataHandlers) handler(text);
-      });
+      };
+      stream.on('data', (chunk: Buffer) => push(chunk.toString('utf8')));
+      stream.stderr.on('data', (chunk: Buffer) => push(chunk.toString('utf8')));
       stream.on('close', () => {
         for (const handler of closeHandlers) handler('The device closed the session.');
       });
       resolve({
         write: (data) => stream.write(data),
         resize: (nextColumns, nextRows) => stream.setWindow(nextRows, nextColumns, 0, 0),
-        onData: (handler) => dataHandlers.push(handler),
+        onData: (handler) => {
+          dataHandlers.push(handler);
+          // Hand over what already arrived, then keep streaming.
+          queueMicrotask(() => replay(handler));
+        },
         onClose: (handler) => closeHandlers.push(handler),
         close: () => stream.close(),
       });
@@ -334,6 +353,93 @@ export async function runInShell(
       if (prompt.test(output) && output.trim().length > 0) finish();
     });
     channel.write(command + '\r');
+  });
+}
+
+/**
+ * The device is asking for the enable secret.
+ *
+ * `Switch> enable` answers `Password:` with nothing else on the line. Older IOS
+ * prints `Password: `, Comware prints `Password:`, Aruba prints `Password:` too,
+ * and some firmware asks `Enter password:`. Matching the prompt rather than a
+ * fixed string is what makes this work across them.
+ */
+export const ENABLE_PROMPT = /(?:password|passwd|secret)\s*[:：]\s*$/i;
+
+/**
+ * Enter privileged mode and report whether it worked.
+ *
+ * Reported problem: the switch has an admin account and `enable` wants a secret
+ * before the session becomes privileged. Every read and every change stays
+ * available-but-refused at `Switch>`, so the device looked unreadable.
+ *
+ * The step is driven through the interactive channel because that is where a
+ * password prompt can be answered at all: an exec channel has no way to reply to
+ * `Password:`.
+ */
+export async function enterEnableMode(
+  channel: SshShellChannel,
+  secret: string,
+  privilegedPrompt: RegExp,
+  timeoutMs = 15_000,
+): Promise<{ entered: boolean; output: string }> {
+  return new Promise((resolve) => {
+    let output = '';
+    let sentEnable = false;
+    let sentSecret = false;
+    let settled = false;
+
+    const finish = (entered: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ entered, output });
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    channel.onData((chunk) => {
+      output += chunk;
+      const tail = output.slice(-400);
+      // Answer the password prompt once. Sending it twice would lock the account
+      // on firmware that counts failed attempts.
+      if (!sentSecret && ENABLE_PROMPT.test(tail)) {
+        sentSecret = true;
+        channel.write(secret + '\r');
+        return;
+      }
+      if (sentSecret) {
+        if (/%\s*(bad secrets|access denied|incorrect|invalid)/i.test(output)) {
+          finish(false);
+          return;
+        }
+        // Privileged mode is confirmed by the prompt, not by the absence of an
+        // error: a wrong secret on some firmware just prints the same prompt again.
+        if (privilegedPrompt.test(tail) && !ENABLE_PROMPT.test(tail)) finish(true);
+        return;
+      }
+      if (!sentEnable && /[#]\s*$/.test(tail)) {
+        // Already privileged: the device has no unprivileged mode, or the account
+        // lands in it directly. Nothing to do.
+        finish(true);
+        return;
+      }
+      if (!sentEnable && /[>]\s*$/.test(tail)) {
+        if (!secret) {
+          /**
+           * No secret stored. Asking for enable would leave the device waiting at
+           * `Password:` with nobody to answer, which hangs the session; the honest
+           * answer is that this connection is not privileged, so the caller can say
+           * "add the enable secret" instead of "the device returned nothing".
+           */
+          finish(false);
+          return;
+        }
+        sentEnable = true;
+        channel.write('enable\r');
+      }
+    });
+    // Nudge the channel so the prompt comes out before anything is written.
+    channel.write('\r');
   });
 }
 

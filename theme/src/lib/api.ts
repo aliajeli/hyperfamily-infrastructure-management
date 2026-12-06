@@ -367,6 +367,8 @@ export type ManagedSwitch = {
   protocol: string;
   sshPort: number;
   hasCredentials: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
   hostKeyPinned: boolean;
   adapter: string;
   capabilitiesAvailable: boolean;
@@ -417,6 +419,9 @@ export type ManagedVlan = {
 };
 
 export type SwitchSnapshot = {
+  /** False when the session never reached privileged mode, so commands are refused. */
+  privileged?: boolean;
+  enableOutput?: string;
   id: string;
   interfaceName: string;
   capturedAt: string;
@@ -442,6 +447,8 @@ export type SwitchConnection = {
   sshPort: number;
   username: string;
   hasPassword: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
   /** auto = try exec then fall back to an interactive shell; exec / shell force one. */
   execMode: string;
   vendorChoice: string;
@@ -472,6 +479,10 @@ export type SwitchDetail = {
 
 export type SwitchProbeResult = {
   deviceId: string;
+  /** False when the switch refused privileged mode, so commands were not read. */
+  privileged?: boolean;
+  /** What the switch printed while trying to enter privileged mode. Never includes the secret. */
+  enableOutput?: string;
   adapter: string;
   adapterLabel: string;
   model: string;

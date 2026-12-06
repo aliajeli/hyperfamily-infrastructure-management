@@ -1000,6 +1000,39 @@ claiming no write capability.
 Verified against a real SSH server that rejects exec: `cisco_ios` detected, 24
 ports read, `shell` remembered, and a disable operation verified on the device.
 
+### 1.1.4 follow-up: the switch has an `enable` password
+
+Reported a third time: still fails. The switch has an admin account and `enable`
+asks for a password. That was the missing piece: logging in over SSH only reaches
+`Switch>`, and an IOS in that mode refuses **every** command, so reads returned
+nothing and the app could only describe it as "no interfaces".
+
+`enterEnableMode()` in `ssh.client.ts` drives `enable`, waits for `Password:`
+(also `passwd:`/`secret:` and their full-width forms), sends the secret once and
+confirms privilege **only** by the `#` prompt. A wrong secret surfaces as
+`% Bad secrets`; with no secret stored `enable` is never sent, because the device
+would sit at `Password:` forever. The secret is sealed in
+`device_credentials.enable_ciphertext` (migration 0014) with the same AES-GCM
+helper as the SSH password, is settable via
+`PATCH …/switches/:id/credentials { enableSecret }`, and is exposed only as
+`hasEnableSecret` (both on the connection payload and on each switch summary).
+
+`device-session.ts` enters privileged mode once per connection, before
+`terminal length 0` and before the first command; the same `privileged` state
+covers reads, operations and the command box. The probe returns `privileged` and
+`enableOutput`, and `theme/src/lib/switch-privilege.ts` turns that into one
+sentence naming the actual cause, so "not privileged" can never be mistaken for
+"the device has no ports".
+
+A second, quieter bug was fixed on the way: an ssh2 shell channel emits its
+banner immediately, and a handler attached later saw nothing — the enable step
+silently no-op'd and the first command ran first. The channel now buffers (64 KB,
+replayed on subscribe).
+
+Verified against an SSH server that requires the enable step and refuses exec:
+`privileged: true`, 24 ports read, and a description change applied, read back
+and verified (`succeeded`, `verified: "prueba-enable"`).
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were
