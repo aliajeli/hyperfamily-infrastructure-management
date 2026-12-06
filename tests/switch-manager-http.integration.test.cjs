@@ -183,6 +183,9 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       end: 'FloorSwitch#',
     },
     banner: CISCO_VERSION,
+    // The account lands in privileged mode: this fixture exists to prove the HTTP
+    // surface of a change, and a shell that sits at `switch>` correctly refuses one.
+    shellPrompt: 'FloorSwitch# ',
   });
 
   const saved = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {

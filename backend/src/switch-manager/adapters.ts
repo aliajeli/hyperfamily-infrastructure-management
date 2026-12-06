@@ -76,6 +76,12 @@ export type InterfaceStats = {
   rxDiscards: number | null; txDiscards: number | null;
 };
 
+/** A VLAN change, as the operator asked for it. */
+export type VlanChange =
+  | { kind: 'create'; vlanId: number; name: string }
+  | { kind: 'rename'; vlanId: number; name: string }
+  | { kind: 'delete'; vlanId: number };
+
 export type PortSetting =
   | { kind: 'enable' }
   | { kind: 'disable' }
@@ -114,6 +120,14 @@ export type Adapter = {
   parseMacTable?: (output: string) => ParsedMacEntry[];
   /** Commands that set `setting` on `interfaceName`, in a form the CLI accepts. */
   buildPortCommands?: (interfaceName: string, setting: PortSetting) => string[];
+  /**
+   * The commands that create, rename or remove a VLAN on this vendor.
+   *
+   * Reported need: the VLAN list was read-only, so a VLAN that was wrong had to be
+   * fixed in a terminal. The commands are built in the adapter, so a vendor that
+   * does it differently is a new function rather than a new branch in the service.
+   */
+  buildVlanCommands?: (change: VlanChange) => string[];
   /** A command whose output proves what the setting became. */
   verifyCommand?: (interfaceName: string) => string;
   /** Patterns that mean the CLI rejected a command, whatever the vendor. */
@@ -650,6 +664,23 @@ export const ciscoIos: Adapter = {
     }
   },
   verifyCommand: (name) => 'show interfaces status | include ' + name,
+  /**
+   * VLAN creation and removal on IOS.
+   *
+   * `name` overwrites whatever name the VLAN had, so create and rename are one
+   * command; `no vlan` removes it. IOS-XE inherits this unchanged.
+   */
+  buildVlanCommands: (change) => {
+    switch (change.kind) {
+      case 'create':
+      case 'rename':
+        return ['configure terminal', `vlan ${change.vlanId}`, `name ${change.name}`, 'exit', 'end'];
+      case 'delete':
+        return ['configure terminal', `no vlan ${change.vlanId}`, 'end'];
+      default:
+        return [];
+    }
+  },
   errorPatterns: [...genericErrorPatterns, /^%\s*Invalid input/m],
 };
 
@@ -731,6 +762,17 @@ export const hpComware: Adapter = {
   }),
   parseInterfaces: comwareInterfaces,
   parseMacTable: columnMacTable,
+  buildVlanCommands: (change) => {
+    switch (change.kind) {
+      case 'create':
+      case 'rename':
+        return ['system-view', `vlan ${change.vlanId}`, `name ${change.name}`, 'quit', 'quit'];
+      case 'delete':
+        return ['system-view', `undo vlan ${change.vlanId}`, 'quit'];
+      default:
+        return [];
+    }
+  },
   parseVlans: (output) => {
     // `display vlan brief` prints a table of VLAN ID / Name, then the IDs.
     const result: ParsedVlan[] = [];

@@ -8,12 +8,15 @@ import {
   IconServer,
   IconTerminal2,
   IconTrash,
+  IconBookmark,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { api, type ManagedSwitch } from '@/lib/api';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { api, type CommandSnippet, type ManagedSwitch } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { useTerminal, sessionSubtitle } from '@/state/terminal-provider';
 import { cn } from '@/lib/utils';
@@ -35,6 +38,16 @@ export function TerminalView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [localError, setLocalError] = useState('');
+  // Snippets belong to the terminal, not to a switch: they are commands an
+  // operator reuses, and storing them per device meant the same command was
+  // retyped for every switch. They are global here.
+  const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
+  const [snippetName, setSnippetName] = useState('');
+  const [snippetBody, setSnippetBody] = useState('');
+  const [snippetVendor, setSnippetVendor] = useState('cisco_iosxe');
+  const [snippetError, setSnippetError] = useState('');
+  const [snippetBusy, setSnippetBusy] = useState(false);
+  const [copied, setCopied] = useState('');
 
   useEffect(() => {
     void api.switchManager
@@ -49,6 +62,59 @@ export function TerminalView() {
   }, []);
 
   const usable = useMemo(() => switches.filter((entry) => entry.hasCredentials), [switches]);
+
+  const loadSnippets = () => {
+    void api.switchManager
+      .snippets()
+      .then(setSnippets)
+      .catch((cause) => setSnippetError(cause instanceof Error ? cause.message : 'Snippets could not be loaded.'));
+  };
+
+  useEffect(() => {
+    loadSnippets();
+  }, []);
+
+  const saveSnippet = async () => {
+    if (!snippetName.trim() || !snippetBody.trim()) return;
+    setSnippetBusy(true);
+    setSnippetError('');
+    try {
+      await api.switchManager.createSnippet({
+        name: snippetName.trim(),
+        vendor: snippetVendor,
+        commands: snippetBody.trim(),
+        description: 'Saved from the Terminal page',
+      });
+      setSnippetName('');
+      setSnippetBody('');
+      loadSnippets();
+    } catch (cause) {
+      setSnippetError(cause instanceof Error ? cause.message : 'The snippet could not be saved.');
+    } finally {
+      setSnippetBusy(false);
+    }
+  };
+
+  const removeSnippet = async (id: string) => {
+    setSnippetError('');
+    try {
+      await api.switchManager.deleteSnippet(id);
+      setSnippets((current) => current.filter((entry) => entry.id !== id));
+    } catch (cause) {
+      setSnippetError(cause instanceof Error ? cause.message : 'The snippet could not be removed.');
+    }
+  };
+
+  /** Copy a snippet so it can be pasted into the focused pane. */
+  const copySnippet = async (snippet: CommandSnippet) => {
+    try {
+      await navigator.clipboard.writeText(snippet.commands);
+      setCopied(snippet.id);
+      window.setTimeout(() => setCopied(''), 1500);
+    } catch {
+      setSnippetError('The clipboard was refused by the browser. Select the commands and copy them by hand.');
+    }
+  };
 
   const openSwitch = async () => {
     if (!selected) return;
@@ -156,6 +222,105 @@ export function TerminalView() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-1.5">
+              <IconBookmark className="size-4 text-primary" /> Snippets
+            </CardTitle>
+            <CardDescription>
+              Commands kept for reuse, shared by every switch and every session. A snippet is never run by itself: copy
+              it and paste it into the pane that is in front of you, where you can still read the answer.
+            </CardDescription>
+          </div>
+          <Badge variant="secondary">{snippets.length}</Badge>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 pt-0">
+          {snippets.length > 0 ? (
+            <div className="flex flex-col divide-y divide-border/60 rounded border border-border">
+              {snippets.map((snippet) => (
+                <div key={snippet.id} className="flex items-center justify-between gap-2 px-2 py-1">
+                  <div className="min-w-0">
+                    <p className="truncate text-[11px] font-medium">{snippet.name}</p>
+                    <p className="truncate font-mono text-[10px] text-muted-foreground">
+                      {snippet.commands.replace(/\n/g, ' · ')}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Badge variant="outline" className="text-[9px]">{snippet.vendor}</Badge>
+                    <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px]" onClick={() => void copySnippet(snippet)}>
+                      {copied === snippet.id ? 'Copied' : 'Copy'}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 px-1 text-[10px] text-error"
+                      onClick={() => void removeSnippet(snippet.id)}
+                    >
+                      <IconTrash className="size-3" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded border border-dashed border-border px-2 py-3 text-center text-[11px] text-muted-foreground">
+              No snippets yet. Save a command you type often — it becomes available on this page for every switch.
+            </p>
+          )}
+          <div className="flex flex-wrap items-end gap-1">
+            <div className="flex min-w-32 flex-1 flex-col gap-1">
+              <Label className="text-[10px]">Name</Label>
+              <Input
+                value={snippetName}
+                onChange={(event) => setSnippetName(event.target.value)}
+                className="h-7 text-[11px]"
+                placeholder="Port audit"
+              />
+            </div>
+            <div className="flex min-w-40 flex-[2] flex-col gap-1">
+              <Label className="text-[10px]">Commands (one per line)</Label>
+              <Input
+                value={snippetBody}
+                onChange={(event) => setSnippetBody(event.target.value)}
+                className="h-7 font-mono text-[11px]"
+                placeholder="show interfaces status"
+              />
+            </div>
+            <div className="flex w-40 flex-col gap-1">
+              <Label className="text-[10px]">Vendor</Label>
+              <Select value={snippetVendor} onValueChange={setSnippetVendor}>
+                <SelectTrigger className="h-7 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cisco_iosxe">Cisco IOS-XE</SelectItem>
+                  <SelectItem value="cisco_ios">Cisco IOS</SelectItem>
+                  <SelectItem value="hp_comware">HP Comware</SelectItem>
+                  <SelectItem value="hp_procurve">HP ProCurve</SelectItem>
+                  <SelectItem value="mikrotik_routeros">MikroTik RouterOS</SelectItem>
+                  <SelectItem value="generic">Generic</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              className="h-7"
+              disabled={snippetBusy || !snippetName.trim() || !snippetBody.trim()}
+              onClick={() => void saveSnippet()}
+            >
+              Save snippet
+            </Button>
+          </div>
+          {snippetError && (
+            <p className="flex items-start gap-1.5 text-[10px] text-error">
+              <IconAlertTriangle className="mt-0.5 size-3 shrink-0" /> {snippetError}
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

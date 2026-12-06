@@ -418,6 +418,17 @@ export type ManagedVlan = {
   interfaces: string[];
 };
 
+export type VlanChangeResult = {
+  vlanId: number;
+  kind: 'create' | 'rename' | 'delete';
+  name: string;
+  result: 'succeeded' | 'failed' | 'partial';
+  message: string;
+  commands: string[];
+  output: string;
+  vlans: ManagedVlan[];
+};
+
 export type SwitchSnapshot = {
   /** False when the session never reached privileged mode, so commands are refused. */
   privileged?: boolean;
@@ -793,6 +804,27 @@ export const api = {
       request<ManagedInterface[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/interfaces`),
     vlans: (deviceId: string) =>
       request<ManagedVlan[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans`),
+    /**
+     * Create, rename or delete a VLAN on the device.
+     *
+     * The answer is the device's own report after the commands were sent, not an
+     * acknowledgement: a VLAN the switch ignored comes back as a failure.
+     */
+    createVlan: (deviceId: string, input: { vlanId: number; name: string }) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans`,
+        json('POST', { ...input, kind: 'create' }),
+      ),
+    renameVlan: (deviceId: string, vlanId: number, name: string) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans/${vlanId}`,
+        json('PATCH', { name }),
+      ),
+    deleteVlan: (deviceId: string, vlanId: number) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans/${vlanId}`,
+        { method: 'DELETE' },
+      ),
     statistics: (deviceId: string, interfaceName?: string, limit?: number) => {
       const query = new URLSearchParams();
       if (interfaceName) query.set('interfaceName', interfaceName);

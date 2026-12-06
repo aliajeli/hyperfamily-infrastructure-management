@@ -45,6 +45,12 @@ function startEnableSwitch(options = {}) {
     configInterface: null,
     descriptions: {},
     adminStatus: {},
+    /** VLANs as the device holds them: id -> { name, ports }. */
+    vlans: new Map([
+      [10, { name: 'Floor one', ports: ['Gi1/0/1', 'Gi1/0/2'] }],
+      [20, { name: 'Printers', ports: ['Gi1/0/3'] }],
+    ]),
+    configVlan: null,
   };
 
   const banner =
@@ -65,6 +71,15 @@ function startEnableSwitch(options = {}) {
   for (let index = 5; index <= (options.portCount ?? 4); index += 1) {
     ports.push({ port: `Gi1/0/${index}`, name: '', status: 'notconnect', vlan: '1', duplex: 'auto', speed: 'auto' });
   }
+
+  const vlanTable = () =>
+    [
+      'VLAN Name                             Status    Ports',
+      '---- -------------------------------- --------- -------------------------------',
+      ...[...state.vlans.entries()]
+        .sort((left, right) => left[0] - right[0])
+        .map(([id, row]) => `${String(id).padEnd(5)}${row.name.padEnd(33)}active    ${row.ports.join(', ')}`),
+    ].join('\r\n');
 
   const portTable = () =>
     [
@@ -136,14 +151,7 @@ function startEnableSwitch(options = {}) {
         `Total Mac Addresses for this criterion: ${rows.length}`,
       ].join('\r\n');
     }
-    if (command === 'show vlan brief') {
-      return [
-        'VLAN Name                             Status    Ports',
-        '---- -------------------------------- --------- -------------------------------',
-        '10   Floor one                        active    Gi1/0/1, Gi1/0/2',
-        '20   Printers                         active    Gi1/0/3',
-      ].join('\r\n');
-    }
+    if (command === 'show vlan brief') return vlanTable();
     if (command === 'terminal length 0') return '';
     if (command === 'configure terminal') {
       state.configMode = true;
@@ -151,6 +159,29 @@ function startEnableSwitch(options = {}) {
     }
     if (command === 'end') {
       state.configMode = false;
+      state.configVlan = null;
+      return '';
+    }
+    if (command === 'exit') {
+      // Leaving VLAN configuration returns to global configuration, not to the
+      // prompt, so `end` is still needed afterwards.
+      state.configVlan = null;
+      return '';
+    }
+    const vlanMatch = command.match(/^(?:no )?vlan (\d+)$/);
+    if (vlanMatch) {
+      const id = Number(vlanMatch[1]);
+      if (command.startsWith('no ')) {
+        state.vlans.delete(id);
+        return '';
+      }
+      if (!state.vlans.has(id)) state.vlans.set(id, { name: `VLAN${String(id).padStart(4, '0')}`, ports: [] });
+      state.configVlan = id;
+      return '';
+    }
+    if (command.startsWith('name ') && state.configVlan !== null) {
+      const row = state.vlans.get(state.configVlan);
+      if (row) row.name = command.slice('name '.length).trim();
       return '';
     }
     if (command.startsWith('interface ')) {

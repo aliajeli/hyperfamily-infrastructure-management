@@ -1155,6 +1155,75 @@ ports preserved as two rows, self entry kept, fragment lookup `4c5f` resolving t
 
 ---
 
+## 6r. Round of 13 reported UI/behaviour fixes (1.1.8)
+
+Operator report after 1.1.7, verbatim in substance: the port map does not look like
+the switch; ports must be odd-on-top/even-on-bottom, two rows, RJ45 shaped, VLAN
+coloured, one click; changes must always `en` with the stored enable password; the
+port list must sort by group then number; the MAC table must sort 1, 2, 3, 10…
+not 1, 10–19, 2; VLANs must be creatable/editable/deletable; Statistics shows
+nothing; remove "run a command" from Settings; snippets must be global for the
+Terminal; the terminal must not open on the switch page.
+
+**Port map** (`theme/src/views/switch-details/port-map.tsx`)
+- `splitRows()` puts odd numbers on the top row and even on the bottom, derived
+  from the port number in the identifier — no model is hard-coded. Two grids of
+  equal length per group, so columns line up and all 48 sockets sit side by side.
+- `Rj45Socket` draws the socket in CSS (bezel, contact block, clip notch, link
+  LED). Port number inside, speed and VLAN under it.
+- `buildPalette()` assigns a stable palette slot per VLAN in VLAN-id order;
+  `vlanToneOf()` paints the socket. The VLAN number is always printed too.
+- One click both selects and opens the port; Ctrl/Shift-click still extend the
+  selection and right-click still opens the actions menu.
+
+**Privileged mode** (`switch-manager.service.ts`)
+- `executePreview` and the new `applyVlanChange` both open the runner with
+  `{ enableSecret, prepareCommands: ['terminal length 0'] }` and abort with a
+  400 quoting the switch's own answer when `!runner.privileged`. Nothing is sent.
+- The preview adds a warning (not a block) when no enable secret is stored.
+- Incident worth remembering: the abort was first written **without**
+  `runner.close()`, so a failed enable left the SSH client open and tests hung
+  instead of failing. Both abort paths close the session.
+
+**VLAN CRUD**
+- `VlanChange` + `buildVlanCommands?` on the adapter type; Cisco (`configure
+  terminal`, `vlan N`, `name X`, `exit`, `end` / `no vlan N`) and Comware
+  (`system-view`, `vlan N`, `name X`, `quit`, `quit` / `undo vlan N`).
+- `applyVlanChange()` validates the name against `^[A-Za-z0-9][A-Za-z0-9 ._-]*$`
+  before it can reach a command, refuses a duplicate create, a missing
+  rename/delete, and a delete while ports still belong to the VLAN (naming them),
+  then reads `show vlan brief` back and reports what the device says.
+- Routes: `POST /switches/:id/vlans`, `PATCH /switches/:id/vlans/:vlanId`,
+  `DELETE /switches/:id/vlans/:vlanId`. Client: `api.switchManager.createVlan /
+  renameVlan / deleteVlan`, UI in `switch-details/vlan-dialog.tsx`.
+
+**Ordering**
+- `compareInterfaceNames()` (exported from the service) compares digit runs as
+  numbers and empty interface names last; used for the MAC table and for a VLAN's
+  member port list. The port list sorts group-then-number in the view.
+
+**Statistics** — the tab now explains itself and has a **Collect counters now**
+button; the probe only writes snapshots when `refreshStats` is true, which is why
+the tab was permanently empty.
+
+**Settings / Terminal** — the "Run a command" card and the per-vendor snippets card
+are removed from Settings. Snippets live on the Terminal page (global list, copy to
+clipboard, delete). `openSwitchSession(deviceId, { silent: true })` opens the pane
+without revealing the panel; the switch page uses it and navigates to `Terminal`.
+
+**Tests** — `tests/switch-vlan-change.test.cjs` (7 tests: create/rename/delete
+against a mutable mock VLAN table, refusals, "nothing is sent without privileged
+mode", both ordering rules). `tests/support/mock-enable-switch.cjs` gained a
+mutable VLAN table, `exit`, `vlan N`, `no vlan N`, `name X` and a `show vlan brief`
+rendered from state. `tests/support/mock-ssh-server.cjs` gained `shellPrompt`, so a
+fixture can be a device whose account lands in privileged mode; every operation
+fixture in `switch-manager.test.cjs` and the HTTP integration fixture now sets
+`shellPrompt: '<host># '`, because a change against a `switch>`-only shell is
+correctly refused and would no longer exercise the operation.
+
+Baseline: `npm test` **301 tests, 300 pass, 0 fail, 1 skipped**; HTTP 3/3; both
+type checks clean; `theme:build` succeeds.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

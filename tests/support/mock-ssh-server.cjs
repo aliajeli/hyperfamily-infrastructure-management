@@ -35,6 +35,19 @@ function startMockSwitch(options) {
   /** @type {{commands: string[], shellInput: string[], uploads: {name: string, content: string}[], authAttempts: number}} */
   const state = { commands: [], shellInput: [], uploads: [], authAttempts: 0, opens: [] };
 
+  /**
+   * Where the shell's prompt sits.
+   *
+   * A device that lands the account in privileged mode is reported by its prompt,
+   * and that is the only signal the privileged-mode step trusts. A mock that always
+   * prints `switch>` cannot reach privileged mode at all, so a change against it
+   * fails for the right reason ("no privileged mode") but proves nothing about a
+   * change that should work. `shellPrompt` is therefore explicit, and `exec` remains
+   * the transport for the commands themselves — the same split a real exec-mode
+   * switch has.
+   */
+  const shellPrompt = options.shellPrompt ?? 'switch> ';
+
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on('authentication', (context) => {
       state.authAttempts += 1;
@@ -61,7 +74,7 @@ function startMockSwitch(options) {
         session.on('shell', (acceptShell) => {
           const stream = acceptShell();
           stream.write(options.banner ?? '');
-          stream.write('switch> ');
+          stream.write(shellPrompt);
           stream.on('data', (chunk) => {
             const text = chunk.toString('utf8');
             state.shellInput.push(text);
@@ -72,7 +85,7 @@ function startMockSwitch(options) {
               // only transport is a shell still returns the recorded output.
               const response =
                 options.responses[line.trim()] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
-              stream.write('\r\n' + response + '\r\nswitch> ');
+              stream.write('\r\n' + response + '\r\n' + shellPrompt);
             }
           });
           session.on('close', () => stream.end());

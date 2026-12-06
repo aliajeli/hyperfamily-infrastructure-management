@@ -454,3 +454,55 @@ test.it('every adapter that advertises macTable can actually read one', () => {
     assert.equal(typeof adapter.parseMacTable, 'function', `${adapter.id} advertises macTable with no parser`);
   }
 });
+
+test.describe('VLAN changes', () => {
+  test.it('builds create, rename and delete on Cisco as configuration mode commands', () => {
+    const adapter = adapters.ciscoIosxe;
+    assert.deepEqual(adapter.buildVlanCommands({ kind: 'create', vlanId: 30, name: 'Lab' }), [
+      'configure terminal',
+      'vlan 30',
+      'name Lab',
+      'exit',
+      'end',
+    ]);
+    // On IOS a rename is the same command: `name` overwrites the stored name and
+    // the VLAN itself is left alone.
+    assert.deepEqual(adapter.buildVlanCommands({ kind: 'rename', vlanId: 30, name: 'Lab 2' }), [
+      'configure terminal',
+      'vlan 30',
+      'name Lab 2',
+      'exit',
+      'end',
+    ]);
+    assert.deepEqual(adapter.buildVlanCommands({ kind: 'delete', vlanId: 30 }), [
+      'configure terminal',
+      'no vlan 30',
+      'end',
+    ]);
+  });
+
+  test.it('builds the same changes on Comware from system view', () => {
+    assert.deepEqual(adapters.hpComware.buildVlanCommands({ kind: 'create', vlanId: 30, name: 'Lab' }), [
+      'system-view',
+      'vlan 30',
+      'name Lab',
+      'quit',
+      'quit',
+    ]);
+    assert.deepEqual(adapters.hpComware.buildVlanCommands({ kind: 'delete', vlanId: 30 }), [
+      'system-view',
+      'undo vlan 30',
+      'quit',
+    ]);
+  });
+
+  test.it('only advertises the change where it can build one', () => {
+    // A VLAN screen that offers edit on a vendor that cannot rename is the same
+    // class of bug as a grey capability: it exists and can never work.
+    for (const adapter of [adapters.ciscoIos, adapters.ciscoIosxe, adapters.hpComware, adapters.hpProcurve, adapters.mikrotikRouterOs, adapters.genericAdapter]) {
+      const canChange = typeof adapter.buildVlanCommands === 'function';
+      const claims = adapter.capabilities.has('vlans');
+      if (canChange) assert.ok(claims, `${adapter.id} builds VLAN commands without the vlans capability`);
+    }
+  });
+});
