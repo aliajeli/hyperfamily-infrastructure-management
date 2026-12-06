@@ -13,6 +13,7 @@ import { openSecret, sealSecret } from '../cameras/camera-crypto';
 import { DatabaseService } from '../database/database.service';
 import {
   type Adapter,
+  type ParsedMacEntry,
   type Capability,
   type InterfaceStats,
   type ParsedInterface,
@@ -1148,6 +1149,23 @@ export class SwitchManagerService {
         }
       }
 
+      /**
+       * The forwarding table, read in the same session as the ports.
+       *
+       * Reported: this was the one capability that stayed grey. It had never been
+       * implemented — `macTable` existed in the capability list only so the UI could
+       * show it as unsupported — so no amount of fixing the connection could turn it
+       * green. It is read here, next to the port table, and stored as a snapshot.
+       */
+      let macEntries: ParsedMacEntry[] | null = null;
+      if (adapter.commands.macTable && adapter.parseMacTable && adapter.capabilities.has('macTable')) {
+        const { output } = await session.exec(adapter.commands.macTable, PROBE_TIMEOUT_MS);
+        if (!commandFailed(output, adapter)) {
+          const parsed = parse(output, adapter.parseMacTable);
+          if (parsed) macEntries = parsed;
+        }
+      }
+
       let vlans = null as { vlanId: number; name: string; status: string }[] | null;
       if (adapter.commands.vlans) {
         const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
@@ -1169,7 +1187,7 @@ export class SwitchManagerService {
           }
         }
       }
-      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote };
+      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries };
     });
 
     // Unwrapped here rather than at every use below: the read half is what gets
@@ -1258,6 +1276,34 @@ export class SwitchManagerService {
         }
       }
 
+      /**
+       * The forwarding table is a snapshot, so it is replaced rather than merged:
+       * an entry that aged out on the switch must disappear here, and a MAC that
+       * moved to another port must not leave a stale row claiming the old one.
+       */
+      if (result.macEntries) {
+        this.db.connection.prepare('DELETE FROM switch_mac_entries WHERE device_id = ? AND source = ?').run(deviceId, 'device');
+        const macInsert = this.db.connection.prepare(
+          `INSERT OR REPLACE INTO switch_mac_entries
+             (id, device_id, mac, vlan_id, interface_name, entry_type, source, captured_at)
+           VALUES (?,?,?,?,?,?, 'device', ${now})`,
+        );
+        const seen = new Set<string>();
+        for (const entry of result.macEntries) {
+          const key = `${entry.mac}|${entry.vlanId ?? ''}|${entry.interfaceName}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          macInsert.run(
+            randomUUID(),
+            deviceId,
+            entry.mac.slice(0, 32),
+            entry.vlanId,
+            entry.interfaceName.slice(0, 120),
+            entry.entryType,
+          );
+        }
+      }
+
       if (result.vlans) {
         const vlanUpsert = this.db.connection.prepare(
           `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
@@ -1324,6 +1370,7 @@ export class SwitchManagerService {
           problem ? 'failed' : 'succeeded',
           (problem ||
             `${result.interfaces?.length ?? 0} interfaces and ${result.vlans?.length ?? 0} VLANs read` +
+              `${result.macEntries ? `, ${result.macEntries.length} MAC entries` : ''}` +
               `${result.portSourceCommand ? ` via ${result.portSourceCommand}` : ''}`).slice(0, 2000),
           JSON.stringify(
             (result.interfaces ?? []).slice(0, 200).map((entry) => ({
@@ -1371,6 +1418,8 @@ export class SwitchManagerService {
       capabilities: capabilitiesOf(result.adapter),
       interfaces: result.interfaces?.length ?? null,
       vlans: result.vlans?.length ?? null,
+      /** Rows in the forwarding table, null when the vendor does not offer one. */
+      macEntries: result.macEntries?.length ?? null,
       statisticsCollected: Object.keys(result.stats).length,
       /** Which command produced the port list, and what the other one said. */
       portSourceCommand: result.portSourceCommand,
@@ -1411,6 +1460,87 @@ export class SwitchManagerService {
       /** Operator-entered metadata for the matching port number, when present. */
       manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,
     }));
+  }
+
+  /**
+   * The forwarding table as of the last read, optionally filtered.
+   *
+   * Two questions are asked of this data and both are answered here: "what is on
+   * this port" (by interface) and "where is this machine" (by address or a partial
+   * address, which is how an operator usually has one — a label on a device, not
+   * the full 48 bits).
+   */
+  listMacEntries(deviceId: string, filter: { interfaceName?: string; mac?: string; vlanId?: number; limit?: number } = {}) {
+    this.requireSwitch(deviceId);
+    const where = ['device_id = ?'];
+    const params: (string | number)[] = [deviceId];
+    if (filter.interfaceName) {
+      where.push('interface_name = ?');
+      params.push(filter.interfaceName);
+    }
+    if (filter.vlanId !== undefined && Number.isFinite(filter.vlanId)) {
+      where.push('vlan_id = ?');
+      params.push(filter.vlanId);
+    }
+    if (filter.mac) {
+      /**
+       * A partial address is matched with its separators removed, so `1b2f` finds
+       * `00:1b:2f:3a:4c:5d` regardless of the format the operator typed.
+       */
+      const needle = filter.mac.toLowerCase().replace(/[^0-9a-z]/g, '');
+      where.push("replace(replace(mac, ':', ''), '.', '') LIKE ?");
+      // Matched anywhere, not only at the start: `1b2f` is a fragment of
+      // `00:1b:2f:3a:4c:5d`, and that is how an operator reads a label.
+      params.push(`%${needle}%`);
+    }
+    const bounded = Math.min(Math.max(filter.limit ?? 500, 1), 5000);
+    const rows = this.db.connection
+      .prepare(
+        `SELECT * FROM switch_mac_entries WHERE ${where.join(' AND ')}
+          ORDER BY interface_name, mac LIMIT ?`,
+      )
+      .all(...params, bounded) as {
+      id: string;
+      mac: string;
+      vlan_id: number | null;
+      interface_name: string;
+      entry_type: string;
+      source: string;
+      captured_at: string;
+    }[];
+    return rows.map((row) => ({
+      id: row.id,
+      mac: row.mac,
+      vlanId: row.vlan_id,
+      interfaceName: row.interface_name,
+      entryType: row.entry_type,
+      source: row.source,
+      capturedAt: row.captured_at,
+    }));
+  }
+
+  /**
+   * How many addresses are learned per port, and when the table was read.
+   *
+   * The port map asks this so a port can show "3 devices" without loading the
+   * whole table, which is the difference between a useful page and a slow one on
+   * a switch with thousands of entries.
+   */
+  macSummary(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const rows = this.db.connection
+      .prepare(
+        `SELECT interface_name, COUNT(*) AS total, MAX(captured_at) AS captured_at
+           FROM switch_mac_entries WHERE device_id = ? AND source = 'device'
+          GROUP BY interface_name ORDER BY interface_name`,
+      )
+      .all(deviceId) as { interface_name: string; total: number; captured_at: string }[];
+    const total = rows.reduce((sum, row) => sum + row.total, 0);
+    return {
+      total,
+      capturedAt: rows[0]?.captured_at ?? this.capabilityRow(deviceId)?.last_probe_at ?? '',
+      byInterface: Object.fromEntries(rows.filter((row) => row.interface_name).map((row) => [row.interface_name, row.total])),
+    };
   }
 
   listVlans(deviceId: string) {

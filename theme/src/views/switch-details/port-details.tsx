@@ -35,12 +35,14 @@ const row = (label: string, value: React.ReactNode) => (
 
 type Props = {
   deviceId: string;
+  /** Addresses the switch has learned on this port, from its forwarding table. */
+  macCount?: number;
   entry: ManagedInterface | null;
   onClose: () => void;
   onAction: () => void;
 };
 
-export function PortDetails({ deviceId, entry, onClose, onAction }: Props) {
+export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }: Props) {
   const [counters, setCounters] = useState<SwitchSnapshot | null>(null);
   const [live, setLive] = useState<string>('');
   const [busy, setBusy] = useState(false);
@@ -126,6 +128,8 @@ export function PortDetails({ deviceId, entry, onClose, onAction }: Props) {
 
       <div>
         {row('VLAN', entry.vlanId ?? '—')}
+        {/* The one fact about a port the port table cannot carry: what is behind it. */}
+        {row('Devices (MAC)', macCount === 0 ? 'none learned' : String(macCount))}
         {row('Speed', entry.speedMbps === null ? 'unknown' : `${entry.speedMbps} Mbps`)}
         {row('Duplex', entry.duplex || 'unknown')}
         {row('Type', entry.interfaceType)}

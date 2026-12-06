@@ -489,6 +489,27 @@ export type SwitchDetail = {
   };
 };
 
+/** One row of the switch's forwarding table. */
+export type MacEntry = {
+  id: string;
+  /** Lowercase, colon-separated. */
+  mac: string;
+  vlanId: number | null;
+  /** The interface the address is learned on, as the device prints it. */
+  interfaceName: string;
+  entryType: 'static' | 'dynamic' | 'secure' | 'self' | 'other';
+  source: 'device' | 'manual';
+  capturedAt: string;
+};
+
+export type MacSummary = {
+  total: number;
+  /** When the table was read; empty when it never has been. */
+  capturedAt: string;
+  /** Addresses learned per interface name. */
+  byInterface: Record<string, number>;
+};
+
 export type SwitchProbeResult = {
   deviceId: string;
   /** False when the switch refused privileged mode, so commands were not read. */
@@ -506,6 +527,11 @@ export type SwitchProbeResult = {
   capabilities: Record<string, boolean>;
   interfaces: number | null;
   vlans: number | null;
+  /** Rows in the forwarding table; null when the vendor offers none. */
+  macEntries?: number | null;
+  /** Which command produced the port list, and what the other one said. */
+  portSourceCommand?: string;
+  portNote?: string;
   statisticsCollected: number;
   durationMs: number;
   previouslyDetected: boolean;
@@ -821,6 +847,19 @@ export const api = {
       const suffix = query.toString();
       return request<ActivityEntry[]>(`/api/v1/switch-manager/activity${suffix ? `?${suffix}` : ''}`);
     },
+    macTable: (deviceId: string, filter: { interfaceName?: string; mac?: string; vlanId?: number; limit?: number } = {}) => {
+      const query = new URLSearchParams();
+      if (filter.interfaceName) query.set('interface', filter.interfaceName);
+      if (filter.mac) query.set('mac', filter.mac);
+      if (filter.vlanId !== undefined) query.set('vlan', String(filter.vlanId));
+      if (filter.limit) query.set('limit', String(filter.limit));
+      const suffix = query.toString();
+      return request<MacEntry[]>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/mac-table${suffix ? `?${suffix}` : ''}`,
+      );
+    },
+    macSummary: (deviceId: string) =>
+      request<MacSummary>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/mac-summary`),
     library: (vendor?: string) =>
       request<CommandLibraryGroup[]>(
         `/api/v1/switch-manager/command-library${vendor ? `?vendor=${encodeURIComponent(vendor)}` : ''}`,

@@ -47,9 +47,19 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
 
   let app;
   let device;
+  /**
+   * Every fixture switch opened by this test.
+   *
+   * A failing assertion must not leave an ssh2 server listening: an open server
+   * keeps the process alive, so the run then reports a timeout instead of the
+   * failure that actually happened. Cleanup is therefore registered here rather
+   * than left to the point in the test where the server happened to be closed.
+   */
+  const fixtures = [];
 
   t.after(async () => {
     if (device) await device.close();
+    for (const fixture of fixtures) await fixture.close().catch(() => {});
     if (app) await app.close();
     fs.rmSync(directory, { recursive: true, force: true });
     for (const [key, value] of [
@@ -389,6 +399,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   // command and the shell answers the same: a device that is reachable, authenticates,
   // and still yields nothing a parser can use.
   const brokenDevice = await startMockSwitch({ password: 'silent-pass', responses: {}, banner: CISCO_VERSION });
+  fixtures.push(brokenDevice);
 
   const silentSaved = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/credentials`, {
     method: 'PATCH',
@@ -451,6 +462,7 @@ FastEthernet0/3        unassigned      YES unset  administratively down down`;
     },
     banner: CISCO_VERSION,
   });
+  fixtures.push(shapeDevice);
 
   await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
     method: 'PATCH',
@@ -470,7 +482,103 @@ FastEthernet0/3        unassigned      YES unset  administratively down down`;
 
   const shapePorts = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/interfaces`, { cookie: authCookie });
   assert.deepEqual(shapePorts.body.map((entry) => entry.interfaceName), ['Fa0/1', 'Fa0/2', 'Fa0/3']);
-  await shapeDevice.close();
+
+  /*
+   * The MAC table, read from the switch and stored as a snapshot.
+   *
+   * Reported for several releases: it was the one capability that stayed grey. No
+   * command existed, so no connection fix could ever turn it on.
+   */
+  const MAC_TABLE = `          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+   1    001b.2f3a.4c5d    DYNAMIC     Fa0/1
+  10    001b.2f3a.4c5e    DYNAMIC     Fa0/1, Fa0/2
+  10    001b.2f3a.4c5f    STATIC      Fa0/3
+Total Mac Addresses for this criterion: 3`;
+  const macDevice = await startMockSwitch({
+    password: 'mac-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show mac address-table': MAC_TABLE,
+    },
+    banner: CISCO_VERSION,
+  });
+  fixtures.push(macDevice);
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'mac-pass', sshPort: macDevice.port, clearHostKey: true },
+  });
+  const macProbe = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(macProbe.status, 201);
+  assert.equal(macProbe.body.macEntries, 4, 'every row of the table is stored, one per port');
+  assert.equal(macProbe.body.capabilities.macTable, true);
+
+  const macRows = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table`, { cookie: authCookie });
+  assert.equal(macRows.status, 200);
+  assert.deepEqual(
+    macRows.body.map((entry) => `${entry.mac}/${entry.interfaceName}/${entry.vlanId}`),
+    [
+      '00:1b:2f:3a:4c:5d/Fa0/1/1',
+      '00:1b:2f:3a:4c:5e/Fa0/1/10',
+      '00:1b:2f:3a:4c:5e/Fa0/2/10',
+      '00:1b:2f:3a:4c:5f/Fa0/3/10',
+    ],
+  );
+
+  // By port, and by a partial address (which is all an operator usually has).
+  const byPort = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?interface=Fa0/2`, { cookie: authCookie });
+  assert.equal(byPort.body.length, 1);
+  assert.equal(byPort.body[0].mac, '00:1b:2f:3a:4c:5e');
+  const byMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?mac=1b2f3a`, { cookie: authCookie });
+  // `1b2f3a` is the middle of every address in the fixture, so all four match it
+  // anywhere — an operator reads a fragment off a label, not a prefix.
+  assert.equal(byMac.body.length, 4, 'a partial address matches anywhere in the address');
+  // A fragment only one address contains still narrows the list.
+  const oneMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?mac=4c5f`, { cookie: authCookie });
+  assert.equal(oneMac.body.length, 1);
+  assert.equal(oneMac.body[0].mac, '00:1b:2f:3a:4c:5f');
+
+  const macSummary = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-summary`, { cookie: authCookie });
+  assert.equal(macSummary.body.total, 4);
+  assert.equal(macSummary.body.byInterface['Fa0/1'], 2);
+  assert.notEqual(macSummary.body.capturedAt, '');
+
+  // A second read replaces the snapshot: an address that aged out must disappear.
+  const macDevice2 = await startMockSwitch({
+    password: 'mac-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show mac address-table': `Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+   1    001b.2f3a.4c5d    DYNAMIC     Fa0/1`,
+    },
+    banner: CISCO_VERSION,
+  });
+  fixtures.push(macDevice2);
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { sshPort: macDevice2.port, clearHostKey: true },
+  });
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, { method: 'POST', cookie: authCookie, body: {} });
+  const afterMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table`, { cookie: authCookie });
+  assert.equal(afterMac.body.length, 1, 'a forwarding table is a snapshot, not a history');
 
   // The read itself is in Activity, with its outcome — it used to write only an
   // audit event, and the tab lists operations, so it looked like nothing happened.

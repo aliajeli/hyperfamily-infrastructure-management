@@ -1109,13 +1109,49 @@ Verified live: 48 interfaces in 1.4 s with the pager on and the 3560 layout,
 `portSourceCommand: "show interfaces status"`; the read appears in Activity, and a
 failed read appears with its reason.
 
+### 1.1.7 follow-up: "the MAC table still does not work"
+
+It never had. `macTable` was in the capability set so the UI could grey it out, no
+adapter had a command for it, and `listInterfaces` was attaching rows from
+`device_ports` (the operator's port notes) under a `manual` key that looked like
+MAC data. No connection fix could satisfy it, which is why it survived four
+releases of repairs to everything else.
+
+Implemented in `adapters.ts`:
+- `ciscoMacTable` for `show mac address-table`, anchored on the address rather than
+  on a column position, handling multi-port rows, self/CPU rows with no port,
+  port-channels and long names.
+- `columnMacTable` for Comware (`display mac-address`) and ProVision
+  (`show mac-address`), which reads the column order from the table's own heading —
+  the two vendors disagree about whether VLAN or port comes first, and guessing
+  files every address under the wrong port.
+- `normalizeMac` reduces the dotted, dashed, colon and bare forms to one key.
+- `MAC_PORT_PATTERN` matches interface names by shape; a bare number is accepted as
+  a port only when the heading says the port column is numeric (ProVision prints
+  `Port 5`).
+
+Storage is `switch_mac_entries` (migration 0016), deleted and rewritten per device
+on each read: a forwarding table is a snapshot, and a merged one would keep
+addresses that aged out and claim both ports for an address that moved. The API is
+`GET .../mac-table` (filter by interface, VLAN, type-agnostic MAC fragment, limit)
+and `GET .../mac-summary` (counts per port for the map). A fragment search matches
+anywhere in the address, not only at the start.
+
+UI: a **MAC table** tab, per-port counts on the port map, and a device count in the
+port details panel.
+
+Verified live: 48 interfaces and 5 MAC rows in one session, repeated address on two
+ports preserved as two rows, self entry kept, fragment lookup `4c5f` resolving to
+`Gi1/0/3`, and a second read replacing the snapshot.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were
   checked only through the UI/HTTP responses, not pinned by a contract test.
 - Running-config backup is implemented (`config-recorder.ts`) but no page surfaces
   it yet.
-- MAC table is advertised as unsupported across adapters.
+- MAC table is implemented for the Cisco, Comware and ProVision adapters;
+  RouterOS and the `generic` adapter still advertise none.
 
 ---
 
