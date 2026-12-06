@@ -29,6 +29,26 @@ import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-sess
 type Input = Record<string, unknown>;
 
 /**
+ * Decrypt the privileged-mode secret of a stored credential row.
+ *
+ * Read in exactly one place, so the value cannot leak through a payload by
+ * accident: `getCredentials` reports only whether one exists.
+ */
+function enableSecretOf(row: unknown): string {
+  const stored = row as { enable_ciphertext?: string; enable_iv?: string; enable_tag?: string } | undefined;
+  if (!stored?.enable_ciphertext) return '';
+  try {
+    return openSecret({
+      ciphertext: stored.enable_ciphertext,
+      iv: stored.enable_iv ?? '',
+      tag: stored.enable_tag ?? '',
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
  * What a caller inside the service gets to use.
  *
  * Looks like an SSH session, but the exec behind it may be running through an
@@ -47,6 +67,7 @@ const SWITCH_VENDOR_IDS = [
 
 export const CREDENTIAL_FIELDS = [
   'username', 'password', 'protocol', 'sshPort', 'vendor', 'execMode', 'clearHostKey',
+  'enableSecret', 'clearEnableSecret',
 ] as const;
 
 export const OPERATION_FIELDS = ['action', 'interfaces', 'value', 'note'] as const;
@@ -86,6 +107,8 @@ export type SwitchSummary = {
   protocol: string;
   sshPort: number;
   hasCredentials: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
   hostKeyPinned: boolean;
   adapter: string;
   capabilitiesAvailable: boolean;
@@ -225,6 +248,9 @@ export class SwitchManagerService {
    * operator cannot tell a real unknown vendor from a device that never answered.
    */
   private lastDetection: { detected: boolean; banner: string } = { detected: true, banner: '' };
+  /** Whether the last session reached privileged mode, and what enable printed. */
+  private lastPrivileged = true;
+  private lastEnableOutput = '';
   private lastBanner = '';
   private readonly previews = new Map<string, PreviewEntry>();
   /** One configuration session per device at a time, so commands cannot interleave. */
@@ -334,6 +360,7 @@ export class SwitchManagerService {
         protocol: credentials?.protocol ?? '',
         sshPort: credentials?.ssh_port ?? 22,
         hasCredentials: Boolean(credentials && credentials.username),
+        hasEnableSecret: Boolean((credentials as { enable_ciphertext?: string } | undefined)?.enable_ciphertext),
         hostKeyPinned: Boolean(credentials?.host_key_base64),
         adapter: capability?.adapter ?? adapter.id,
         capabilitiesAvailable: Boolean(capability),
@@ -599,6 +626,8 @@ export class SwitchManagerService {
       hostKeyAlgorithm: row.host_key_algorithm,
       hostKeyFingerprint: this.fingerprint(row.host_key_base64),
       hasPassword: Boolean(row.password_ciphertext),
+      /** Whether a privileged-mode secret is stored. The secret itself never leaves. */
+      hasEnableSecret: Boolean((row as { enable_ciphertext?: string }).enable_ciphertext),
       // How commands are driven on this device, as measured last time.
       execMode: (row as { exec_mode?: string }).exec_mode ?? 'auto',
       updatedAt: row.updated_at,
@@ -639,6 +668,12 @@ export class SwitchManagerService {
       throw new BadRequestException('execMode must be auto, exec or shell.');
     }
 
+    const enableSecret = typeof input.enableSecret === 'string' ? input.enableSecret : '';
+    if (enableSecret.length > 256) {
+      throw new BadRequestException('enableSecret is longer than 256 characters.');
+    }
+    const clearEnableSecret = input.clearEnableSecret === true;
+
     const clearHostKey = input.clearHostKey === true;
     const passwordProvided = typeof input.password === 'string' && input.password.length > 0;
     if (passwordProvided && String(input.password).length > 512) {
@@ -655,14 +690,16 @@ export class SwitchManagerService {
     }
 
     const sealed = passwordProvided ? sealSecret(String(input.password)) : null;
+    const sealedEnable = enableSecret ? sealSecret(enableSecret) : null;
     const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
     this.db.connection
       .prepare(
         `INSERT INTO device_credentials
            (device_id, username, password_ciphertext, password_iv, password_tag, protocol, ssh_port, vendor,
-            host_key_base64, host_key_algorithm, exec_mode, created_at, updated_at)
+            host_key_base64, host_key_algorithm, exec_mode,
+            enable_ciphertext, enable_iv, enable_tag, created_at, updated_at)
          VALUES (@deviceId, @username, @ciphertext, @iv, @tag, @protocol, @sshPort, @vendor, @hostKey, @hostKeyAlgorithm,
-                 @execMode, ${now}, ${now})
+                 @execMode, @enableCiphertext, @enableIv, @enableTag, ${now}, ${now})
          ON CONFLICT(device_id) DO UPDATE SET
            username = excluded.username,
            password_ciphertext = CASE WHEN @passwordProvided = 1 THEN excluded.password_ciphertext ELSE password_ciphertext END,
@@ -674,6 +711,18 @@ export class SwitchManagerService {
            host_key_base64 = excluded.host_key_base64,
            host_key_algorithm = excluded.host_key_algorithm,
            exec_mode = excluded.exec_mode,
+           enable_ciphertext = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_ciphertext
+             ELSE enable_ciphertext END,
+           enable_iv = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_iv
+             ELSE enable_iv END,
+           enable_tag = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_tag
+             ELSE enable_tag END,
            updated_at = ${now}`,
       )
       .run({
@@ -688,6 +737,11 @@ export class SwitchManagerService {
         hostKey: clearHostKey ? '' : existing?.host_key_base64 ?? '',
         hostKeyAlgorithm: clearHostKey ? '' : existing?.host_key_algorithm ?? '',
         execMode: execModeInput,
+        enableCiphertext: sealedEnable?.ciphertext ?? (existing as { enable_ciphertext?: string })?.enable_ciphertext ?? '',
+        enableIv: sealedEnable?.iv ?? (existing as { enable_iv?: string })?.enable_iv ?? '',
+        enableTag: sealedEnable?.tag ?? (existing as { enable_tag?: string })?.enable_tag ?? '',
+        enableProvided: sealedEnable ? 1 : 0,
+        clearEnableSecret: clearEnableSecret ? 1 : 0,
         passwordProvided: passwordProvided ? 1 : 0,
       });
 
@@ -696,7 +750,13 @@ export class SwitchManagerService {
     if (existing && existing.vendor !== vendor) {
       this.db.connection.prepare('DELETE FROM device_capabilities WHERE device_id = ?').run(deviceId);
     }
-    this.audit(actorId, 'switch.credentials.saved', deviceId, { vendor, protocol, sshPort });
+    this.audit(actorId, 'switch.credentials.saved', deviceId, {
+      vendor,
+      protocol,
+      sshPort,
+      execMode: execModeInput,
+      enableSecret: clearEnableSecret ? 'cleared' : Boolean(sealedEnable),
+    });
     return this.getCredentials(deviceId);
   }
 
@@ -706,6 +766,7 @@ export class SwitchManagerService {
     target: { host: string; port: number; username: string; password: string };
     vendor: string;
     execMode: ExecMode;
+    enableSecret: string;
     hostKey: { algorithm: string; base64: string } | null;
   } {
     const device = this.requireSwitch(deviceId);
@@ -722,6 +783,8 @@ export class SwitchManagerService {
     const execMode: ExecMode = storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
     return {
       target: { host: device.management_ip, port: row.ssh_port, username: row.username, password },
+      // The privileged-mode secret, decrypted only for the duration of a session.
+      enableSecret: enableSecretOf(row),
       vendor: row.vendor,
       execMode,
       hostKey: row.host_key_base64 ? { algorithm: row.host_key_algorithm, base64: row.host_key_base64 } : null,
@@ -761,7 +824,9 @@ export class SwitchManagerService {
     // reports which one did, so it can be remembered below.
     let runner: Awaited<ReturnType<typeof openDeviceRunner>>;
     try {
-      runner = await openDeviceRunner(session, credentials.execMode);
+      runner = await openDeviceRunner(session, credentials.execMode, undefined, {
+        enableSecret: credentials.enableSecret,
+      });
     } catch (error) {
       session.close();
       this.recordConnectionFailure(deviceId, error);
@@ -774,6 +839,10 @@ export class SwitchManagerService {
         .prepare('UPDATE device_credentials SET exec_mode = ? WHERE device_id = ? AND exec_mode = ?')
         .run(runner.mode, deviceId, 'auto');
     }
+    // Kept for the probe result: a session that never reached privileged mode is
+    // why a device answers "invalid input" to every command.
+    this.lastPrivileged = runner.privileged;
+    this.lastEnableOutput = runner.enableOutput;
 
     const adapted: RunnerSession = {
       exec: async (command, timeoutMs) => {
@@ -1027,6 +1096,13 @@ export class SwitchManagerService {
 
     return {
       deviceId,
+      /**
+       * False when the session stayed at the unprivileged prompt. Every command
+       * is refused there, and the operator needs to be told to add the enable
+       * secret rather than left with a device that "returns nothing".
+       */
+      privileged: this.lastPrivileged,
+      enableOutput: this.lastEnableOutput.slice(0, 600),
       adapter: result.adapter.id,
       adapterLabel: result.adapter.label,
       model: result.identify.model,
@@ -1347,7 +1423,12 @@ export class SwitchManagerService {
       // channel must be changeable too, so an operation never talks to the raw
       // session and always goes through the runner.
       const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
-      const runner = await openDeviceRunner(rawSession, storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto');
+      const runner = await openDeviceRunner(
+        rawSession,
+        storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
+        undefined,
+        { enableSecret: enableSecretOf(credentials) },
+      );
       const session = {
         exec: async (command: string, timeoutMs?: number) => {
           const result = await runner.exec(command, timeoutMs);

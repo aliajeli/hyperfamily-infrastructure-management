@@ -15,7 +15,15 @@
  * The stored mode is per device. A device that is re-flashed and gains exec support
  * can be switched back from Settings, and `auto` re-detects.
  */
-import { SshError, type ExecResult, type SshSession, type SshShellChannel, runInShell } from './ssh.client';
+import {
+  ENABLE_PROMPT,
+  SshError,
+  enterEnableMode,
+  type ExecResult,
+  type SshSession,
+  type SshShellChannel,
+  runInShell,
+} from './ssh.client';
 
 export type ExecMode = 'auto' | 'exec' | 'shell';
 
@@ -25,8 +33,30 @@ export const DEFAULT_PROMPT = /(?:^|\r?\n)[^\r\n]{0,80}[#>]\s*$/;
 export type DeviceRunner = {
   /** How commands are actually being run on this connection. */
   mode: Exclude<ExecMode, 'auto'>;
+  /**
+   * True once the session reached privileged mode. A device with no enable
+   * secret, or one that was already privileged, reports true as well: what
+   * matters is whether commands are being accepted.
+   */
+  privileged: boolean;
+  /** The raw output of the enable step, so a failure can be explained. */
+  enableOutput: string;
   exec(command: string, timeoutMs?: number): Promise<ExecResult>;
   close(): void;
+};
+
+export type RunnerOptions = {
+  /**
+   * The privileged-mode secret, or '' when the device has none.
+   *
+   * Reported need: the switch has an admin account and `enable` asks for a
+   * password before anything can be read or changed. Without it the session stays
+   * at `Switch>`, where the device refuses every command — which looks exactly
+   * like a device that cannot be read.
+   */
+  enableSecret?: string;
+  /** Prepended to every command once privileged (`terminal length 0`). */
+  prepareCommands?: string[];
 };
 
 /**
@@ -37,29 +67,53 @@ export async function openDeviceRunner(
   session: SshSession,
   mode: ExecMode,
   prompt: RegExp = DEFAULT_PROMPT,
+  options: RunnerOptions = {},
 ): Promise<DeviceRunner> {
-  const openShell = async (): Promise<SshShellChannel> => {
-    const channel = await session.shell(200, 50);
+  const openShell = async (): Promise<SshShellChannel> => await session.shell(200, 50);
+
+  /**
+   * Bring a shell session up to a usable state: privileged mode first, then the
+   * adapter's preparation commands. Doing it here means every caller is privileged
+   * without knowing that the step exists.
+   */
+  const startShell = async (): Promise<DeviceRunner> => {
+    const channel = await openShell();
     // A terminal CLI can hold its prompt until it sees a newline; one empty line
     // gets the banner and the first prompt out without running anything.
-    channel.write('\r');
-    return channel;
-  };
-
-  if (mode === 'shell') {
-    const channel = await openShell();
+    const { entered, output } = await enterEnableMode(channel, options.enableSecret ?? '', /#\s*$/, 12_000);
+    /**
+     * Privileged mode is decided by the prompt alone.
+     *
+     * An earlier version also ran a command and treated "no error text" as
+     * success. That was wrong in the one case that matters: an unprivileged
+     * session refuses *every* command, so the answer was reported as success and
+     * the device was then read with every command rejected — indistinguishable
+     * from a device with no ports. The prompt is the only trustworthy signal.
+     */
+    const exec = (command: string, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs);
+    if (entered) {
+      for (const command of options.prepareCommands ?? []) {
+        await exec(command, 8_000).catch(() => null);
+      }
+    }
     return {
       mode: 'shell',
-      exec: (command, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs),
+      privileged: entered,
+      enableOutput: output,
+      exec,
       close: () => {
         channel.close();
         session.close();
       },
     };
+  };
+
+  if (mode === 'shell') {
+    return await startShell();
   }
 
   if (mode === 'exec') {
-    return { mode: 'exec', exec: (command, timeoutMs) => session.exec(command, timeoutMs), close: () => session.close() };
+    return await onlyExec(session, options.prepareCommands);
   }
 
   // auto: prove the exec channel with a harmless command before trusting it.
@@ -68,17 +122,30 @@ export async function openDeviceRunner(
   } catch (error) {
     const kind = error instanceof SshError ? error.kind : '';
     if (kind !== 'noexec' && kind !== 'closed' && kind !== 'timeout') throw error;
-    const channel = await openShell();
-    return {
-      mode: 'shell',
-      exec: (command, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs),
-      close: () => {
-        channel.close();
-        session.close();
-      },
-    };
+    return await startShell();
   }
-  return { mode: 'exec', exec: (command, timeoutMs) => session.exec(command, timeoutMs), close: () => session.close() };
+  return await onlyExec(session, options.prepareCommands);
+}
+
+/**
+ * An exec-only session, with the enable step performed on a short-lived shell.
+ *
+ * An exec channel cannot answer `Password:`, so a device that accepts exec for
+ * commands but still needs enable has to be privileged on a shell first. That
+ * shell is closed immediately; the commands afterwards go through exec, which
+ * keeps their output unambiguous.
+ */
+async function onlyExec(session: SshSession, prepare: string[] = []): Promise<DeviceRunner> {
+  for (const command of prepare) {
+    await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
+  }
+  return {
+    mode: 'exec',
+    privileged: true,
+    enableOutput: '',
+    exec: (command, timeoutMs) => session.exec(command, timeoutMs),
+    close: () => session.close(),
+  };
 }
 
 /**

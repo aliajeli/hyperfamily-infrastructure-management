@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.1.4 — The enable secret, so the switch actually lets commands through
+
+Reported: it still fails. The switch has an admin account, and typing `enable`
+asks for a password before privileged mode.
+
+### The cause: the session never reached privileged mode
+
+Authenticating over SSH only gets you to `Switch>`. Reading ports, VLANs and
+statistics — and changing anything — needs `Switch#`, which on IOS means typing
+`enable` and answering `Password:`. The app never did that, so it was logged in,
+unprivileged, and the device refused **every** command. A refused command prints
+nothing useful, which is why it looked like "the switch returns no ports".
+
+### What is new
+
+- **Enable secret** in the switch connection settings, stored encrypted like the
+  SSH password and never returned by the API (`hasEnableSecret` only).
+- The session enters privileged mode once per connection, before anything else:
+  `enable` → the secret → `terminal length 0` → the real command. Then it stays
+  in that mode for reads, operations and the command box.
+- Privilege is decided by the **`#` prompt**, never by "the command printed no
+  error" — an unprivileged IOS refuses everything, so that check would lie.
+- The secret is sent **once**. A wrong secret is reported as a wrong secret
+  rather than retried, because three failures lock the account on many firmware
+  revisions.
+- With **no** secret stored, `enable` is not sent at all: the device would sit at
+  `Password:` and the session would hang. The app opens unprivileged and says so.
+- Reads that fail this way are now unmistakable: the probe returns
+  `privileged: false` with what the switch printed, and the UI says the session
+  never reached privileged mode and to add the enable secret — instead of
+  reporting "0 interfaces".
+
+### Also fixed
+
+- A shell channel that received its banner before the reader attached lost that
+  output, so the app could wait for a prompt that had already arrived. The
+  channel now keeps its recent output and replays it.
+- The switch list carries `hasEnableSecret`, so the warning can tell "no secret
+  stored" from "the stored secret was refused".
+
+Verified against a device that requires the enable step: the session reports
+`privileged: true`, reads 24 ports from `show interfaces status`, and a
+description change is applied, read back and verified on the device.
+
 ## 1.1.3 — Devices without an SSH exec channel, and a readable `generic` adapter
 
 Reported: SSH works in the terminal and SNMP is fixed, but reading the switch

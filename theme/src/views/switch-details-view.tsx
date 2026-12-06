@@ -37,6 +37,7 @@ import {
   type SwitchServices,
   type SwitchSnapshot,
 } from '@/lib/api';
+import { describeProbe } from '@/lib/switch-privilege';
 import { useConsole } from '@/state/use-console';
 import { useTerminal } from '@/state/terminal-provider';
 import { cn } from '@/lib/utils';
@@ -170,10 +171,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
     setBusy('probe');
     try {
       const result = await api.switchManager.probe(deviceId, false);
-      notify(
-        `${result.adapterLabel}${result.model ? ` · ${result.model}` : ''}: ${result.interfaces ?? 0} interfaces, ` +
-          `${result.vlans ?? 0} VLANs read in ${result.durationMs} ms.`,
-      );
+      const message = describeProbe(result, Boolean(detail?.connection.hasEnableSecret));
+      // A probe that detects the switch but never gains privilege is a failure the
+      // user has to act on, so it is shown as an error rather than a success notice.
+      if (result.privileged === false) setError(message);
+      else notify(message);
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The device could not be read.');
@@ -841,6 +843,7 @@ function SettingsTab({
   const [sshPort, setSshPort] = useState(String(detail.connection.sshPort));
   const [vendor, setVendor] = useState(detail.connection.vendorChoice);
   const [execMode, setExecMode] = useState(detail.connection.execMode || 'auto');
+  const [enableSecret, setEnableSecret] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [command, setCommand] = useState('');
@@ -953,9 +956,11 @@ function SettingsTab({
         sshPort: Number(sshPort),
         vendor,
         execMode,
+        ...(enableSecret ? { enableSecret } : {}),
       });
       setPassword('');
-      notify('Connection settings saved. The password is stored encrypted and never shown again.');
+      setEnableSecret('');
+      notify('Connection settings saved. Passwords are stored encrypted and never shown again.');
       await onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The settings could not be saved.');
@@ -1039,6 +1044,23 @@ function SettingsTab({
                 className="h-8 text-[11px]"
                 autoComplete="new-password"
               />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">
+                Enable secret {detail.connection.hasEnableSecret && <span className="text-success">(stored)</span>}
+              </Label>
+              <Input
+                type="password"
+                value={enableSecret}
+                onChange={(event) => setEnableSecret(event.target.value)}
+                placeholder={detail.connection.hasEnableSecret ? 'leave blank to keep' : 'the password enable asks for'}
+                className="h-8 text-[11px]"
+                autoComplete="new-password"
+              />
+              <p className="text-[10px] text-muted-foreground">
+                Needed when the switch asks for a password after <span className="font-mono">enable</span>. Without it the
+                session stays unprivileged and every command is refused.
+              </p>
             </div>
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">Command transport</Label>

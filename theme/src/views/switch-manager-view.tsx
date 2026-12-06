@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, type ManagedSwitch } from '@/lib/api';
+import { describeProbe } from '@/lib/switch-privilege';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
@@ -123,12 +124,7 @@ export function SwitchManagerView() {
     setBusy(entry.deviceId);
     try {
       const result = await api.switchManager.probe(entry.deviceId, false);
-      notify(
-        `${entry.name}: ${result.adapterLabel} detected` +
-          (result.interfaces === null ? '' : `, ${result.interfaces} interfaces`) +
-          (result.vlans === null ? '' : `, ${result.vlans} VLANs`) +
-          ` in ${result.durationMs} ms.`,
-      );
+      notify(`${entry.name}: ${describeProbe(result, entry.hasEnableSecret)}`);
       await load();
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : 'The switch could not be read.');

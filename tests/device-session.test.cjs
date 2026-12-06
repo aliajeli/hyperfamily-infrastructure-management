@@ -49,8 +49,23 @@ const connect = async (port) => {
   return session;
 };
 
-test.after(() => {
+/**
+ * Every mock server opened by this file, closed when the file is done.
+ *
+ * An open ssh2 server keeps the process alive, so a file that passes all its
+ * assertions can still be reported as a timeout with no failing test. Cleanup is
+ * therefore centralised rather than left to each test's own `finally`.
+ */
+const servers = [];
+const startEnableSwitchTracked = async () => {
+  const server = await startEnableSwitch();
+  servers.push(server);
+  return server;
+};
+
+test.after(async () => {
   for (const session of sessions) session.close();
+  for (const server of servers) await server.close().catch(() => {});
 });
 
 test.it('falls back to an interactive shell when the device rejects exec', async () => {
@@ -120,4 +135,94 @@ test.it('strips the command echo but keeps the output that follows it', () => {
   // Output with no echo at all is returned untouched.
   assert.equal(stripCommandEcho('plain output', 'show version'), 'plain output');
   assert.equal(stripCommandEcho('anything', ''), 'anything');
+});
+
+/* ------------------------------------------------------- privileged mode */
+
+const { startEnableSwitch, ENABLE_SECRET } = require('./support/mock-enable-switch.cjs');
+
+test.it('enters privileged mode before running anything, then reads the ports', async () => {
+  // The reported device: an admin account, a switch that asks for the enable
+  // secret, and no exec channel. Without the secret every command is refused and
+  // the device looks unreadable.
+  const mock = await startEnableSwitchTracked();
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, {
+      enableSecret: ENABLE_SECRET,
+      prepareCommands: ['terminal length 0'],
+    });
+    assert.equal(runner.mode, 'shell');
+    assert.equal(runner.privileged, true, 'the session must report that it reached privileged mode');
+    const result = await runner.exec('show interfaces status', 10_000);
+    assert.match(result.output, /Gi1\/0\/1/);
+    assert.match(result.output, /Gi1\/0\/3/);
+    // The order matters: enable, the secret, then preparation, then the command.
+    assert.deepEqual(mock.state.input.slice(0, 4), ['enable', ENABLE_SECRET, 'terminal length 0', 'show interfaces status']);
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('reports an unprivileged session instead of pretending it worked', async () => {
+  const mock = await startEnableSwitchTracked();
+  try {
+    const session = await connect(mock.port);
+    // No secret: the device stays at `Switch>` and refuses every command, so the
+    // honest answer is "not privileged", not "no interfaces".
+    const runner = await openDeviceRunner(session, 'auto', undefined, { enableSecret: '' });
+    assert.equal(runner.privileged, false);
+    const refused = await runner.exec('show interfaces status', 6_000);
+    assert.match(refused.output, /Invalid input|%/i);
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('sends the enable secret once, and never on a wrong one', async () => {
+  const mock = await startEnableSwitchTracked();
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, { enableSecret: 'wrong-secret' });
+    assert.equal(runner.privileged, false);
+    assert.equal(mock.state.rejectedEnable, true);
+    // Sending it twice would count as a second failed attempt and lock the account
+    // on firmware that locks after three.
+    assert.equal(mock.state.enableAttempts, 1);
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('applies a configuration change in privileged mode and the device keeps it', async () => {
+  // Reading the ports is only half the job: the same privileged session has to be
+  // able to change them. The mock records what it was told to write, so this
+  // asserts the command reached the right interface rather than just that the
+  // session stayed open.
+  const mock = await startEnableSwitchTracked();
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, {
+      enableSecret: ENABLE_SECRET,
+      prepareCommands: ['terminal length 0'],
+    });
+    assert.equal(runner.privileged, true);
+    await runner.exec('configure terminal', 10_000);
+    await runner.exec('interface Gi1/0/2', 10_000);
+    const applied = await runner.exec('description desk-printer', 10_000);
+    await runner.exec('end', 10_000);
+    assert.equal(applied.output.includes('Invalid input'), false, 'the device must accept the configuration line');
+    assert.equal(mock.state.descriptions['Gi1/0/2'], 'desk-printer');
+    assert.equal(mock.state.configMode, false, 'the session must leave configuration mode');
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
 });
