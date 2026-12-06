@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.1.6 — 48 ports read where 0 were reported, and the read finally appears in Activity
+
+Reported on a **Cisco IOS-XE · WS-C3560-48PS**: *"Cisco IOS-XE · WS-C3560-48PS: 0
+interfaces, 10 VLANs read in 63573 ms over an interactive shell"* — the VLANs were
+found, the ports were not, and Activity still showed nothing.
+
+Three separate causes, all of which had to be fixed for that sentence to be true.
+
+### 1. The pager (why it took 63 seconds)
+
+`terminal length 0` was sent by the service **after** the adapter had already run
+its first command, so the port table was printed with the pager on: one screenful,
+then `--More--`, then silence. Nothing answered it, the wait expired at its
+timeout, and the table arrived truncated — a header and no rows. `show vlan brief`
+is short enough to fit one screen, which is exactly why the VLANs survived.
+
+- `terminal length 0` is now sent **inside the session**, before its first command.
+- Any `--More--` prompt is answered with a space, and its presence is reported.
+- A command whose wait expired without the prompt is returned as `failed: 'timeout'`
+  rather than as an empty success, so a cut-off read can never again look like a
+  switch with no ports.
+
+### 2. The table shape (why the ports were 0 even when they arrived)
+
+`show interfaces status` does not have one column layout. On a Catalyst 3560/3750
+the `Name` column sits between the port and its status, and a name longer than its
+pad (`TenGigabitEthernet1/0/1`) pushes the status into the same field. Either one
+made every row fail the row test silently.
+
+- The parser now finds the status by name anywhere in the row, handles a `Name`
+  column, keeps long interface names, and re-splits a status glued to the next
+  column.
+- When the table still yields no rows, `show ip interface brief` is asked instead
+  — a different command with a different shape, so one bad layout cannot hide
+  every port. Which command produced the ports is reported.
+
+### 3. Activity (why the tab was empty)
+
+A read only wrote an audit event, and the Activity tab lists operations — so
+"what happened when I pressed read" left no trace there. A failed read wrote
+nothing at all.
+
+- Every read is now an entry: outcome, reason, the command that produced the
+  ports, and the ports themselves.
+- A failed row shows its reason in the message column (colour-coded), instead of
+  appearing blank because the change view had priority.
+- A read that collected nothing says `(none read)` instead of looking empty.
+
+Verified live against a 48-port switch with the pager on and the 3560 column
+layout: **48 interfaces in 1.4 s**, `portSourceCommand: show interfaces status`,
+and the read visible in Activity, followed by a failed read recorded with its
+reason.
+
 ## 1.1.5 — A read that fails now says why, and the exec channel stops lying
 
 Reported: every capability except the MAC table was green, the switch answered in

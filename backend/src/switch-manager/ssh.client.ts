@@ -26,7 +26,32 @@ export type SshTarget = {
   hostKey: HostKey | null;
 };
 
-export type ExecResult = { output: string; exitCode: number | null };
+/**
+ * A CLI pager waiting for a keypress: `--More--`, `--More-- or (q)uit`,
+ * `<--- More --->`, `---- More ----`, and the backspace-padded forms.
+ *
+ * A pager that nobody answers looks exactly like a switch that has no ports: the
+ * command prints one screen, the wait ends on its timeout, and the table it was
+ * printing is truncated by whatever happened to arrive. It must be answered, and
+ * its presence must be reported, not silently tolerated.
+ */
+export const PAGER_PROMPT = /(-{1,2}\s*more\s*-{1,2}|<{1,3}\s*-*\s*more\s*-*\s*>{1,3}|\bmore\b\s*(or\s*\(q\)uit)?)[^\n]*$/i;
+
+export type ExecFailure = 'timeout' | 'rejected' | 'empty';
+
+export type ExecResult = {
+  output: string;
+  exitCode: number | null;
+  /**
+   * Set when the command did not produce a usable answer, so a caller can say what
+   * happened instead of reporting an empty read as a success.
+   */
+  failed?: ExecFailure;
+  /** True when a pager had to be answered, or was answered and kept coming. */
+  paged?: boolean;
+  /** How long the command actually took, for the "why was that 63 s" question. */
+  durationMs?: number;
+};
 
 export type SshSession = {
   /** The key the device actually presented. Null when verification was bypassed by ssh2 itself. */
@@ -214,6 +239,7 @@ export function openSshSession(options: OpenSshOptions): Promise<SshSession> {
 
 function execOn(client: Client, command: string, timeoutMs: number): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
     let output = '';
     let exitCode: number | null = null;
     let finished = false;
@@ -249,7 +275,14 @@ function execOn(client: Client, command: string, timeoutMs: number): Promise<Exe
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        resolve({ output, exitCode });
+        // Silence over exec is not an answer. Recording it as a failure lets the
+        // caller name the transport instead of storing an empty read as success.
+        resolve({
+          output,
+          exitCode,
+          durationMs: Date.now() - startedAt,
+          ...(output.trim() ? {} : { failed: 'empty' as const }),
+        });
       });
     });
   });
@@ -320,16 +353,58 @@ export async function runInShell(
   timeoutMs: number,
 ): Promise<ExecResult> {
   return new Promise<ExecResult>((resolve, reject) => {
+    const startedAt = Date.now();
     let output = '';
     let primed = '';
     let echoed = false;
     let settled = false;
+    let paged = false;
+    let pagerAnswers = 0;
+    /**
+     * The pager is answered, not waited out.
+     *
+     * Reported: `show interfaces status` on a 48-port switch took 63 s and returned
+     * nothing while `show vlan brief` worked. The switch was paging: it printed one
+     * screen, waited for a key, and the wait expired — so the table was truncated
+     * before the rows a parser needs had arrived. A space advances it (and is what
+     * the CLI expects); `q` would abandon the command.
+     */
+    const answerPager = (text: string) => {
+      /**
+       * The prompt can arrive in the same chunk as the pager, so the flag is set
+       * whenever a pager token appears at all; the space is only sent when the
+       * chunk *ends* in one — that is the moment the device is actually waiting.
+       */
+      if (!PAGER_PROMPT.test(text)) return;
+      paged = true;
+      if (!PAGER_PROMPT.test(text.slice(-200))) return;
+      pagerAnswers += 1;
+      // Bounded: a device that ignores the space must not be fed forever.
+      if (pagerAnswers <= 64) channel.write(' ');
+    };
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) reject(error);
-      else resolve({ output, exitCode: 0 });
+      const durationMs = Date.now() - startedAt;
+      if (error) {
+        reject(error);
+        return;
+      }
+      /**
+       * A wait that ended without the prompt did not produce an answer, even when
+       * text arrived. Saying so is the difference between "the switch has no
+       * Ethernet ports" and "this read was cut off" — two problems with two
+       * different fixes.
+       */
+      const completed = prompt.test(output) && output.trim().length > 0;
+      resolve({
+        output,
+        exitCode: 0,
+        durationMs,
+        ...(paged ? { paged: true } : {}),
+        ...(completed ? {} : { failed: 'timeout' as const }),
+      });
     };
     const timer = setTimeout(() => finish(), timeoutMs);
     channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
@@ -343,13 +418,19 @@ export async function runInShell(
         // The echo arrives as the command followed by CR/LF (and possibly split
         // across chunks), so it is matched tolerantly rather than by exact suffix.
         const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (!new RegExp(escaped + '[\\s]*$').test(primed)) return;
+        if (!new RegExp(escaped + '[\\s]*$').test(primed)) {
+          // A pager left over from an earlier command still has to be advanced, or
+          // the echo of this command lands inside it and is never seen.
+          answerPager(primed);
+          return;
+        }
         echoed = true;
         // Everything before the echo belongs to the previous command.
         output = '';
         return;
       }
       output += chunk;
+      answerPager(output);
       if (prompt.test(output) && output.trim().length > 0) finish();
     });
     channel.write(command + '\r');

@@ -78,6 +78,9 @@ function startEnableSwitch(options = {}) {
 
   const prompt = () => (state.privileged ? 'CoreSwitch# ' : 'CoreSwitch> ');
 
+  /** Page size, when the fixture should behave like a switch whose pager is on. */
+  state.pagerLines = options.pagerLines ?? 0;
+
   const answer = (line) => {
     const command = line.trim();
     if (!command) return '';
@@ -88,7 +91,25 @@ function startEnableSwitch(options = {}) {
       return "% Invalid input detected at '^' marker.";
     }
     if (command === 'show version' || command === 'show version | include Version') return banner.trim();
-    if (command === 'show interfaces status') return portTable();
+    if (command === 'show interfaces status') {
+      /**
+       * Paging, as a real switch does it when `terminal length 0` never arrived:
+       * one screen, then `--More--` and nothing else until a key is pressed. The
+       * old reader waited for a prompt that could not come and returned whatever
+       * had arrived, which on a 48-port table is a header and no rows.
+       *
+       * The rows are split rather than repeated, so a reader that ignores the
+       * pager genuinely loses the rest of the table — which is the reported bug.
+       */
+      if (state.pagerLines) {
+        const lines = portTable().split('\r\n');
+        const screen = Math.max(1, Number(state.pagerLines) - 1);
+        state.paging = true;
+        state.pendingRows = lines.slice(screen);
+        return lines.slice(0, screen).join('\r\n') + '\r\n --More-- ';
+      }
+      return portTable();
+    }
     if (command.startsWith('show interfaces status | include')) {
       const name = command.split('include')[1].trim();
       const row = portTable()
@@ -167,7 +188,8 @@ function startEnableSwitch(options = {}) {
           stream.on('data', (chunk) => {
             for (const raw of chunk.toString('utf8').split(/\r?\n/).filter((entry) => entry.length > 0)) {
               const line = raw.replace(/\r/g, '');
-              if (line === '' ) continue;
+              // A single space is the pager's "next page", so it is not dropped.
+              if (line === '') continue;
               state.input.push(line.trim());
               // Echo, as a terminal does. The password is never echoed.
               if (!awaitingPassword) stream.write(line + '\r\n');
@@ -183,13 +205,32 @@ function startEnableSwitch(options = {}) {
                 }
                 continue;
               }
+              /**
+               * A space at the `--More--` prompt advances the pager: the rest of the
+               * table is printed and the prompt comes back. Answered here so the
+               * client's space is visible in `state.input` and in the assertions.
+               */
+              if (state.paging && line.trim() === '') {
+                // A space advances to the next page and the prompt comes back.
+                state.paging = false;
+                state.pagerAnswers = (state.pagerAnswers ?? 0) + 1;
+                const rest = (state.pendingRows ?? []).join('\r\n');
+                state.pendingRows = [];
+                stream.write('\r\n' + rest + '\r\n' + prompt());
+                continue;
+              }
               if (!state.privileged && line.trim() === 'enable') {
                 awaitingPassword = true;
                 stream.write(answer('enable'));
                 continue;
               }
               const response = answer(line);
-              stream.write('\r\n' + response + '\r\n' + prompt());
+              /**
+               * A paging device prints a screenful and stops. Sending the prompt
+               * anyway would make the pager indistinguishable from a completed
+               * command, which is how a truncated read used to look successful.
+               */
+              stream.write('\r\n' + response + (state.paging ? '' : '\r\n' + prompt()));
             }
           });
           session.on('close', () => stream.end());

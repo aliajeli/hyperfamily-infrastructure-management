@@ -329,3 +329,57 @@ test.describe('statistics parsing', () => {
     assert.equal(stats.txPackets, null);
   });
 });
+
+/* ------------------------------------------------- reported: 0 ports, 10 VLANs */
+
+/*
+ * A WS-C3560-48PS read 10 VLANs and 0 interfaces. Two shapes defeat the old
+ * parser, both reproduced here.
+ */
+
+test.it('parses a port table whose Name column is between the port and its status', () => {
+  // Catalyst 3560/3750 `show interfaces status`: status is not the second column.
+  const output = [
+    'Port      Name               Status       Vlan       Duplex  Speed Type',
+    'Fa0/1     desk-01            connected    10         a-full  a-100 10/100BaseTX',
+    'Fa0/2                        notconnect   10           auto   auto 10/100BaseTX',
+    'Fa0/3     printer            disabled     20           auto   auto 10/100BaseTX',
+  ].join('\n');
+  const parsed = adapters.ciscoIos.parseInterfaces(output);
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(parsed.map((entry) => entry.name), ['Fa0/1', 'Fa0/2', 'Fa0/3']);
+  assert.equal(parsed[0].description, 'desk-01');
+  assert.equal(parsed[2].operStatus, 'down');
+  assert.equal(parsed[1].vlanId, 10);
+});
+
+test.it('keeps long interface names that overflow their column', () => {
+  const output = [
+    'Port                        Status    Vlan     Duplex Speed Type',
+    'TenGigabitEthernet1/0/1      connected 100      full   10G   10/100/1000BaseTX',
+    'GigabitEthernet1/0/48        notconnect 1       auto   auto  10/100/1000BaseTX',
+  ].join('\n');
+  const parsed = adapters.ciscoIos.parseInterfaces(output);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, 'TenGigabitEthernet1/0/1');
+  assert.equal(parsed[0].speedMbps, 10000);
+});
+
+test.it('reads the port list from show ip interface brief when the status table is unusable', () => {
+  const brief = [
+    'Interface              IP-Address      OK? Method Status                Protocol',
+    'GigabitEthernet1/0/1   10.20.0.10      YES NVRAM  up                    up',
+    'GigabitEthernet1/0/2   unassigned      YES unset  administratively down down',
+    'GigabitEthernet1/0/3   unassigned      YES unset  down                  down',
+  ].join('\n');
+  const parsed = adapters.ciscoIos.parseInterfacesFallback(brief);
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(parsed.map((entry) => entry.name), [
+    'GigabitEthernet1/0/1',
+    'GigabitEthernet1/0/2',
+    'GigabitEthernet1/0/3',
+  ]);
+  assert.equal(parsed[0].operStatus, 'up');
+  assert.equal(parsed[1].adminStatus, 'down', 'administratively down is an admin-down port');
+  assert.equal(parsed[2].operStatus, 'down');
+});
