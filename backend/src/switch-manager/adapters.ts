@@ -84,12 +84,15 @@ export type Adapter = {
   commands: {
     identify: string;
     interfaces?: string;
+    /** A second port command, tried only when `interfaces` yields no rows. */
+    interfacesFallback?: string;
     vlans?: string;
     stats?: (interfaceName: string) => string;
     runningConfig?: string;
   };
   parseIdentify?: (output: string) => { model: string; version: string };
   parseInterfaces?: (output: string) => ParsedInterface[];
+  parseInterfacesFallback?: (output: string) => ParsedInterface[];
   parseVlans?: (output: string) => ParsedVlan[];
   parseStats?: (output: string) => InterfaceStats;
   /** Commands that set `setting` on `interfaceName`, in a form the CLI accepts. */
@@ -211,18 +214,62 @@ const CISCO_STATUS_WORDS = /^(connected|notconnect|not-connect|disabled|err-disa
  * be empty. Cells are therefore found by two or more spaces, and the status word
  * is located by name rather than by position: that survives a description that is
  * long, short or absent.
+ *
+ * Reported on a WS-C3560-48PS: `show vlan brief` parsed 10 VLANs while the port
+ * table produced **0 interfaces** on the same session. The column set is not
+ * fixed across IOS/IOS-XE builds — `Name` may sit between the port and its status
+ * (Catalyst 3560/3750 are like that), an interface name may be longer than the
+ * column is padded for (`TenGigabitEthernet1/0/1`), and a name may contain a
+ * single space (`Gi1/0/1 `). Each of those used to drop every row silently, which
+ * looked like a switch with no ports.
  */
 const ciscoInterfaces = (output: string): ParsedInterface[] => {
   const result: ParsedInterface[] = [];
-  for (const line of output.split(/\r?\n/)) {
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, '');
     if (!line.trim() || /^Port\s/i.test(line.trim()) || /^-{2,}/.test(line.trim())) continue;
+    // A pager prompt that slipped into the table is not a row.
+    if (/--\s*more\s*--|more\s*or\s*\(q\)uit/i.test(line)) continue;
+    // Two or more spaces split cells; a heading word left over from a wrapped table
+    // is ignored below.
     const cells = line.trim().split(/\s{2,}/);
     if (cells.length < 2) continue;
-    const name = cells[0];
-    if (!/^[A-Za-z]/.test(name) || /status/i.test(name)) continue;
-    const statusIndex = cells.findIndex((cell, position) => position > 0 && CISCO_STATUS_WORDS.test(cell.trim()));
-    if (statusIndex < 0) continue;
-    const description = cells.slice(1, statusIndex).join(' ').trim();
+    /**
+     * The name is the first cell. A long interface name can leave a single space
+     * before an empty `Name` column (`TenGigabitEthernet1/0/1 connected ...`), so a
+     * first cell that does not look like an interface name is re-split on single
+     * spaces and only its head is taken as the name.
+     */
+    let name = cells[0].trim();
+    if (/\s/.test(name)) {
+      const head = name.split(/\s+/)[0];
+      if (/\d/.test(head)) name = head;
+    }
+    if (!/^[A-Za-z]/.test(name) || /status/i.test(name) || /^name$/i.test(name)) continue;
+    /**
+     * The status word can be glued to the column after it: when the name overflows
+     * its column the padding between status and VLAN collapses to a single space
+     * (`TenGigabitEthernet1/0/1      connected 100      full`), so the status is
+     * found at the *start* of a cell and the rest of that cell is put back as the
+     * following column.
+     */
+    let statusIndex = cells.findIndex(
+      (cell, position) => position > 0 && CISCO_STATUS_WORDS.test(cell.trim()),
+    );
+    if (statusIndex < 0) {
+      statusIndex = cells.findIndex(
+        (cell, position) => position > 0 && CISCO_STATUS_WORDS.test(cell.trim().split(/\s+/)[0] ?? ''),
+      );
+      if (statusIndex < 0) continue;
+      const [head, ...rest] = cells[statusIndex].trim().split(/\s+/);
+      cells.splice(statusIndex, 1, head, rest.join(' '));
+    }
+    // `Name` is sometimes a column of its own; it is a heading, not a description.
+    const description = cells
+      .slice(1, statusIndex)
+      .filter((cell) => !/^name$/i.test(cell.trim()))
+      .join(' ')
+      .trim();
     const vlanCell = cells[statusIndex + 1] ?? '';
     const vlan = /^\d{1,4}$/.test(vlanCell.trim()) ? Number(vlanCell.trim()) : null;
     const duplexCell = (cells[statusIndex + 2] ?? '').toLowerCase().replace(/^a-/, '');
@@ -245,6 +292,57 @@ const ciscoInterfaces = (output: string): ParsedInterface[] => {
   return result;
 };
 
+/**
+ * `show ip interface brief` as a second opinion on the port list.
+ *
+ * It is a different command with a different table shape, printed for every
+ * interface regardless of VLAN and without paging sensitivity. When the status
+ * table cannot be parsed — a column layout this build does not use, a pager that
+ * cut it short, a firmware quirk — this still produces the port list, so a switch
+ * is never reported as having no ports when it plainly has them.
+ *
+ *   Interface              IP-Address      OK? Method Status                Protocol
+ *   GigabitEthernet0/1     10.20.0.10      YES NVRAM  up                    up
+ *   FastEthernet0/2        unassigned      YES unset  administratively down down
+ */
+const ciscoInterfacesBrief = (output: string): ParsedInterface[] => {
+  const result: ParsedInterface[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^Interface\s/i.test(line) || /^-{2,}/.test(line)) continue;
+    const cells = line.split(/\s+/);
+    if (cells.length < 3) continue;
+    const name = cells[0];
+    if (!/^[A-Za-z]/.test(name) || !/\d|\//.test(name)) continue;
+    // The status/protocol pair is at the end; only the status matters here.
+    const lowered = line.toLowerCase();
+    const administrativelyDown = /administratively down/.test(lowered);
+    const statusWord = administrativelyDown
+      ? 'down'
+      : /\bup\b\s+(up|down)\s*$/.test(lowered)
+        ? 'up'
+        : /\bdown\b/.test(lowered)
+          ? 'down'
+          : '';
+    if (!statusWord) continue;
+    result.push({
+      name,
+      portIndex: detectIndex(name, result.length + 1),
+      description: '',
+      adminStatus: administrativelyDown ? 'down' : 'up',
+      operStatus: statusWord === 'up' ? 'up' : 'down',
+      vlanId: null,
+      speedMbps: null,
+      duplex: '',
+      poeSupported: false,
+      poeEnabled: false,
+      poePowerMw: null,
+      lastStatusChange: '',
+    });
+  }
+  return result;
+};
+
 export const ciscoIos: Adapter = {
   id: 'cisco_ios',
   label: 'Cisco IOS / IOS-XE',
@@ -258,6 +356,11 @@ export const ciscoIos: Adapter = {
   commands: {
     identify: 'show version',
     interfaces: 'show interfaces status',
+    /**
+     * Tried only when the primary table yields no rows. A different command and a
+     * different shape, so one bad column layout cannot hide every port.
+     */
+    interfacesFallback: 'show ip interface brief',
     vlans: 'show vlan brief',
     stats: (name) => 'show interfaces ' + name,
     runningConfig: 'show running-config',
@@ -274,6 +377,7 @@ export const ciscoIos: Adapter = {
     version: (output.match(/Version\s+([^,\s]+)/i)?.[1] ?? '').trim(),
   }),
   parseInterfaces: ciscoInterfaces,
+  parseInterfacesFallback: ciscoInterfacesBrief,
   parseVlans: (output) => {
     // `show vlan brief`: VLAN  Name  Status  Ports...
     const result: ParsedVlan[] = [];

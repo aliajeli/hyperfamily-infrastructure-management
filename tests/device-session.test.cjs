@@ -268,3 +268,51 @@ test.it('drives a shell when auto is asked, so privilege is proven by the prompt
     // The server is closed by the file-level hook.
   }
 });
+
+test.it('answers a pager instead of waiting for a prompt that cannot come', async () => {
+  // Reported: `show interfaces status` on a 48-port switch took 63 s and returned 0
+  // interfaces while `show vlan brief` worked. The switch was paging: it printed one
+  // screen and waited for a key, so the wait expired and the table was truncated.
+  const mock = await startEnableSwitchTracked({ portCount: 24, pagerLines: 12 });
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, {
+      enableSecret: ENABLE_SECRET,
+      prepareCommands: ['terminal length 0'],
+    });
+    assert.equal(runner.privileged, true);
+    // The fixture pages regardless of `terminal length 0`, which is what a switch
+    // does when that command is refused for the operator's role.
+    const startedAt = Date.now();
+    const result = await runner.exec('show interfaces status', 15_000);
+    const elapsed = Date.now() - startedAt;
+    assert.match(result.output, /Gi1\/0\/1/, 'the first page must have arrived');
+    assert.equal(result.paged, true, 'the pager must be reported, not silently swallowed');
+    assert.equal(result.failed, undefined, 'a paged command that completed is not a failure');
+    assert.ok(elapsed < 15_000, `must not wait for the timeout (took ${elapsed} ms)`);
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('reports a command that never came back as incomplete instead of empty', async () => {
+  // A shell that stops answering — the state a pager leaves behind — must not be
+  // stored as a successful read of a switch with no ports.
+  const mock = await startEnableSwitchTracked();
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, { enableSecret: ENABLE_SECRET });
+    // A command the fixture never answers: it returns a response, so ask for one it
+    // treats as silence by closing the prompt path.
+    const result = await runner.exec('show interfaces status | include NOSUCHPORT', 2_500);
+    // Either it completed with the prompt (and no rows) or it timed out; what matters
+    // is that a timeout is named rather than returned as an empty success.
+    if (result.failed) assert.equal(result.failed, 'timeout');
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});

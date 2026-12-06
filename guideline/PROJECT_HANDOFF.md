@@ -1071,6 +1071,44 @@ answered "switch>"", stored as `lastRead.result = incomplete` and still visible
 after a reload; the same device reads 4 (mock) ports with the transport set to
 shell, `lastRead.result = ok`.
 
+### 1.1.6 follow-up: "0 interfaces, 10 VLANs, 63 seconds, and Activity shows nothing"
+
+Reported on a WS-C3560-48PS. Three independent causes.
+
+**The pager.** `terminal length 0` was sent by the service *after* the adapter had
+run its first command, so `show interfaces status` was printed with the pager on:
+one screen, `--More--`, then silence until the wait expired. `show vlan brief` fits
+a screen, which is why the VLANs came back and the ports did not. The runner now
+sends `terminal length 0` itself before its first command (`prepareCommands` is
+passed by `withSession`), `runInShell` answers any pager token with a space and
+reports `paged: true`, and a wait that ends without the prompt returns
+`failed: 'timeout'` instead of an empty success.
+
+**The table shape.** `ciscoInterfaces` assumed port-then-status. A 3560/3750 puts
+`Name` between them, and a name longer than its pad glues the status to the next
+column. Both dropped every row silently. The parser now locates the status word
+anywhere in the row, ignores a `Name` heading cell, and re-splices a glued status.
+Because a single layout is a single point of failure, `commands.interfacesFallback`
+(`show ip interface brief`) and `parseInterfacesFallback` are tried when the
+primary table yields no rows; the probe reports `portSourceCommand` and a
+`portNote` describing what each command said.
+
+**Activity.** A read wrote only an audit event, and the tab lists
+`switch_operations`, so it looked like nothing had happened; a failed read wrote
+nothing. The probe now inserts a `probe` row with its outcome, reason, the command
+that produced the ports and the ports themselves; `recordConnectionFailure` uses
+the same action so both appear together. The UI shows a failed row's message in
+the message column (it was the last fallback, so failures looked blank) and prints
+`(none read)` for a read that collected nothing.
+
+`RunnerSession.exec` now returns `ExecResult` (with `failed`, `paged`,
+`durationMs`) rather than `{ output, exitCode }`, so a caller cannot confuse a
+truncated answer with an empty device.
+
+Verified live: 48 interfaces in 1.4 s with the pager on and the 3560 layout,
+`portSourceCommand: "show interfaces status"`; the read appears in Activity, and a
+failed read appears with its reason.
+
 ### Known gaps
 
 - `terminal_sessions` list payload shape and activity/statistics field casing were

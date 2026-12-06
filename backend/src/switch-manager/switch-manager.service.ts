@@ -23,7 +23,7 @@ import {
   detectAdapter,
 } from './adapters';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
-import { SshError, type SshSession, openSshSession } from './ssh.client';
+import { SshError, type ExecResult, type SshSession, openSshSession } from './ssh.client';
 import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
 
 type Input = Record<string, unknown>;
@@ -56,7 +56,12 @@ function enableSecretOf(row: unknown): string {
  * needed.
  */
 export type RunnerSession = {
-  exec(command: string, timeoutMs?: number): Promise<{ output: string; exitCode: number | null }>;
+  /**
+   * The device's answer plus what the transport can say about it: whether the wait
+   * expired, whether the switch paged, and how long it took. A caller that only
+   * looks at `output` cannot tell a truncated read from an empty device.
+   */
+  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
   shell(columns: number, rows: number): ReturnType<SshSession['shell']>;
   hostKey: SshSession['hostKey'];
 };
@@ -876,6 +881,20 @@ export class SwitchManagerService {
     try {
       runner = await openDeviceRunner(session, credentials.execMode, undefined, {
         enableSecret: credentials.enableSecret,
+        /**
+         * Paging is disabled *inside* the runner, before its first command, not
+         * after the adapter is known.
+         *
+         * Reported: `show interfaces status` on a 48-port switch took 63 seconds and
+         * returned 0 interfaces while `show vlan brief` worked — a pager waiting for
+         * a keypress. `terminal length 0` was sent later, by the service, after the
+         * adapter had already run `show version`; on a session that was slow to
+         * become ready that left the pager on, and the second wait timed out with a
+         * half-printed table. The runner now sends `terminal length 0` itself (the
+         * commands are harmless and rejected quietly elsewhere) and answers any
+         * `--More--` prompt with a space, so no read can ever wait on a pager.
+         */
+        prepareCommands: ['terminal length 0'],
       });
     } catch (error) {
       session.close();
@@ -968,9 +987,15 @@ export class SwitchManagerService {
    * unprivileged, silent transport, unrecognised vendor, or no ports parsed.
    */
   private describeReadProblem(
-    read: { adapter: Adapter; interfaces: ParsedInterface[] | null; vlans: { vlanId: number }[] | null },
+    read: {
+      adapter: Adapter;
+      interfaces: ParsedInterface[] | null;
+      vlans: { vlanId: number }[] | null;
+      portNote?: string;
+    },
     diagnostics: SessionDiagnostics,
   ): string {
+    const note = read.portNote ? ` ${read.portNote}` : '';
     /**
      * What the device actually answered decides first. A switch that needs no
      * enable step never reaches a `#` prompt on an exec channel, so a session can
@@ -1018,7 +1043,10 @@ export class SwitchManagerService {
       );
     }
     if (read.interfaces && read.interfaces.length === 0) {
-      return 'The switch answered, but no Ethernet interfaces were found in its port table. This is a fact about the device, not a connection problem.';
+      return (
+        `The switch answered, but no interfaces could be read from its port table.${note}` +
+        ' This is reported as a device answer, not as a connection problem.'
+      );
     }
     return '';
   }
@@ -1045,7 +1073,7 @@ export class SwitchManagerService {
         `INSERT INTO switch_operations (id, device_id, action, interfaces_json, commands_json, result, message, finished_at)
          VALUES (?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
       )
-      .run(randomUUID(), deviceId, 'connect', '[]', '[]', 'failed', `[${kind}] ${message}`);
+      .run(randomUUID(), deviceId, 'probe', '[]', '[]', 'failed', `[${kind}] ${message}`);
   }
 
   /**
@@ -1078,10 +1106,46 @@ export class SwitchManagerService {
         if (commandFailed(output, adapter)) identify = { model: '', version: '' };
       }
 
+      /**
+       * The port table, with a second command behind it.
+       *
+       * Reported: `show vlan brief` parsed 10 VLANs while `show interfaces status`
+       * produced 0 interfaces in the same session, after 63 s. Either the table
+       * shape was not the one this build uses, or the pager cut it short. Rather
+       * than conclude "no ports", a different command with a different shape is
+       * asked. What each command actually returned is recorded, because the next
+       * question is always "which one failed, and why".
+       */
       let interfaces: ParsedInterface[] | null = null;
+      let portSourceCommand = '';
+      let portNote = '';
       if (adapter.commands.interfaces) {
-        const { output } = await session.exec(adapter.commands.interfaces, PROBE_TIMEOUT_MS);
-        if (!commandFailed(output, adapter)) interfaces = parse(output, adapter.parseInterfaces);
+        const primary = await session.exec(adapter.commands.interfaces, PROBE_TIMEOUT_MS);
+        const rejected = commandFailed(primary.output, adapter);
+        const parsed = rejected ? null : parse(primary.output, adapter.parseInterfaces);
+        if (parsed && parsed.length > 0) {
+          interfaces = parsed;
+          portSourceCommand = adapter.commands.interfaces;
+        } else {
+          portNote =
+            `${adapter.commands.interfaces} returned ${rejected ? 'an error' : `${primary.output.trim() ? 'text with no parsable rows' : 'nothing'}`}` +
+            `${primary.durationMs ? ` after ${primary.durationMs} ms` : ''}` +
+            `${primary.paged ? ' (the switch paged its output)' : ''}` +
+            `${primary.failed === 'timeout' ? ' and the wait expired before the prompt came back' : ''}.`;
+        }
+        if ((!interfaces || interfaces.length === 0) && adapter.commands.interfacesFallback && adapter.parseInterfacesFallback) {
+          const fallback = await session.exec(adapter.commands.interfacesFallback, PROBE_TIMEOUT_MS);
+          const fallbackParsed = commandFailed(fallback.output, adapter)
+            ? null
+            : parse(fallback.output, adapter.parseInterfacesFallback);
+          if (fallbackParsed && fallbackParsed.length > 0) {
+            interfaces = fallbackParsed;
+            portSourceCommand = adapter.commands.interfacesFallback;
+            portNote += ` ${adapter.commands.interfacesFallback} did return ${fallbackParsed.length} interfaces, so those were used.`;
+          } else {
+            portNote += ` ${adapter.commands.interfacesFallback} returned nothing usable either.`;
+          }
+        }
       }
 
       let vlans = null as { vlanId: number; name: string; status: string }[] | null;
@@ -1105,7 +1169,7 @@ export class SwitchManagerService {
           }
         }
       }
-      return { adapter, identify, interfaces, vlans, stats };
+      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote };
     });
 
     // Unwrapped here rather than at every use below: the read half is what gets
@@ -1232,6 +1296,46 @@ export class SwitchManagerService {
           );
       }
 
+      /**
+       * The read appears in Activity.
+       *
+       * Reported: the Activity tab showed nothing at all after a read that failed.
+       * A probe only wrote an audit event, and the Activity tab lists operations —
+       * so the one place an operator looks for "what happened when I pressed read"
+       * was empty, and a failed read left no trace anyone could look at later. The
+       * outcome, the reason and the command that produced the ports are recorded
+       * with the read itself.
+       */
+      this.db.connection
+        .prepare(
+          `INSERT INTO switch_operations
+             (id, device_id, actor_user_id, action, interfaces_json, commands_json, result, message, details_json, finished_at)
+           VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+        )
+        .run(
+          randomUUID(),
+          deviceId,
+          actorId || null,
+          'probe',
+          JSON.stringify((result.interfaces ?? []).map((entry) => entry.name).slice(0, 200)),
+          // Only the command that produced the ports is worth recording; the rest is
+          // noise in a row an operator reads in a table cell.
+          JSON.stringify([result.portSourceCommand].filter(Boolean)),
+          problem ? 'failed' : 'succeeded',
+          (problem ||
+            `${result.interfaces?.length ?? 0} interfaces and ${result.vlans?.length ?? 0} VLANs read` +
+              `${result.portSourceCommand ? ` via ${result.portSourceCommand}` : ''}`).slice(0, 2000),
+          JSON.stringify(
+            (result.interfaces ?? []).slice(0, 200).map((entry) => ({
+              interfaceName: entry.name,
+              status: problem ? 'failed' : 'succeeded',
+              message: '',
+              output: '',
+              verified: '',
+            })),
+          ),
+        );
+
       this.audit(actorId, 'switch.probed', deviceId, {
         adapter: result.adapter.id,
         interfaces: result.interfaces?.length ?? 0,
@@ -1268,6 +1372,9 @@ export class SwitchManagerService {
       interfaces: result.interfaces?.length ?? null,
       vlans: result.vlans?.length ?? null,
       statisticsCollected: Object.keys(result.stats).length,
+      /** Which command produced the port list, and what the other one said. */
+      portSourceCommand: result.portSourceCommand,
+      portNote: result.portNote,
       durationMs: Date.now() - startedAt,
       previouslyDetected: Boolean(capabilitiesRow),
       hostKey: {

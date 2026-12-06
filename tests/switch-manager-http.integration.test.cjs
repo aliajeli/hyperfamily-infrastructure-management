@@ -417,6 +417,71 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.notEqual(silentDetail.body.lastRead.at, '');
   await brokenDevice.close();
 
+  /* ------------- reported: VLANs read, 0 interfaces, and nothing in Activity --- */
+
+  /*
+   * A WS-C3560-48PS read 10 VLANs and 0 interfaces in the same session. The port
+   * table was a column layout the parser did not know, and the read was recorded
+   * nowhere, so the Activity tab stayed empty and there was no message to act on.
+   */
+  const shapeSwitchId = '55555555-5555-4555-8555-555555555555';
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(shapeSwitchId, branchId, 'Catalyst 3560', 'switch', '127.0.0.1');
+
+  // `Name` sits between the port and its status: the 3560/3750 layout.
+  const CATALYST_STATUS = `Port      Name               Status       Vlan       Duplex  Speed Type
+Fa0/1     office-1           connected    10         a-full  a-100 10/100BaseTX
+Fa0/2     office-2           notconnect   10           auto   auto 10/100BaseTX
+Fa0/3     printer            disabled     20           auto   auto 10/100BaseTX`;
+  const CATALYST_BRIEF = `Interface              IP-Address      OK? Method Status                Protocol
+FastEthernet0/1        10.20.0.11      YES NVRAM  up                    up
+FastEthernet0/2        unassigned      YES unset  down                  down
+FastEthernet0/3        unassigned      YES unset  administratively down down`;
+
+  const shapeDevice = await startMockSwitch({
+    password: 'catalyst-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show running-config': 'hostname Catalyst\n',
+    },
+    banner: CISCO_VERSION,
+  });
+
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'catalyst-pass', sshPort: shapeDevice.port, vendor: 'cisco_ios' },
+  });
+
+  const shapeProbe = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(shapeProbe.status, 201);
+  assert.equal(shapeProbe.body.interfaces, 3, 'a Name column must not hide every port');
+  assert.equal(shapeProbe.body.problem, '');
+  assert.equal(shapeProbe.body.portSourceCommand, 'show interfaces status');
+
+  const shapePorts = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/interfaces`, { cookie: authCookie });
+  assert.deepEqual(shapePorts.body.map((entry) => entry.interfaceName), ['Fa0/1', 'Fa0/2', 'Fa0/3']);
+  await shapeDevice.close();
+
+  // The read itself is in Activity, with its outcome — it used to write only an
+  // audit event, and the tab lists operations, so it looked like nothing happened.
+  const shapeActivity = await call(`/api/v1/switch-manager/activity?deviceId=${shapeSwitchId}`, { cookie: authCookie });
+  assert.equal(shapeActivity.status, 200);
+  const probeRow = shapeActivity.body.find((entry) => entry.action === 'probe');
+  assert.ok(probeRow, 'a read must appear in Activity');
+  assert.equal(probeRow.result, 'succeeded');
+  assert.match(probeRow.message, /3 interfaces/);
+  assert.equal(probeRow.interfaces.length, 3);
+
   /* ------------------------------------------- local shell is not open here */
 
   const localAttempt = await call('/api/v1/terminal/sessions', {

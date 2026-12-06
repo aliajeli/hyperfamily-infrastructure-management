@@ -1515,10 +1515,25 @@ function ActivityTab({ entries, interfaces }: { entries: ActivityEntry[]; interf
                       <TD className="whitespace-nowrap text-[11px] text-muted-foreground">{new Date(entry.createdAt).toLocaleString()}</TD>
                       <TD className="text-[11px]">{ACTION_TITLES[entry.action] ?? entry.action}</TD>
                       <TD className="max-w-[160px] truncate font-mono text-[10px] text-muted-foreground">
-                        {entry.interfaces.length ? entry.interfaces.join(', ') : '—'}
+                        {entry.interfaces.length ? entry.interfaces.join(', ') : entry.action === 'probe' ? '(none read)' : '—'}
                         {known.length !== entry.interfaces.length && <span className="text-warning"> (removed)</span>}
                       </TD>
-                      <TD className="max-w-[220px] truncate text-[10px] text-muted-foreground">{entry.newValue || entry.previousValue || entry.message || '—'}</TD>
+                      {/*
+                        The reason is shown before the change: for a failed read the
+                        message is the only useful cell, and it used to be the last
+                        fallback of this column, so a failed operation looked blank.
+                      */}
+                      <TD
+                        className={cn(
+                          'max-w-[260px] truncate text-[10px]',
+                          entry.result === 'failed' ? 'text-error' : 'text-muted-foreground',
+                        )}
+                        title={entry.message || entry.newValue || entry.previousValue || ''}
+                      >
+                        {entry.result === 'failed'
+                          ? entry.message || 'No reason was recorded.'
+                          : entry.newValue || entry.previousValue || entry.message || '—'}
+                      </TD>
                       <TD className={cn('text-[11px] capitalize', resultTone[entry.result] ?? 'text-muted-foreground')}>{entry.result}</TD>
                       <TD className="text-right text-[10px] text-muted-foreground">{openId === entry.id ? 'hide' : 'details'}</TD>
                     </TR>
