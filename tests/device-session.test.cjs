@@ -57,8 +57,8 @@ const connect = async (port) => {
  * therefore centralised rather than left to each test's own `finally`.
  */
 const servers = [];
-const startEnableSwitchTracked = async () => {
-  const server = await startEnableSwitch();
+const startEnableSwitchTracked = async (options = {}) => {
+  const server = await startEnableSwitch(options);
   servers.push(server);
   return server;
 };
@@ -220,6 +220,48 @@ test.it('applies a configuration change in privileged mode and the device keeps 
     assert.equal(applied.output.includes('Invalid input'), false, 'the device must accept the configuration line');
     assert.equal(mock.state.descriptions['Gi1/0/2'], 'desk-printer');
     assert.equal(mock.state.configMode, false, 'the session must leave configuration mode');
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('never claims privilege on an exec session it could not prove', async () => {
+  // The reported state: transport remembered (or forced) as `exec` on a switch that
+  // needs enable. The exec channel opens, runs nothing and returns silence, and the
+  // old code reported `privileged: true` with empty output — every capability went
+  // green while nothing was ever read, and no message was shown anywhere.
+  const mock = await startEnableSwitchTracked({ brokenExec: true });
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'exec', undefined, { enableSecret: ENABLE_SECRET });
+    assert.equal(runner.mode, 'exec');
+    assert.equal(runner.verification, 'exec');
+    // Privilege is settled on a shell before the exec commands run.
+    assert.equal(mock.state.input.includes('enable'), true, 'the enable step must actually happen');
+    const result = await runner.exec('show interfaces status', 10_000);
+    assert.match(result.output, /returned nothing/i, 'an empty answer must never be reported as an answer');
+    assert.doesNotMatch(result.output, /Gi1\/0\/1/);
+    runner.close();
+    session.close();
+  } finally {
+    // The server is closed by the file-level hook.
+  }
+});
+
+test.it('drives a shell when auto is asked, so privilege is proven by the prompt', async () => {
+  // The same fixture, the recommended setting: the app must fall back and read.
+  const mock = await startEnableSwitchTracked({ portCount: 24 });
+  try {
+    const session = await connect(mock.port);
+    const runner = await openDeviceRunner(session, 'auto', undefined, { enableSecret: ENABLE_SECRET });
+    assert.equal(runner.mode, 'shell');
+    assert.equal(runner.verification, 'prompt');
+    assert.equal(runner.privileged, true);
+    const result = await runner.exec('show interfaces status', 10_000);
+    assert.match(result.output, /Gi1\/0\/1/);
+    assert.match(result.output, /Gi1\/0\/24/);
     runner.close();
     session.close();
   } finally {

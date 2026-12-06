@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.1.5 — A read that fails now says why, and the exec channel stops lying
+
+Reported: every capability except the MAC table was green, the switch answered in
+the terminal, and reading it still failed — with **no message anywhere**, and an
+Activity tab that recorded nothing.
+
+### The cause: the transport was set to exec, which cannot be privileged
+
+A switch whose session needs `enable` cannot be driven over the SSH **exec**
+channel: exec has no way to answer `Password:`. The stored transport on the
+reported switch was `exec`, and in that mode the app did three wrong things:
+
+1. it reported `privileged: true` **without ever trying** to become privileged;
+2. it ignored the enable secret entirely;
+3. it treated an empty answer as a successful read.
+
+So every command returned nothing, the port table was empty, every capability
+stayed green from the earlier detection, and the failure was stored as a success.
+There was nothing for the UI to show, because nothing had been recorded as wrong.
+
+### What is fixed
+
+- **Exec mode is no longer trusted blindly.** It now enters privileged mode on a
+  short-lived shell first (the only place a password prompt can be answered),
+  and reports what it actually proved. An empty answer from an exec channel is a
+  reported failure, never a successful empty read.
+- **The reason is stored with the switch.** The last read's outcome, message and
+  the text the device printed are kept in `device_capabilities` (migration 0015)
+  instead of in a shared in-memory field, so the details page still explains a
+  failed read after a reload — and a connection failure is recorded too, not only
+  a change.
+- **The details page shows it.** A banner appears whenever the last read did not
+  collect ports, saying which of these happened: unprivileged session (with what
+  the switch answered), exec transport that returned nothing, vendor not
+  recognised, or a device that genuinely has no Ethernet ports. The capability
+  chips are labelled as vendor support rather than as evidence the ports are
+  unreadable.
+- **Settings warns before it bites.** Choosing “SSH exec channel” now states that
+  it cannot answer an enable prompt, shows the transport measured on the last
+  connection, and recommends automatic detection.
+- **The command box no longer stores silence as success.**
+
+### Why the exec choice matters on this switch
+
+Vendor detection only runs when it is not forced, so a wrong vendor cannot hide
+the problem; the transport, however, *is* stored per device, and a switch that
+accepts an empty exec channel keeps that choice forever. Setting Command
+transport to **Detect automatically** lets the app drive a shell whenever the
+switch needs one.
+
+Verified against a device in exactly the reported state (exec remembered, enable
+required): the read returns an actionable explanation instead of nothing, the
+same device reads 24 ports once the transport is automatic, and the explanation
+survives a page reload.
+
 ## 1.1.4 — The enable secret, so the switch actually lets commands through
 
 Reported: it still fails. The switch has an admin account, and typing `enable`

@@ -118,6 +118,23 @@ export type SwitchSummary = {
   lastProbeAt: string;
 };
 
+/**
+ * What one session learned about the device, carried back to the caller.
+ *
+ * The probe result, the stored read status and the "why is this switch not
+ * working" explanation are all built from this, so they cannot disagree with each
+ * other or with a concurrent read of another device.
+ */
+export type SessionDiagnostics = {
+  mode: 'exec' | 'shell';
+  /** 'prompt' when the device's own prompt proved privilege, 'exec' when nothing could. */
+  verification: 'prompt' | 'exec';
+  privileged: boolean;
+  enableOutput: string;
+  /** The text vendor detection ran on; empty when the vendor was chosen explicitly. */
+  banner: string;
+};
+
 export type OperationPreview = {
   previewId: string;
   operationId: string;
@@ -247,6 +264,15 @@ export class SwitchManagerService {
    * with the capabilities. Without it the UI can only say "generic" and an
    * operator cannot tell a real unknown vendor from a device that never answered.
    */
+  /**
+   * Why a read produced what it produced, carried by the session that performed it.
+   *
+   * This used to be four fields on the service instance. That is one shared box for
+   * every device and every concurrent request: the probe wrote it, the next request
+   * read it, and a read that never reached the device inherited the explanation of
+   * an older one — or nothing. The result was an operator staring at a failed read
+   * with no message, which is precisely the state this type exists to end.
+   */
   private lastDetection: { detected: boolean; banner: string } = { detected: true, banner: '' };
   /** Whether the last session reached privileged mode, and what enable printed. */
   private lastPrivileged = true;
@@ -284,7 +310,9 @@ export class SwitchManagerService {
   private capabilityRow(deviceId: string) {
     return this.db.connection
       .prepare(
-        'SELECT adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner FROM device_capabilities WHERE device_id = ?',
+        `SELECT adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
+                last_result, last_message, last_detail, last_output, last_probe_at
+           FROM device_capabilities WHERE device_id = ?`,
       )
       .get(deviceId) as
       | {
@@ -294,6 +322,11 @@ export class SwitchManagerService {
           capabilities_json: string;
           detected_at: string;
           detection_banner: string;
+          last_result: string;
+          last_message: string;
+          last_detail: string;
+          last_output: string;
+          last_probe_at: string;
         }
       | undefined;
   }
@@ -411,6 +444,10 @@ export class SwitchManagerService {
         sshPort: credentials?.ssh_port ?? 22,
         username: credentials?.username ?? '',
         hasPassword: Boolean(credentials?.password_ciphertext),
+        /** Whether a privileged-mode secret is stored. Never the secret itself. */
+        hasEnableSecret: Boolean((credentials as { enable_ciphertext?: string } | undefined)?.enable_ciphertext),
+        /** The transport measured on the last read: auto until one has happened. */
+        execMode: (credentials as { exec_mode?: string } | undefined)?.exec_mode ?? 'auto',
         vendorChoice: credentials?.vendor ?? 'auto',
         hostKeyPinned: Boolean(credentials?.host_key_base64),
         hostKeyAlgorithm: credentials?.host_key_algorithm ?? '',
@@ -446,6 +483,19 @@ export class SwitchManagerService {
             )
           : { total: 0, connected: 0, disconnected: 0, disabled: 0, poe: 0 },
       portSource: interfaces.length > 0 ? 'device' : 'manual',
+      /**
+       * How the last read of this device went, kept with the device rather than in
+       * the response of the request that performed it. That is the difference
+       * between an operator being told why the switch is unreadable and being shown
+       * an empty port map with no explanation at all.
+       */
+      lastRead: {
+        result: (capability as { last_result?: string } | undefined)?.last_result ?? '',
+        message: (capability as { last_message?: string } | undefined)?.last_message ?? '',
+        detail: (capability as { last_detail?: string } | undefined)?.last_detail ?? '',
+        output: ((capability as { last_output?: string } | undefined)?.last_output ?? '').slice(0, 2000),
+        at: (capability as { last_probe_at?: string } | undefined)?.last_probe_at ?? '',
+      },
     };
   }
 
@@ -796,7 +846,7 @@ export class SwitchManagerService {
     deviceId: string,
     allowFirstUse: boolean,
     run: (session: RunnerSession, adapter: Adapter) => Promise<T>,
-  ): Promise<T> {
+  ): Promise<{ value: T; diagnostics: SessionDiagnostics }> {
     const credentials = this.credentialsFor(deviceId);
     let session: SshSession;
     try {
@@ -839,10 +889,15 @@ export class SwitchManagerService {
         .prepare('UPDATE device_credentials SET exec_mode = ? WHERE device_id = ? AND exec_mode = ?')
         .run(runner.mode, deviceId, 'auto');
     }
-    // Kept for the probe result: a session that never reached privileged mode is
-    // why a device answers "invalid input" to every command.
-    this.lastPrivileged = runner.privileged;
-    this.lastEnableOutput = runner.enableOutput;
+    // Carried back to the caller with this session's own result. A device that never
+    // reached privileged mode is why it answers "invalid input" to every command.
+    const diagnostics: SessionDiagnostics = {
+      mode: runner.mode,
+      verification: runner.verification,
+      privileged: runner.privileged,
+      enableOutput: runner.enableOutput,
+      banner: '',
+    };
 
     const adapted: RunnerSession = {
       exec: async (command, timeoutMs) => {
@@ -875,17 +930,14 @@ export class SwitchManagerService {
         }
         // Remember what was actually seen. Without it the UI can only say
         // "generic", and nobody can tell a wrong vendor from an unreadable one.
-        this.lastBanner = text;
-        this.lastDetection = { detected: adapter.id !== 'generic', banner: text.slice(0, 2000) };
+        diagnostics.banner = text.slice(0, 2000);
       } else {
         adapter = adapterFor(credentials.vendor);
-        this.lastBanner = '';
-        this.lastDetection = { detected: true, banner: '' };
       }
       for (const command of adapter.prepareCommands) {
         await adapted.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
       }
-      return await run(adapted, adapter);
+      return { value: await run(adapted, adapter), diagnostics };
     } finally {
       runner.close();
     }
@@ -906,9 +958,88 @@ export class SwitchManagerService {
     return 'SHA256:' + createHash('sha256').update(Buffer.from(base64, 'base64')).digest('base64').replace(/=+$/, '');
   }
 
+  /**
+   * Turn a session's own account of itself into one sentence, or nothing.
+   *
+   * Reported bug this exists for: every capability green, the switch answering in
+   * the terminal, and the read still failed with no message shown anywhere. The
+   * read *had* collected nothing, but nothing said so. A read that reached the
+   * device and learned nothing is an incomplete read, and it has to be named:
+   * unprivileged, silent transport, unrecognised vendor, or no ports parsed.
+   */
+  private describeReadProblem(
+    read: { adapter: Adapter; interfaces: ParsedInterface[] | null; vlans: { vlanId: number }[] | null },
+    diagnostics: SessionDiagnostics,
+  ): string {
+    /**
+     * What the device actually answered decides first. A switch that needs no
+     * enable step never reaches a `#` prompt on an exec channel, so a session can
+     * report "unknown privilege" and still have read every port — saying
+     * "unprivileged" there would be a new lie in place of the old silence.
+     */
+    const readSomething = (read.interfaces?.length ?? 0) > 0;
+    if (readSomething) return '';
+    if (!diagnostics.privileged) {
+      const lines = diagnostics.enableOutput.trim().split(/\r?\n/).filter(Boolean);
+      const said = (lines[lines.length - 1] ?? '').slice(-120);
+      const transcript = diagnostics.enableOutput;
+      /**
+       * Three different things look the same from here, and telling them apart is
+       * the whole point of reporting this at all:
+       *
+       *  - the switch asked for a password and refused what was sent;
+       *  - the switch never asked, so it has no enable step (or refuses `enable`);
+       *  - there is no secret stored, so `enable` was never sent.
+       */
+      const asked = /(password|passwd|secret)\s*[:：]/i.test(transcript);
+      const refused = /bad secrets|access denied|incorrect password|authentication failed/i.test(transcript);
+      const reason = refused
+        ? `The switch asked for a password and refused the one stored${said ? ` (last line: "${said}")` : ''}.`
+        : !asked
+          ? `The switch never asked for a password — it answered${said ? ` "${said}"` : ' nothing'} — so it is refusing the session for another reason.`
+          : 'The switch asked for a password but the session never reached the privileged prompt.';
+      return (
+        'The connection stayed unprivileged, so the switch refused every command. ' +
+        `${reason} Set the enable secret in the connection settings, or set Command transport to ` +
+        '“Detect automatically” so the app can answer the prompt over a shell.'
+      );
+    }
+    if (diagnostics.verification === 'exec' && read.interfaces === null) {
+      return (
+        'The commands ran over the SSH exec channel and the switch returned nothing, which cannot be ' +
+        'verified from here. Set Command transport to "Detect automatically" so the app can drive an ' +
+        'interactive shell instead, then read again.'
+      );
+    }
+    if (read.adapter.id === 'generic') {
+      return (
+        'The device answered but its banner matched no known vendor, so ports cannot be parsed. ' +
+        'Choose the vendor explicitly in the connection settings if you know it, then read again.'
+      );
+    }
+    if (read.interfaces && read.interfaces.length === 0) {
+      return 'The switch answered, but no Ethernet interfaces were found in its port table. This is a fact about the device, not a connection problem.';
+    }
+    return '';
+  }
+
   private recordConnectionFailure(deviceId: string, error: unknown): void {
     const kind = error instanceof SshError ? error.kind : 'network';
     const message = error instanceof Error ? error.message : 'Connection failed.';
+    /**
+     * Stored on the device as well as in the activity log. A connection failure
+     * used to exist only as a row in a tab the operator had no reason to open, so
+     * the details page looked exactly as it had before the attempt: no ports, no
+     * error, nothing to read. Now the next page load can say what happened.
+     */
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_capabilities (device_id, last_result, last_message, last_detail, last_output, last_probe_at)
+         VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(device_id) DO UPDATE SET last_result=excluded.last_result, last_message=excluded.last_message,
+           last_detail=excluded.last_detail, last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
+      )
+      .run(deviceId, 'failed', message, kind, '');
     this.db.connection
       .prepare(
         `INSERT INTO switch_operations (id, device_id, action, interfaces_json, commands_json, result, message, finished_at)
@@ -929,7 +1060,7 @@ export class SwitchManagerService {
     const capabilitiesRow = this.capabilityRow(deviceId);
     const allowFirstUse = this.firstUsePending(deviceId);
 
-    const result = await this.withSession(deviceId, allowFirstUse, async (session, adapter) => {
+    const sessionResult = await this.withSession(deviceId, allowFirstUse, async (session, adapter) => {
       const parse = <T>(output: string, parser: ((text: string) => T) | undefined): T | null => {
         if (!parser || !output.trim()) return null;
         try {
@@ -977,16 +1108,27 @@ export class SwitchManagerService {
       return { adapter, identify, interfaces, vlans, stats };
     });
 
+    // Unwrapped here rather than at every use below: the read half is what gets
+    // stored, the diagnostics half is what explains it.
+    const { value: read, diagnostics } = sessionResult;
+    const result = read;
+    /** Why this read produced what it produced; empty when everything worked. */
+    const problem = this.describeReadProblem(read, diagnostics);
+
     const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
     this.db.connection.transaction(() => {
       const capabilities = capabilitiesOf(result.adapter);
       this.db.connection
         .prepare(
-          `INSERT INTO device_capabilities (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner)
-           VALUES (?,?,?,?,?,${now},?)
+          `INSERT INTO device_capabilities
+             (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
+              last_result, last_message, last_detail, last_output, last_probe_at)
+           VALUES (?,?,?,?,?,${now},?,?,?,?,?,${now})
            ON CONFLICT(device_id) DO UPDATE SET adapter=excluded.adapter, detected_model=excluded.detected_model,
              detected_version=excluded.detected_version, capabilities_json=excluded.capabilities_json,
-             detected_at=excluded.detected_at, detection_banner=excluded.detection_banner`,
+             detected_at=excluded.detected_at, detection_banner=excluded.detection_banner,
+             last_result=excluded.last_result, last_message=excluded.last_message, last_detail=excluded.last_detail,
+             last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
         )
         .run(
           deviceId,
@@ -994,7 +1136,14 @@ export class SwitchManagerService {
           result.identify.model || device.model,
           result.identify.version,
           JSON.stringify(capabilities),
-          result.adapter.id === 'generic' ? this.lastDetection.banner : '',
+          // Kept for every adapter, not only `generic`: a wrong vendor is easier to
+          // recognise from what the device actually printed than from its name.
+          diagnostics.banner ? diagnostics.banner.slice(0, 2000) : '',
+          problem ? 'incomplete' : 'ok',
+          problem,
+          // The privileged-mode explanation is the one an operator can act on.
+          diagnostics.privileged ? '' : 'privilege',
+          diagnostics.enableOutput.slice(0, 2000),
         );
 
       if (result.interfaces) {
@@ -1101,8 +1250,16 @@ export class SwitchManagerService {
        * is refused there, and the operator needs to be told to add the enable
        * secret rather than left with a device that "returns nothing".
        */
-      privileged: this.lastPrivileged,
-      enableOutput: this.lastEnableOutput.slice(0, 600),
+      privileged: diagnostics.privileged,
+      enableOutput: diagnostics.enableOutput.slice(0, 600),
+      /** The transport this read actually used, so Settings shows the measurement. */
+      mode: diagnostics.mode,
+      /**
+       * Empty when the read worked. Otherwise the sentence that says what went
+       * wrong — a silent failure was the reported bug, so it is part of the
+       * result rather than something the UI has to infer.
+       */
+      problem,
       adapter: result.adapter.id,
       adapterLabel: result.adapter.label,
       model: result.identify.model,
@@ -1773,9 +1930,12 @@ export class SwitchManagerService {
     if (mutating && !confirmed) {
       throw new ConflictException('This command changes configuration. Confirm it explicitly before it is sent.');
     }
-    const result = await this.withSession(deviceId, this.firstUsePending(deviceId), async (session, adapter) => {
+    // An empty answer is a failed command, not an empty result: on a switch that
+    // refuses the session, or on an exec channel that runs nothing, silence is the
+    // only thing that comes back and it must not be stored as success.
+    const { value: result } = await this.withSession(deviceId, this.firstUsePending(deviceId), async (session, adapter) => {
         const { output } = await session.exec(text, 20_000);
-        return { output, rejected: commandFailed(output, adapter), adapter: adapter.id };
+        return { output, rejected: commandFailed(output, adapter) || !output.trim(), adapter: adapter.id };
       },
     );
     this.db.connection

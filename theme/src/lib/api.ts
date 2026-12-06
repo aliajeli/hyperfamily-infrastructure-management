@@ -475,6 +475,18 @@ export type SwitchDetail = {
   capabilities: SwitchCapabilities;
   portCounts: SwitchPortCounts;
   portSource: 'device' | 'manual';
+  /**
+   * How the last read of this switch went, kept with the device. An empty result
+   * means it has never been read; 'incomplete' means it answered but the ports
+   * could not be collected, and `message` says why.
+   */
+  lastRead: {
+    result: '' | 'ok' | 'incomplete' | 'failed';
+    message: string;
+    detail: string;
+    output: string;
+    at: string;
+  };
 };
 
 export type SwitchProbeResult = {
@@ -483,6 +495,10 @@ export type SwitchProbeResult = {
   privileged?: boolean;
   /** What the switch printed while trying to enter privileged mode. Never includes the secret. */
   enableOutput?: string;
+  /** The transport this read actually used, as measured on the device. */
+  mode?: 'exec' | 'shell';
+  /** The one sentence that says what went wrong; empty when the read worked. */
+  problem?: string;
   adapter: string;
   adapterLabel: string;
   model: string;

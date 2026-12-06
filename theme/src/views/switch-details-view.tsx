@@ -172,9 +172,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
     try {
       const result = await api.switchManager.probe(deviceId, false);
       const message = describeProbe(result, Boolean(detail?.connection.hasEnableSecret));
-      // A probe that detects the switch but never gains privilege is a failure the
-      // user has to act on, so it is shown as an error rather than a success notice.
-      if (result.privileged === false) setError(message);
+      // Any read that did not collect the ports is a failure the user has to act on,
+      // so it is shown as an error rather than a success notice.
+      if (result.problem) setError(message);
       else notify(message);
       await load();
     } catch (cause) {
@@ -295,6 +295,40 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           <Button size="xs" variant="outline" onClick={() => setActiveTab('settings')}>
             Open settings
           </Button>
+        </div>
+      )}
+
+      {/*
+        The read status, kept with the device instead of appearing only in the
+        response of the read that produced it. Reported bug: every capability was
+        green, the read failed, and nothing anywhere said so — the page simply
+        looked like a switch with no ports.
+      */}
+      {detail.connection.username && detail.lastRead.result && detail.lastRead.result !== 'ok' && (
+        <div className="flex flex-col gap-1.5 rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-[11px] text-error">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium">
+              <IconAlertTriangle className="size-4 shrink-0" />
+              {detail.lastRead.result === 'failed'
+                ? 'The last attempt to reach this switch failed'
+                : 'The last read of this switch did not collect the ports'}
+              {detail.lastRead.at && (
+                <span className="font-normal text-error/70">· {new Date(detail.lastRead.at).toLocaleString()}</span>
+              )}
+            </span>
+            <Button size="xs" variant="outline" onClick={() => setActiveTab('settings')}>
+              Open connection settings
+            </Button>
+          </div>
+          <p className="text-error/90">{detail.lastRead.message || 'No reason was recorded.'}</p>
+          {detail.lastRead.output && (
+            <details className="text-error/80">
+              <summary className="cursor-pointer select-none text-[10px]">What the switch printed</summary>
+              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-background/60 p-1.5 font-mono text-[9px] text-muted-foreground">
+                {detail.lastRead.output}
+              </pre>
+            </details>
+          )}
         </div>
       )}
 
@@ -1069,13 +1103,31 @@ function SettingsTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="auto">Detect automatically</SelectItem>
-                  <SelectItem value="exec">SSH exec channel</SelectItem>
-                  <SelectItem value="shell">Interactive shell</SelectItem>
+                  <SelectItem value="auto">Detect automatically (recommended)</SelectItem>
+                  <SelectItem value="shell">Interactive shell (always works on Cisco)</SelectItem>
+                  <SelectItem value="exec">SSH exec channel (only if the switch has no enable password)</SelectItem>
                 </SelectContent>
               </Select>
+              {/*
+                Reported bug: this dropdown offered "SSH exec channel" as a plain
+                choice, and a switch that rejects exec (or answers it with nothing)
+                then returned empty output for every command while the app called it
+                a success. The measured value is shown so a wrong choice is visible,
+                and the warning names the consequence.
+              */}
               <p className="text-[10px] text-muted-foreground">
-                Some firmware rejects the exec channel. This is measured on the first read and remembered.
+                {detail.connection.execMode === 'exec' || execMode === 'exec' ? (
+                  <span className="text-warning">
+                    Exec cannot answer a password prompt, so a switch that needs <span className="font-mono">enable</span>{' '}
+                    will refuse every command. Use “Detect automatically” unless you are sure it has no enable password.
+                  </span>
+                ) : (
+                  <>The exec channel is measured on the first read and remembered. A switch whose session needs{' '}
+                  <span className="font-mono">enable</span> must be driven over a shell.</>
+                )}
+              </p>
+              <p className="text-[10px] text-muted-foreground">
+                Measured on the last connection: <span className="font-mono">{detail.connection.execMode}</span>
               </p>
             </div>
             <div className="flex flex-col gap-1">
@@ -1352,7 +1404,11 @@ function SettingsTab({
         <CardHeader>
           <div>
             <CardTitle className="text-sm">Capabilities</CardTitle>
-            <CardDescription>Measured when the device was last read; an operation is only offered when its entry is true.</CardDescription>
+            <CardDescription>
+              {detail.lastRead.result === 'incomplete' || detail.lastRead.result === 'failed'
+                ? 'What this app supports on this vendor. The last read did not collect anything, so these are not evidence that the ports are unreadable.'
+                : 'Measured when the device was last read; an operation is only offered when its entry is true.'}
+            </CardDescription>
           </div>
           <Badge variant="outline" className={detail.capabilities.vendorDetected ? undefined : 'border-warning/40 text-warning'}>
             {detail.capabilities.adapterLabel}

@@ -60,6 +60,11 @@ function startEnableSwitch(options = {}) {
     { port: 'Gi1/0/3', name: 'printer', status: 'connected', vlan: '20', duplex: 'a-full', speed: 'a-1000' },
     { port: 'Gi1/0/4', name: '', status: 'disabled', vlan: '10', duplex: 'auto', speed: 'auto' },
   ];
+  // Room to grow, so a fixture can reproduce a full switch (the reported one has
+  // 24 ports) without rewriting the table above.
+  for (let index = 5; index <= (options.portCount ?? 4); index += 1) {
+    ports.push({ port: `Gi1/0/${index}`, name: '', status: 'notconnect', vlan: '1', duplex: 'auto', speed: 'auto' });
+  }
 
   const portTable = () =>
     [
@@ -142,8 +147,18 @@ function startEnableSwitch(options = {}) {
         const session = accept();
         session.on('pty', (acceptPty) => acceptPty && acceptPty());
         session.on('window-change', (acceptWindow) => acceptWindow && acceptWindow());
-        // No exec handler at all: a channel request is simply refused, which is
-        // what the reported device does.
+        // By default there is no exec handler at all: a channel request is simply
+        // refused, which is what the reported device does. A fixture can opt into a
+        // broken exec channel that opens, prints nothing and closes immediately.
+        if (options.brokenExec) {
+          session.on('exec', (acceptExec) => {
+            const stream = acceptExec();
+            state.execRequests = (state.execRequests ?? 0) + 1;
+            stream.write('');
+            stream.exit(0);
+            stream.end();
+          });
+        }
         session.on('shell', (acceptShell) => {
           const stream = acceptShell();
           stream.write(banner);
