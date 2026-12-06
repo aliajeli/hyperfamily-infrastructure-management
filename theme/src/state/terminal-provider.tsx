@@ -32,7 +32,15 @@ export type TerminalState = {
   setFullscreen: (value: boolean) => void;
   setLayout: (layout: 'single' | 'vertical' | 'horizontal') => void;
   activate: (paneId: string) => void;
-  openSwitchSession: (deviceId: string) => Promise<string | null>;
+  /**
+   * Open a session for a switch and add it as a pane.
+   *
+   * `silent` opens the session without showing the panel: the pane is there, the
+   * terminal page lists it, and the caller decides where the operator goes. The
+   * switch pages use it, because a full-width terminal appearing over a port map
+   * is not what clicking "Terminal" there should do.
+   */
+  openSwitchSession: (deviceId: string, options?: { silent?: boolean }) => Promise<string | null>;
   openLocalSession: (shell: 'powershell' | 'cmd' | 'bash') => Promise<string | null>;
   closeSession: (sessionId: string) => Promise<void>;
   reconnect: (sessionId: string) => void;
@@ -81,26 +89,28 @@ export function TerminalProvider({ children }: { children: React.ReactNode }) {
     if (id) setActivePaneId(id);
   }, []);
 
-  const addPane = useCallback((session: TerminalSession) => {
+  const addPane = useCallback((session: TerminalSession, reveal = true) => {
     const pane: TerminalPane = { id: paneId(), sessionId: session.id };
     setSessions((current) => [...current.filter((row) => row.id !== session.id), session]);
     // A new session becomes its own pane; the layout decides how many are shown,
     // so opening a third session does not silently close the first two.
     setPanes((current) => [...current, pane]);
     setActivePaneId(pane.id);
-    setOpen(true);
+    if (reveal) setOpen(true);
     return pane.id;
   }, []);
 
   const openSwitchSession = useCallback(
-    async (deviceId: string) => {
+    async (deviceId: string, options?: { silent?: boolean }) => {
       setBusy(true);
       setError('');
       try {
         const session = await api.terminal.create({ kind: 'ssh', deviceId, columns: 120, rows: 30 });
-        return addPane(session);
+        return addPane(session, !options?.silent);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'The session could not be opened.');
+        // A failure is shown even when the panel was asked to stay closed: a
+        // silent failure is what makes the operator think nothing happened.
         setOpen(true);
         return null;
       } finally {

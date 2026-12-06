@@ -50,6 +50,31 @@ function enableSecretOf(row: unknown): string {
 }
 
 /**
+ * Compare two port names the way an operator counts ports.
+ *
+ * `Gi1/0/2` comes before `Gi1/0/10`, and a chassis the device reports as `1/0/9`
+ * comes before `1/0/10`. Numbers inside the name are compared as numbers, and the
+ * text around them as text, so a switch with two stacks still sorts sensibly.
+ */
+export function compareInterfaceNames(left: string, right: string): number {
+  // A row with no interface (the switch's own CPU address) is not port 0: it goes
+  // last, where a reader looks for it, not first.
+  if (!left) return right ? 1 : 0;
+  if (!right) return -1;
+  const parts = (value: string) => value.match(/\d+|\D+/g) ?? [value];
+  const a = parts(left);
+  const b = parts(right);
+  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+    const one = a[index];
+    const other = b[index];
+    const numeric = /^\d+$/.test(one) && /^\d+$/.test(other);
+    const diff = numeric ? Number(one) - Number(other) : one.localeCompare(other, undefined, { numeric: false });
+    if (diff !== 0) return diff;
+  }
+  return a.length - b.length || left.localeCompare(right);
+}
+
+/**
  * What a caller inside the service gets to use.
  *
  * Looks like an SSH session, but the exec behind it may be running through an
@@ -1508,15 +1533,26 @@ export class SwitchManagerService {
       source: string;
       captured_at: string;
     }[];
-    return rows.map((row) => ({
-      id: row.id,
-      mac: row.mac,
-      vlanId: row.vlan_id,
-      interfaceName: row.interface_name,
-      entryType: row.entry_type,
-      source: row.source,
-      capturedAt: row.captured_at,
-    }));
+    /**
+     * Sorted here rather than in SQL: port names are text, so `ORDER BY
+     * interface_name` produced 1, 10, 11, …, 19, 2, 20. The operator reads a
+     * MAC table as a list of ports, so it is ordered like one.
+     */
+    return rows
+      .map((row) => ({
+        id: row.id,
+        mac: row.mac,
+        vlanId: row.vlan_id,
+        interfaceName: row.interface_name,
+        entryType: row.entry_type,
+        source: row.source,
+        capturedAt: row.captured_at,
+      }))
+      .sort(
+        (left, right) =>
+          compareInterfaceNames(left.interfaceName, right.interfaceName) ||
+          left.mac.localeCompare(right.mac),
+      );
   }
 
   /**
@@ -1555,8 +1591,204 @@ export class SwitchManagerService {
       name: vlan.name,
       status: vlan.status,
       updatedAt: vlan.updated_at,
-      interfaces: interfaces.filter((entry) => entry.vlan_id === vlan.vlan_id).map((entry) => entry.interface_name),
+      interfaces: interfaces
+        .filter((entry) => entry.vlan_id === vlan.vlan_id)
+        .map((entry) => entry.interface_name)
+        .sort(compareInterfaceNames),
     }));
+  }
+
+  /**
+   * Create, rename or delete a VLAN on the device.
+   *
+   * The VLAN list used to be read-only, so a VLAN with a typo in its name, or a
+   * VLAN that should not exist, could only be fixed in a terminal. This is the
+   * same shape as a port change: privileged mode first, the adapter's commands,
+   * then the device is read again and the answer is what the device reports,
+   * never what the command printed.
+   */
+  async applyVlanChange(deviceId: string, input: Input, actorId: string, clientIp: string) {
+    const device = this.requireSwitch(deviceId);
+    const capability = this.capabilityRow(deviceId);
+    if (!capability) {
+      throw new BadRequestException('Detect this device first: capabilities are unknown, so no VLAN can be changed.');
+    }
+    const adapter = adapterFor(capability.adapter);
+    if (!adapter.buildVlanCommands) {
+      throw new BadRequestException(`The ${adapter.label} adapter cannot change VLANs.`);
+    }
+
+    const vlanId = Number(input.vlanId);
+    if (!Number.isInteger(vlanId) || vlanId < 1 || vlanId > 4094) {
+      throw new BadRequestException('A VLAN id must be an integer between 1 and 4094.');
+    }
+    const kind = String(input.kind ?? 'create');
+    if (kind !== 'create' && kind !== 'rename' && kind !== 'delete') {
+      throw new BadRequestException('kind must be create, rename or delete.');
+    }
+    const rawName = String(input.name ?? '').trim();
+    if (kind !== 'delete') {
+      if (!rawName) throw new BadRequestException('A VLAN name is required.');
+      if (rawName.length > 32) throw new BadRequestException('A VLAN name is limited to 32 characters.');
+      // The name goes into a command, so it may only contain what every vendor
+      // accepts unquoted: letters, digits, dot, dash, underscore and space.
+      if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(rawName)) {
+        throw new BadRequestException('A VLAN name may only contain letters, digits, dot, dash, underscore and spaces.');
+      }
+    }
+
+    const existing = this.db.connection
+      .prepare('SELECT vlan_id, name FROM switch_vlans WHERE device_id = ? AND vlan_id = ?')
+      .get(deviceId, vlanId) as { vlan_id: number; name: string } | undefined;
+    if (kind === 'create' && existing) {
+      throw new ConflictException(`VLAN ${vlanId} already exists on this switch (${existing.name}). Use rename to change its name.`);
+    }
+    if (kind !== 'create' && !existing) {
+      throw new NotFoundException(`This switch has no VLAN ${vlanId}.`);
+    }
+    if (kind === 'delete') {
+      const ports = this.db.connection
+        .prepare('SELECT interface_name FROM switch_interfaces WHERE device_id = ? AND vlan_id = ? LIMIT 5')
+        .all(deviceId, vlanId) as { interface_name: string }[];
+      if (ports.length) {
+        throw new BadRequestException(
+          `VLAN ${vlanId} still carries ${ports.map((row) => row.interface_name).join(', ')}. Move those ports to another VLAN first.`,
+        );
+      }
+    }
+
+    const commands = adapter.buildVlanCommands({ kind, vlanId, name: rawName } as never);
+    const credentials = this.credentialRow(deviceId);
+    if (!credentials) throw new BadRequestException('Register SSH credentials for this switch first.');
+
+    const startedAt = new Date().toISOString();
+    let transcript = '';
+    let failure = '';
+    let verified = false;
+
+    const run = async () => {
+      const rawSession = await openSshSession({
+        host: device.management_ip,
+        port: credentials.ssh_port,
+        username: credentials.username,
+        password: openSecret({
+          ciphertext: credentials.password_ciphertext,
+          iv: credentials.password_iv,
+          tag: credentials.password_tag,
+        }),
+        hostKey: credentials.host_key_base64 ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 } : null,
+        allowFirstUse: !credentials.host_key_base64,
+        readyTimeoutMs: 15_000,
+      });
+      const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
+      const runner = await openDeviceRunner(
+        rawSession,
+        storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
+        undefined,
+        { enableSecret: enableSecretOf(credentials), prepareCommands: ['terminal length 0'] },
+      );
+      if (!runner.privileged) {
+        const said = runner.enableOutput.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+        runner.close();
+        throw new BadRequestException(
+          'The connection to this switch could not reach privileged mode, so the VLAN was not changed. ' +
+            (said ? `The switch answered "${said.slice(-120)}". ` : '') +
+            'Set the enable secret in the connection settings, then try again.',
+        );
+      }
+      try {
+        for (const command of commands) {
+          const { output } = await runner.exec(command, 20_000);
+          transcript += output + '\n';
+          if (commandFailed(output, adapter)) {
+            failure = output.trim() || 'The device rejected the command.';
+            throw new BadRequestException(failure);
+          }
+        }
+        // Read the VLAN list back: a rename that the device ignored looks like a
+        // success until someone checks.
+        const vlanCommand = adapter.commands.vlans ?? 'show vlan brief';
+        const { output } = await runner.exec(vlanCommand, PROBE_TIMEOUT_MS);
+        const parsed = adapter.parseVlans ? adapter.parseVlans(output) : [];
+        const row = parsed.find((candidate) => candidate.vlanId === vlanId);
+        if (kind === 'delete') {
+          verified = !row;
+          if (row) failure = `The device still lists VLAN ${vlanId}.`;
+        } else {
+          verified = Boolean(row) && row!.name.trim() === rawName;
+          if (!verified) failure = `The device reports VLAN ${vlanId} as "${row?.name ?? 'missing'}".`;
+        }
+        if (verified) this.storeVlan(deviceId, vlanId, kind === 'delete' ? '' : rawName, row?.status ?? 'active');
+        if (kind === 'delete') {
+          this.db.connection.prepare('DELETE FROM switch_vlans WHERE device_id = ? AND vlan_id = ?').run(deviceId, vlanId);
+        }
+      } finally {
+        runner.close();
+      }
+    };
+
+    let throwable: unknown = null;
+    try {
+      await this.serialize(deviceId, run);
+    } catch (error) {
+      throwable = error;
+    }
+
+    const result = throwable ? 'failed' : verified ? 'succeeded' : 'failed';
+    const message =
+      throwable instanceof Error
+        ? throwable.message
+        : verified
+          ? kind === 'delete'
+            ? `VLAN ${vlanId} is gone from the device.`
+            : `VLAN ${vlanId} verified on the device as "${rawName}".`
+          : failure;
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations
+           (id, device_id, actor_user_id, action, interfaces_json, previous_value, new_value, commands_json, result, message, details_json, created_at, finished_at)
+         VALUES (@id,@deviceId,@actorId,@action,@interfaces,@previous,@newValue,@commands,@result,@message,@details,@startedAt, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run({
+        id: randomUUID(),
+        deviceId,
+        actorId: actorId || null,
+        action: 'vlan-' + kind,
+        interfaces: JSON.stringify([]),
+        previous: existing ? `vlan ${vlanId}=${existing.name}` : `vlan ${vlanId} did not exist`,
+        newValue: kind === 'delete' ? `vlan ${vlanId} removed` : `vlan ${vlanId}=${rawName}`,
+        commands: JSON.stringify(commands),
+        result,
+        message: message.slice(0, 2000),
+        details: JSON.stringify([{ interfaceName: `VLAN ${vlanId}`, status: result === 'succeeded' ? 'succeeded' : 'failed', message, output: transcript.trim().slice(0, 4000), verified: verified ? 'yes' : 'no' }]),
+        startedAt,
+      });
+
+    this.audit(actorId, 'switch.vlan', deviceId, { kind, vlanId, name: rawName, result, clientIp });
+    if (throwable) throw throwable;
+    if (!verified) throw new BadRequestException(message || 'The device did not confirm the change.');
+    return {
+      vlanId,
+      kind,
+      name: rawName,
+      result,
+      message,
+      commands,
+      output: transcript.trim().slice(0, 4000),
+      vlans: this.listVlans(deviceId),
+    };
+  }
+
+  /** One VLAN row, from a device read, without deleting anything else. */
+  private storeVlan(deviceId: string, vlanId: number, name: string, status: string): void {
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
+         VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(device_id, vlan_id) DO UPDATE SET name=excluded.name, status=excluded.status, updated_at=excluded.updated_at`,
+      )
+      .run(randomUUID(), deviceId, vlanId, name.slice(0, 120), status || 'active');
   }
 
   /** Stored counters, newest first. Nothing is interpolated. */
@@ -1726,6 +1958,25 @@ export class SwitchManagerService {
       commands.push(...built);
     }
 
+    /*
+     * Privileged mode is the first thing the change needs, and it is the one
+     * requirement the operator can still fix before anything is sent. Saying so in
+     * the preview is cheaper than a change that fails with `% Invalid input` on
+     * every command.
+     */
+    const storedCredentials = this.credentialRow(deviceId);
+    if (storedCredentials && !(storedCredentials as { enable_ciphertext?: string }).enable_ciphertext) {
+      /*
+       * A warning, not a block: a device that lands directly in privileged mode
+       * needs no secret, and refusing the change would be wrong. The runtime check
+       * still refuses to send anything if the prompt says otherwise, and names the
+       * missing secret then.
+       */
+      warnings.push(
+        'No enable secret is stored. If this switch asks for one, the change cannot enter privileged mode; add the secret in Settings.',
+      );
+    }
+
     if (adapter.capabilities.has('runningConfig')) {
       warnings.push('The running configuration is captured before the change and stored with the operation.');
     }
@@ -1821,8 +2072,35 @@ export class SwitchManagerService {
         rawSession,
         storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
         undefined,
-        { enableSecret: enableSecretOf(credentials) },
+        {
+          enableSecret: enableSecretOf(credentials),
+          /**
+           * `enable` before the first change, as the reported requirement says:
+           * a switch that needs privileged mode needs it for `configure terminal`
+           * too, and an unprivileged session answers every configuration command
+           * with `% Invalid input`. The runner already enters privileged mode with
+           * the stored secret before its first command and confirms it by the `#`
+           * prompt; these are the session preparations that belong with it.
+           */
+          prepareCommands: ['terminal length 0'],
+        },
       );
+      /**
+       * Refuse up front rather than sending configuration to a session that is not
+       * privileged: that failure looks like a broken command template, and it has
+       * cost the operator weeks before.
+       */
+      if (!runner.privileged) {
+        const said = runner.enableOutput.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+        // The session is closed before the error leaves: a leaked SSH client keeps
+        // the process alive and turns a clear failure into a test that never ends.
+        runner.close();
+        throw new BadRequestException(
+          'The connection to this switch could not reach privileged mode, so no change was sent. ' +
+            (said ? `The switch answered "${said.slice(-120)}". ` : '') +
+            'Set the enable secret in the connection settings, then try the change again.',
+        );
+      }
       const session = {
         exec: async (command: string, timeoutMs?: number) => {
           const result = await runner.exec(command, timeoutMs);

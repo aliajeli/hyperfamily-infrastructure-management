@@ -18,6 +18,7 @@ const SERVICE_FIELDS = [
 ] as const;
 
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
+const VLAN_FIELDS = ['kind', 'vlanId', 'name'] as const;
 
 const actorOf = (request: Request): { id: string; username: string } =>
   ((request as Request & { user?: { id?: string; username?: string } }).user as { id: string; username: string }) ?? {
@@ -71,6 +72,49 @@ export class SwitchManagerController {
   @Get('switches/:deviceId/vlans')
   vlans(@Param('deviceId') deviceId: string) {
     return this.switches.listVlans(deviceId);
+  }
+
+  /**
+   * Create, rename or remove a VLAN on the device.
+   *
+   * `kind` is create, rename or delete; the response carries the commands that
+   * ran, the device's own answer and the refreshed VLAN list.
+   */
+  @Post('switches/:deviceId/vlans')
+  createVlan(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body ?? {}, VLAN_FIELDS);
+    return this.switches.applyVlanChange(
+      deviceId,
+      { ...input, kind: input.kind ?? 'create' },
+      actorOf(request).id,
+      request.ip ?? '',
+    );
+  }
+
+  @Patch('switches/:deviceId/vlans/:vlanId')
+  updateVlan(
+    @Param('deviceId') deviceId: string,
+    @Param('vlanId') vlanId: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ) {
+    const input = parseInputObject(body ?? {}, VLAN_FIELDS);
+    return this.switches.applyVlanChange(
+      deviceId,
+      { ...input, vlanId: Number(vlanId), kind: 'rename' },
+      actorOf(request).id,
+      request.ip ?? '',
+    );
+  }
+
+  @Delete('switches/:deviceId/vlans/:vlanId')
+  deleteVlan(@Param('deviceId') deviceId: string, @Param('vlanId') vlanId: string, @Req() request: Request) {
+    return this.switches.applyVlanChange(
+      deviceId,
+      { vlanId: Number(vlanId), kind: 'delete' },
+      actorOf(request).id,
+      request.ip ?? '',
+    );
   }
 
   @Get('switches/:deviceId/statistics')

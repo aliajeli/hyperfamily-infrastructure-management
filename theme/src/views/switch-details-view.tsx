@@ -15,6 +15,9 @@ import {
   IconServer,
   IconSettings,
   IconTerminal2,
+  IconPencil,
+  IconPlus,
+  IconTrash,
   IconX,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,8 +31,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   api,
   type ActivityEntry,
-  type CommandLibraryGroup,
-  type CommandSnippet,
   type MacEntry,
   type MacSummary,
   type ManagedInterface,
@@ -38,6 +39,7 @@ import {
   type SwitchDetail,
   type SwitchServices,
   type SwitchSnapshot,
+  type VlanChangeResult,
 } from '@/lib/api';
 import { describeProbe } from '@/lib/switch-privilege';
 import { useConsole } from '@/state/use-console';
@@ -50,10 +52,11 @@ import {
   selectAll,
   type Selection,
 } from '@/lib/port-selection';
-import { PortMap, portStateOf } from './switch-details/port-map';
+import { PortMap, groupKeyOf, portNumberOf, portStateOf } from './switch-details/port-map';
 import { PortContextMenu, type ContextAction } from './switch-details/port-context-menu';
 import { OperationDialog } from './switch-details/operation-dialog';
 import { PortDetails } from './switch-details/port-details';
+import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
 
 /**
  * Switch details.
@@ -128,6 +131,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
+  const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -202,12 +206,54 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
     }
   };
 
+  /**
+   * Read every port's counters once and store them.
+   *
+   * This is the only thing that fills the statistics tab, so it is offered as its
+   * own action instead of hiding behind "read the device": a tab that stays empty
+   * and never says why reads as a broken feature.
+   */
+  const collectCounters = async () => {
+    setBusy('counters');
+    setError('');
+    try {
+      const result = await api.switchManager.probe(deviceId, true);
+      const samples = await api.switchManager.statistics(deviceId, undefined, 200);
+      setSnapshots(samples);
+      const ports = new Set(samples.map((sample) => sample.interfaceName)).size;
+      if (!samples.length) {
+        setError(
+          result.problem ||
+            'The switch was read but returned no counters, so nothing could be stored. Check that the counters command works in the terminal for this firmware.',
+        );
+      } else {
+        notify(`Counters collected for ${ports} port${ports === 1 ? '' : 's'}. Collect again in a minute to see utilisation.`);
+      }
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The counters could not be collected.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  /**
+   * Open a session for this switch and go to the Terminal page.
+   *
+   * The terminal is its own page. Opening the panel over the port map hid the map
+   * the operator was reading and left the session reachable only from a strip at
+   * the bottom, so a session started here is opened quietly and the operator is
+   * taken to it.
+   */
   const openTerminal = async () => {
     if (!detail) return;
     setBusy('terminal');
-    const pane = await terminal.openSwitchSession(deviceId);
+    const pane = await terminal.openSwitchSession(deviceId, { silent: true });
     setBusy('');
-    if (pane) notify(`Terminal opened for ${detail.device.name}.`);
+    if (pane) {
+      notify(`Session opened for ${detail.device.name}. It is on the Terminal page.`);
+      navigate({ page: 'Terminal' });
+    }
   };
 
   const handleAction = (action: ContextAction) => {
@@ -467,7 +513,14 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                 </CardTitle>
                 <CardDescription>Read from the device. A VLAN nobody reports is not listed.</CardDescription>
               </div>
-              <Badge variant="secondary">{vlans.length} VLANs</Badge>
+              <div className="flex items-center gap-1.5">
+                <Badge variant="secondary">{vlans.length} VLANs</Badge>
+                {/* Create / edit / delete, as asked. A VLAN list nobody can change
+                    is a report, not a management screen. */}
+                <Button size="xs" variant="outline" onClick={() => setVlanDialog({ kind: 'create' })}>
+                  <IconPlus className="size-3.5" /> New VLAN
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="px-2 pb-2 pt-0">
               {vlans.length === 0 ? (
@@ -499,15 +552,34 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                           {vlan.interfaces.length ? vlan.interfaces.join(', ') : 'no member ports'}
                         </TD>
                         <TD className="text-right">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={!capabilities.vlans || vlan.interfaces.length === 0}
-                            title={vlan.interfaces.length ? 'Select this VLAN’s ports' : 'No ports to select'}
-                            onClick={() => setSelection({ selected: vlan.interfaces, anchor: vlan.interfaces[0] ?? null })}
-                          >
-                            Select ports
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={!capabilities.vlans || vlan.interfaces.length === 0}
+                              title={vlan.interfaces.length ? 'Select this VLAN’s ports' : 'No ports to select'}
+                              onClick={() => setSelection({ selected: vlan.interfaces, anchor: vlan.interfaces[0] ?? null })}
+                            >
+                              Select ports
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              title="Rename this VLAN on the switch"
+                              onClick={() => setVlanDialog({ kind: 'rename', vlan })}
+                            >
+                              <IconPencil className="size-3.5" />
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="text-error"
+                              title="Delete this VLAN from the switch"
+                              onClick={() => setVlanDialog({ kind: 'delete', vlan })}
+                            >
+                              <IconTrash className="size-3.5" />
+                            </Button>
+                          </div>
                         </TD>
                       </TR>
                     ))}
@@ -538,7 +610,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             snapshots={snapshots}
             interfaces={interfaces}
             capabilities={capabilities}
+            collecting={busy === 'counters'}
             onRefresh={() => void api.switchManager.statistics(deviceId, undefined, 200).then(setSnapshots)}
+            onCollect={collectCounters}
           />
         </TabsContent>
 
@@ -564,6 +638,17 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           onClose={() => setMenu(null)}
         />
       )}
+
+      <VlanDialog
+        open={Boolean(vlanDialog)}
+        deviceId={deviceId}
+        mode={vlanDialog}
+        onClose={() => setVlanDialog(null)}
+        onFinished={(result: VlanChangeResult) => {
+          void load();
+          notify(result.message || `VLAN ${result.vlanId} ${result.kind} complete.`);
+        }}
+      />
 
       <OperationDialog
         open={Boolean(dialogAction)}
@@ -625,13 +710,24 @@ function PortListTab({
     sorted.sort((left, right) => {
       switch (sort) {
         case 'name':
-          return left.interfaceName.localeCompare(right.interfaceName);
+          return (
+            groupKeyOf(left.interfaceName).localeCompare(groupKeyOf(right.interfaceName)) ||
+            portNumberOf(left.interfaceName) - portNumberOf(right.interfaceName)
+          );
         case 'vlan':
           return (left.vlanId ?? 0) - (right.vlanId ?? 0);
         case 'speed':
           return (right.speedMbps ?? 0) - (left.speedMbps ?? 0);
         default:
-          return left.portIndex - right.portIndex;
+          // Port order means the order on the hardware: first by port group, then
+          // by the port number in the name. Sorting by the device's index put the
+          // ports in whatever order the CLI listed them, which is not the order an
+          // operator reads a switch in.
+          return (
+            groupKeyOf(left.interfaceName).localeCompare(groupKeyOf(right.interfaceName)) ||
+            portNumberOf(left.interfaceName) - portNumberOf(right.interfaceName) ||
+            left.interfaceName.localeCompare(right.interfaceName)
+          );
       }
     });
     return sorted;
@@ -788,11 +884,15 @@ function StatisticsTab({
   interfaces,
   capabilities,
   onRefresh,
+  onCollect,
+  collecting,
 }: {
   snapshots: SwitchSnapshot[];
   interfaces: ManagedInterface[];
   capabilities: Record<string, boolean>;
   onRefresh: () => void;
+  onCollect: () => void;
+  collecting: boolean;
 }) {
   const byInterface = useMemo(() => {
     const map = new Map<string, SwitchSnapshot[]>();
@@ -832,13 +932,20 @@ function StatisticsTab({
             <IconDeviceAnalytics className="size-4 text-primary" /> Interface statistics
           </CardTitle>
           <CardDescription>
-            Counters stored at each read. Utilisation needs two samples and a known port speed; otherwise it is shown as a
-            dash rather than estimated.
+            Packet and byte counters read from the switch, one row per port, kept as history. Utilisation is the change
+            between the two newest samples over the port&apos;s speed, so it needs two collections and a known speed; when
+            either is missing it is a dash rather than a guess. Reading the ports alone does <em>not</em> collect counters —
+            use <span className="font-medium">Collect counters now</span>.
           </CardDescription>
         </div>
-        <Button size="xs" variant="outline" onClick={onRefresh}>
-          <IconRefresh className="size-3.5" /> Reload
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button size="xs" variant="outline" onClick={onRefresh}>
+            <IconRefresh className="size-3.5" /> Reload
+          </Button>
+          <Button size="xs" disabled={collecting || !capabilities.statistics} onClick={onCollect}>
+            {collecting ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconDeviceAnalytics className="size-3.5" />} Collect counters now
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="px-2 pb-2 pt-0">
         {!capabilities.statistics && (
@@ -847,9 +954,17 @@ function StatisticsTab({
           </p>
         )}
         {snapshots.length === 0 ? (
-          <p className="py-8 text-center text-[11px] text-muted-foreground">
-            No counter samples have been collected yet. Read the device with counters enabled to collect them.
-          </p>
+          <div className="flex flex-col items-center gap-2 py-8 text-center">
+            <p className="max-w-md text-[11px] text-muted-foreground">
+              No counter samples yet: reading the ports does not read counters. This tab exists to answer one question —
+              <span className="text-foreground"> is this port busy, erroring, or idle</span> — and it needs one collection
+              to say anything. Press <span className="font-medium text-foreground">Collect counters now</span>: it reads
+              every port once and stores the counters here. Collect twice, a minute apart, to also get utilisation.
+            </p>
+            <Button size="xs" disabled={collecting || !capabilities.statistics} onClick={onCollect}>
+              {collecting ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconDeviceAnalytics className="size-3.5" />} Collect counters now
+            </Button>
+          </div>
         ) : (
           <Table>
             <THead>
@@ -914,14 +1029,6 @@ function SettingsTab({
   const [enableSecret, setEnableSecret] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [command, setCommand] = useState('');
-  const [commandOutput, setCommandOutput] = useState('');
-  const [library, setLibrary] = useState<CommandLibraryGroup[]>([]);
-  const [confirmNeeded, setConfirmNeeded] = useState(false);
-  const [completions, setCompletions] = useState<{ command: string; title: string }[]>([]);
-  const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
-  const [snippetName, setSnippetName] = useState('');
-  const [snippetBody, setSnippetBody] = useState('');
   // SNMP and FTP live on the device, not in this app, so they are recorded here
   // to be editable later rather than retyped for every discovery.
   const [services, setServices] = useState<SwitchServices | null>(null);
@@ -930,11 +1037,6 @@ function SettingsTab({
   const [ftpUsername, setFtpUsername] = useState('');
   const [ftpPassword, setFtpPassword] = useState('');
   const [ftpPort, setFtpPort] = useState('21');
-
-  useEffect(() => {
-    void api.switchManager.library(detail.capabilities.adapter).then(setLibrary).catch(() => setLibrary([]));
-    void api.switchManager.snippets().then(setSnippets).catch(() => setSnippets([]));
-  }, [detail.capabilities.adapter]);
 
   useEffect(() => {
     void api.switchManager
@@ -970,49 +1072,6 @@ function SettingsTab({
     }
   };
 
-  /** Completion is offered from the shipped library only, so it cannot invent a command. */
-  const suggest = async (prefix: string) => {
-    if (prefix.trim().length < 2) {
-      setCompletions([]);
-      return;
-    }
-    try {
-      setCompletions(await api.switchManager.complete(detail.capabilities.adapter, prefix));
-    } catch {
-      setCompletions([]);
-    }
-  };
-
-  const saveSnippet = async () => {
-    if (!snippetName.trim() || !snippetBody.trim()) return;
-    setBusy('snippet');
-    try {
-      const created = await api.switchManager.createSnippet({
-        name: snippetName.trim(),
-        vendor: detail.capabilities.adapter,
-        commands: snippetBody,
-        description: 'Saved from the switch console',
-      });
-      setSnippets((current) => [...current, created]);
-      setSnippetName('');
-      setSnippetBody('');
-      notify('Snippet saved.');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The snippet could not be saved.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const removeSnippet = async (id: string) => {
-    try {
-      await api.switchManager.deleteSnippet(id);
-      setSnippets((current) => current.filter((entry) => entry.id !== id));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The snippet could not be removed.');
-    }
-  };
-
   const save = async () => {
     setBusy('save');
     setError('');
@@ -1045,22 +1104,6 @@ function SettingsTab({
       await onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The host key could not be cleared.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const run = async (confirmed: boolean) => {
-    setBusy('command');
-    setError('');
-    try {
-      const result = await api.switchManager.runCommand(deviceId, command, confirmed);
-      setCommandOutput(result.output || '(no output)');
-      setConfirmNeeded(false);
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'The command failed.';
-      if (/Confirm it explicitly/i.test(message)) setConfirmNeeded(true);
-      else setError(message);
     } finally {
       setBusy('');
     }
@@ -1289,147 +1332,6 @@ function SettingsTab({
                 Clear FTP password
               </Button>
             )}
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle className="flex items-center gap-1.5">
-              <IconTerminal2 className="size-4 text-primary" /> Run a command
-            </CardTitle>
-            <CardDescription>
-              Sent to this device only. A configuration command needs a second, explicit confirmation.
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 pt-0">
-          <div className="flex gap-1">
-            <div className="relative flex-1">
-              <Input
-                value={command}
-                onChange={(event) => {
-                  setCommand(event.target.value);
-                  setConfirmNeeded(false);
-                  void suggest(event.target.value);
-                }}
-                placeholder="show interfaces status"
-                className="h-8 w-full font-mono text-[11px]"
-                autoComplete="off"
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && command.trim()) {
-                    setCompletions([]);
-                    void run(confirmNeeded);
-                  }
-                  if (event.key === 'Escape') setCompletions([]);
-                }}
-              />
-              {completions.length > 0 && (
-                <div className="absolute left-0 right-0 top-9 z-10 max-h-40 overflow-auto rounded border border-border bg-popover shadow-lg">
-                  {completions.map((entry) => (
-                    <button
-                      key={entry.command}
-                      type="button"
-                      className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-[10px] hover:bg-accent"
-                      onClick={() => {
-                        setCommand(entry.command);
-                        setCompletions([]);
-                      }}
-                    >
-                      <span className="font-mono">{entry.command}</span>
-                      <span className="truncate text-muted-foreground">{entry.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <Button size="sm" className="h-8" onClick={() => void run(confirmNeeded)} disabled={!command.trim() || busy === 'command'}>
-              {busy === 'command' ? <IconLoader2 className="size-3.5 animate-spin" /> : null}
-              {confirmNeeded ? 'Confirm' : 'Send'}
-            </Button>
-          </div>
-          {confirmNeeded && (
-            <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">
-              This command changes the device configuration. Press Confirm to send it to this switch only.
-            </p>
-          )}
-          {commandOutput && (
-            <pre className="max-h-64 overflow-auto rounded border border-border bg-background p-2 text-[10px] leading-snug">{commandOutput}</pre>
-          )}
-
-          <div className="mt-1">
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Command library</p>
-            <div className="max-h-56 overflow-auto rounded border border-border">
-              {library.length === 0 && <p className="p-2 text-[10px] text-muted-foreground">No library entries for this vendor.</p>}
-              {library.map((group) => (
-                <div key={group.category}>
-                  <p className="bg-secondary/40 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">{group.category}</p>
-                  {group.commands.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-[10px] hover:bg-accent"
-                      onClick={() => setCommand(entry.command)}
-                    >
-                      <span className="truncate">
-                        <span className="font-medium">{entry.title}</span>
-                        <span className="ml-1 font-mono text-muted-foreground">{entry.command}</span>
-                      </span>
-                      {entry.mutating && <Badge variant="outline" className="shrink-0 text-[8px] text-warning">changes config</Badge>}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="lg:col-span-2">
-        <CardHeader>
-          <div>
-            <CardTitle className="text-sm">Snippets</CardTitle>
-            <CardDescription>
-              Reusable commands for this vendor. A snippet is not run automatically; it is inserted into the command field
-              where it still needs preview and confirmation.
-            </CardDescription>
-          </div>
-          <Badge variant="secondary">{snippets.length}</Badge>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 pt-0">
-          {snippets.length > 0 && (
-            <div className="flex flex-col divide-y divide-border/60 rounded border border-border">
-              {snippets.map((snippet) => (
-                <div key={snippet.id} className="flex items-center justify-between gap-2 px-2 py-1">
-                  <div className="min-w-0">
-                    <p className="truncate text-[11px] font-medium">{snippet.name}</p>
-                    <p className="truncate font-mono text-[10px] text-muted-foreground">{snippet.commands.replace(/\n/g, ' · ')}</p>
-                  </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px]" onClick={() => setCommand(snippet.commands.split('\n')[0])}>
-                      Use
-                    </Button>
-                    <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-error" onClick={() => void removeSnippet(snippet.id)}>
-                      Delete
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="flex flex-wrap items-end gap-1">
-            <div className="flex min-w-32 flex-1 flex-col gap-1">
-              <Label className="text-[10px]">Name</Label>
-              <Input value={snippetName} onChange={(event) => setSnippetName(event.target.value)} className="h-7 text-[11px]" placeholder="Port audit" />
-            </div>
-            <div className="flex min-w-48 flex-[2] flex-col gap-1">
-              <Label className="text-[10px]">Commands (one per line)</Label>
-              <Input value={snippetBody} onChange={(event) => setSnippetBody(event.target.value)} className="h-7 font-mono text-[11px]" placeholder="show interfaces status" />
-            </div>
-            <Button size="xs" variant="outline" className="h-7" disabled={busy === 'snippet'} onClick={() => void saveSnippet()}>
-              Save snippet
-            </Button>
           </div>
         </CardContent>
       </Card>

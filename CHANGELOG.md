@@ -1,5 +1,81 @@
 # Changelog
 
+## 1.1.8 — The port map looks like the switch, and the VLAN list is editable
+
+Thirteen changes reported from use, all about the screen standing between the
+operator and the hardware.
+
+### The port map is the front panel
+
+- **Odd ports on the top row, even ports on the bottom row**: `1 3 5 … 47` over
+  `2 4 6 … 48`, so a 48-port switch reads as two rows of 24 — the shape you see
+  standing in front of the rack. The rows are derived from the port numbers the
+  device reported, so an 8-port, a 24-port and a 48-port all lay out by the same
+  rule, and a stack with two chassis keeps its groups.
+- **Each tile is an RJ45 socket**, drawn as its own shape: bezel, contact block,
+  clip notch and a link LED, with the port number inside the socket and its speed
+  and VLAN underneath. Not a square with a number in it.
+- **VLANs are colour-coded**: every VLAN gets a stable palette slot (in VLAN-id
+  order, so the colour does not move between reloads) applied to the socket, and
+  the VLAN number is printed on it as well — colour alone would be unreadable for
+  anyone who cannot tell two hues apart, and the number is the fact.
+- **One click opens the port**, not two. Ctrl-click still adds to the selection,
+  Shift-click extends it, right-click still opens the actions.
+- **All 48 ports are on screen side by side**, two rows, in a horizontally
+  scrollable strip instead of a wrapping grid.
+
+### Changes now always go through privileged mode
+
+- A port change enters `en` with **the enable secret from the settings** and
+  confirms the `#` prompt before anything else; `terminal length 0` follows. If the
+  session cannot reach privileged mode, **nothing is sent** and the error quotes
+  the switch's own answer. Previously the connection could stay at `Switch>` and
+  the commands were sent anyway, which made every change fail as `% Invalid input`.
+- The preview warns when no enable secret is stored, before the change is run.
+- The same rule now governs a VLAN change.
+
+### Port list and MAC table sort like a person counts
+
+- **Port list**: sorted by port group first, then by port number, so `2` comes
+  before `10` instead of the device's own listing order.
+- **MAC table**: sorted by port number naturally (`1, 2, 3, 10, 19, 20`), and a
+  row with no port — the switch's own CPU address — goes last rather than first.
+
+### VLANs can be created, renamed and deleted
+
+- New / edit / delete on the VLAN tab. The commands are built by the vendor
+  adapter (Cisco: `vlan N` + `name`; Comware: `system-view` + `vlan N` + `name`),
+  sent in privileged mode, and then **the VLAN list is read back** — the answer is
+  what the device reports, never what the command echoed.
+- A delete is refused while ports still belong to the VLAN, and says which ports.
+- A name is validated before it can reach a command (letters, digits, dot, dash,
+  underscore, spaces; 32 characters).
+
+```text
+POST   /api/v1/switch-manager/switches/:id/vlans        { kind, vlanId, name }
+PATCH  /api/v1/switch-manager/switches/:id/vlans/:vlanId { name }
+DELETE /api/v1/switch-manager/switches/:id/vlans/:vlanId
+```
+
+### Statistics says what it is for, and can be filled
+
+- The tab now explains itself and offers **Collect counters now**, which reads
+  every port once and stores the counters. Reading the ports alone never collected
+  counters, which is why the tab was always empty.
+- Utilisation still needs two collections and a known port speed, and still shows
+  a dash rather than a guess when either is missing.
+
+### Settings and Terminal
+
+- **Run a command is gone from Settings.** It duplicated the Terminal with a
+  narrower view and its own confirmation path.
+- **Snippets are global and belong to the Terminal page**: save, copy and delete
+  them there, for every switch. They were per-vendor entries on a per-switch
+  settings tab, which meant retyping the same command per device.
+- **The terminal no longer opens on the switch page.** A session started from a
+  switch is created quietly and the operator is taken to the Terminal page, so the
+  port map stays readable.
+
 ## 1.1.7 — The MAC address table is read, stored and shown
 
 Reported: the MAC table was the one capability that would not turn green, after

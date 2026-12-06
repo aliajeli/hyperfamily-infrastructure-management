@@ -153,6 +153,15 @@ const SWITCH_HOST_KEY = generateKeyPairSync('rsa', {
 const mockSwitch = (options = {}) => startMockSwitch({ hostKeyPem: SWITCH_HOST_KEY, ...options });
 
 /** Register credentials pointing at a mock device. */
+/**
+ * Fixtures whose account lands directly in privileged mode.
+ *
+ * These devices have no unprivileged prompt to sit at, which is what `shellPrompt`
+ * says. Without it the shell answers `switch>` and the change is correctly refused
+ * for lack of privileged mode, so the operation would never be exercised.
+ */
+const PRIVILEGED_SHELL = { shellPrompt: 'CoreSwitch# ' };
+
 function configureDevice(port, password = 'switch-pass', extra = {}) {
   service.saveCredentials(
     switchId,
@@ -294,6 +303,7 @@ test.describe('host key pinning', () => {
       password: 'pin-pass',
       responses: deviceResponses(),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
       hostKeyPem: generateKeyPairSync('rsa', {
         modulusLength: 2048,
         privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
@@ -459,6 +469,7 @@ test.describe('operations', () => {
         end: 'CoreSwitch#',
       }),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
     });
     try {
       configureDevice(device.port, 'switch-pass');
@@ -493,6 +504,7 @@ test.describe('operations', () => {
       // The verification output still shows VLAN 10: the change did not happen.
       responses: deviceResponses(),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
     });
     try {
       configureDevice(device.port, 'switch-pass');
@@ -521,6 +533,7 @@ test.describe('operations', () => {
         end: 'CoreSwitch#',
       }),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
       // `shutdown` is refused for the second port only.
       failCommands: [],
     });
@@ -565,7 +578,12 @@ test.describe('operations', () => {
 
 test.describe('configuration recording', () => {
   test.it('records the configuration before a change and can read it back', async () => {
-    const device = await mockSwitch({ password: 'switch-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+    });
     const previousPath = process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;
     process.env.HYPERFAMILY_CONFIG_REMOTE_PATH = '/tmp/does-not-exist-config';
     try {
@@ -591,6 +609,7 @@ test.describe('configuration recording', () => {
       password: 'switch-pass',
       responses: deviceResponses(),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
       servedFiles: { '/flash/running-config': RUNNING_CONFIG },
     });
     try {
@@ -687,6 +706,7 @@ test.describe('terminal sessions', () => {
       password: 'switch-pass',
       responses: deviceResponses(),
       banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
     });
     try {
       configureDevice(device.port, 'switch-pass');
