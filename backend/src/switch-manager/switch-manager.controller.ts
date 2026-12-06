@@ -45,6 +45,29 @@ export class SwitchManagerController {
     return this.switches.listInterfaces(deviceId);
   }
 
+  /** The forwarding table: which MAC address is learned on which port. */
+  @Get('switches/:deviceId/mac-table')
+  macTable(
+    @Param('deviceId') deviceId: string,
+    @Query('interface') interfaceName?: string,
+    @Query('mac') mac?: string,
+    @Query('vlan') vlan?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.switches.listMacEntries(deviceId, {
+      interfaceName,
+      mac,
+      vlanId: vlan ? Number(vlan) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  /** Counts per port, for the port map. */
+  @Get('switches/:deviceId/mac-summary')
+  macSummary(@Param('deviceId') deviceId: string) {
+    return this.switches.macSummary(deviceId);
+  }
+
   @Get('switches/:deviceId/vlans')
   vlans(@Param('deviceId') deviceId: string) {
     return this.switches.listVlans(deviceId);

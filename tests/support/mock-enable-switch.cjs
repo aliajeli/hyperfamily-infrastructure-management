@@ -117,6 +117,25 @@ function startEnableSwitch(options = {}) {
         .find((candidate) => candidate.startsWith(name));
       return row ?? '';
     }
+    if (command === 'show mac address-table') {
+      // One row per learned address, with a repeated address on two ports and a
+      // static self entry, because those are the shapes that break a naive reader.
+      const rows = state.macRows ?? [
+        '   1    001b.2f3a.4c5d    DYNAMIC     Gi1/0/1',
+        '   1    001b.2f3a.4c5e    DYNAMIC     Gi1/0/1, Gi1/0/2',
+        '  10    001b.2f3a.4c5f    STATIC      Gi1/0/3',
+        'All    0100.0ccc.cccc    STATIC      CPU',
+      ];
+      return [
+        '          Mac Address Table',
+        '-------------------------------------------',
+        '',
+        'Vlan    Mac Address       Type        Ports',
+        '----    -----------       --------    -----',
+        ...rows,
+        `Total Mac Addresses for this criterion: ${rows.length}`,
+      ].join('\r\n');
+    }
     if (command === 'show vlan brief') {
       return [
         'VLAN Name                             Status    Ports',

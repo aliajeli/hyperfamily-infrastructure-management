@@ -383,3 +383,74 @@ test.it('reads the port list from show ip interface brief when the status table 
   assert.equal(parsed[1].adminStatus, 'down', 'administratively down is an admin-down port');
   assert.equal(parsed[2].operStatus, 'down');
 });
+
+/* ---------------------------------------------------- the forwarding table */
+
+test.it('reads the Cisco MAC table, including multi-port and self rows', () => {
+  const output = [
+    '          Mac Address Table',
+    '-------------------------------------------',
+    '',
+    'Vlan    Mac Address       Type        Ports',
+    '----    -----------       --------    -----',
+    '   1    001b.2f3a.4c5d    DYNAMIC     Gi1/0/5',
+    '  10    001b.2f3a.4c5e    DYNAMIC     Gi1/0/5, Gi1/0/6',
+    '  10    001b.2f3a.4c5f    STATIC      Gi1/0/7',
+    'All    0100.0ccc.cccc    STATIC      CPU',
+    '  20    001b.2f3a.4c60    DYNAMIC     Po1',
+    'Total Mac Addresses for this criterion: 5',
+  ].join('\n');
+  const parsed = adapters.ciscoIos.parseMacTable(output);
+  const summary = parsed.map((entry) => `${entry.vlanId ?? 'all'}:${entry.interfaceName || '-'}:${entry.mac}:${entry.entryType}`);
+  assert.deepEqual(summary, [
+    '1:Gi1/0/5:00:1b:2f:3a:4c:5d:dynamic',
+    '10:Gi1/0/5:00:1b:2f:3a:4c:5e:dynamic',
+    '10:Gi1/0/6:00:1b:2f:3a:4c:5e:dynamic',
+    '10:Gi1/0/7:00:1b:2f:3a:4c:5f:static',
+    'all:-:01:00:0c:cc:cc:cc:static',
+    '20:Po1:00:1b:2f:3a:4c:60:dynamic',
+  ]);
+});
+
+test.it('reads a column-ordered MAC table (Comware and ProVision)', () => {
+  const comware = [
+    'MAC Address      VLAN     Port                       Type',
+    '001b-2f3a-4c5d   10       1/0/5                      Learned',
+    '001b-2f3a-4c5e   20       GigabitEthernet1/0/6       Static',
+  ].join('\n');
+  const parsed = adapters.hpComware.parseMacTable(comware);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].mac, '00:1b:2f:3a:4c:5d');
+  assert.equal(parsed[0].vlanId, 10);
+  assert.equal(parsed[0].interfaceName, '1/0/5');
+  assert.equal(parsed[0].entryType, 'dynamic');
+  assert.equal(parsed[1].entryType, 'static');
+
+  const procurve = [
+    ' Status and Counters - Address Table',
+    '  MAC Address       Port   VLAN',
+    '  001b2f3a4c5d      5      10',
+  ].join('\n');
+  const hp = adapters.hpProcurve.parseMacTable(procurve);
+  assert.equal(hp.length, 1);
+  assert.equal(hp[0].mac, '00:1b:2f:3a:4c:5d');
+  assert.equal(hp[0].interfaceName, '5');
+});
+
+test.it('normalises every MAC format to one key', () => {
+  assert.equal(adapters.normalizeMac('001b.2f3a.4c5d'), '00:1b:2f:3a:4c:5d');
+  assert.equal(adapters.normalizeMac('001B-2F3A-4C5D'), '00:1b:2f:3a:4c:5d');
+  assert.equal(adapters.normalizeMac('00:1b:2f:3a:4c:5d'), '00:1b:2f:3a:4c:5d');
+  assert.equal(adapters.normalizeMac('001b2f3a4c5d'), '00:1b:2f:3a:4c:5d');
+  assert.equal(adapters.normalizeMac('nonsense'), '');
+});
+
+test.it('every adapter that advertises macTable can actually read one', () => {
+  // The bug this pins: `macTable` was in the capability set so the chip went green,
+  // while no command and no parser existed — a capability that could never be filled.
+  for (const adapter of [adapters.ciscoIos, adapters.ciscoIosxe, adapters.hpComware, adapters.hpProcurve]) {
+    if (!adapter.capabilities.has('macTable')) continue;
+    assert.ok(adapter.commands.macTable, `${adapter.id} advertises macTable with no command`);
+    assert.equal(typeof adapter.parseMacTable, 'function', `${adapter.id} advertises macTable with no parser`);
+  }
+});

@@ -73,12 +73,14 @@ const legend = [
 type Props = {
   interfaces: ManagedInterface[];
   selection: Selection;
+  /** Addresses learned per interface, from the forwarding table. */
+  macCounts?: Record<string, number>;
   onSelect: (selection: Selection) => void;
   onOpen: (entry: ManagedInterface) => void;
   onContextMenu: (entry: ManagedInterface, point: { x: number; y: number }) => void;
 };
 
-export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu }: Props) {
+export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, onContextMenu }: Props) {
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -126,6 +128,9 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
               </span>
               <span className="shrink-0 text-[10px] text-muted-foreground">
                 {connected}/{group.entries.length} connected
+                {group.entries.some((entry) => macCounts?.[entry.interfaceName])
+                  ? ` · ${group.entries.reduce((sum, entry) => sum + (macCounts?.[entry.interfaceName] ?? 0), 0)} devices`
+                  : ''}
               </span>
             </button>
 
@@ -153,6 +158,11 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
                           entry.speedMbps ? `${entry.speedMbps} Mbps` : 'speed auto',
                           entry.duplex || 'duplex auto',
                           entry.poeSupported ? `PoE ${entry.poeEnabled ? 'on' : 'off'}` : 'no PoE',
+                          // How many addresses the switch has learned here: the one
+                          // fact about a port that the port table itself cannot carry.
+                          macCounts?.[entry.interfaceName]
+                            ? `${macCounts[entry.interfaceName]} MAC address${macCounts[entry.interfaceName] === 1 ? '' : 'es'}`
+                            : 'no MAC address learned',
                         ].join(' · ')}
                         className={cn(
                           'relative flex h-12 flex-col items-center justify-center rounded border text-[10px] transition-colors',

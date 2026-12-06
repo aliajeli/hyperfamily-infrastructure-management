@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.7 — The MAC address table is read, stored and shown
+
+Reported: the MAC table was the one capability that would not turn green, after
+four releases of fixing everything around it.
+
+### Why it never could
+
+It had not been implemented. `macTable` was listed as a capability so the UI could
+show it as *unsupported*, and the interface list was quietly reading the
+operator's own port notes (`device_ports`) and calling the result a MAC table. No
+connection fix could ever satisfy it, and no amount of green chips was evidence
+that it worked. That is now recorded as a real capability instead of a label.
+
+### What it does now
+
+- Reads the forwarding table from the switch in the same session as the ports:
+  `show mac address-table` (Cisco IOS/IOS-XE), `display mac-address` (HPE
+  Comware) and `show mac-address` (HP ProVision).
+- Stores it as a **snapshot** in `switch_mac_entries` (migration 0016), replaced on
+  every read: an address that ages out on the switch disappears here, and one that
+  moves port does not leave a stale row behind.
+- Normalises every address format to one key (`aa:bb:cc:dd:ee:ff`), so the Cisco
+  dotted form, the HPE dashed form and a bare hex blob all match each other.
+- Handles the shapes that break a naive reader: several ports on one row
+  (`Gi1/0/5, Gi1/0/6`), self/CPU entries with no port, port-channels (`Po1`) and
+  long names (`TenGigabitEthernet1/0/1`). The column order is read from the table's
+  own heading, because Comware prints VLAN before port and ProVision after.
+- Answers both questions the table exists for:
+  - **The MAC table tab** — every address with its port, VLAN and type, filterable
+    by port, VLAN, type, or a *fragment* of an address (`1b2f` finds
+    `00:1b:2f:3a:4c:5d`), because that is what is printed on a label.
+  - **The port map** — each port shows how many addresses are behind it, and the
+    port details panel says how many devices were learned on it.
+
+### API
+
+```text
+GET /api/v1/switch-manager/switches/:id/mac-table?interface=&mac=&vlan=&limit=
+GET /api/v1/switch-manager/switches/:id/mac-summary
+```
+
+The probe result gained `macEntries`, and Activity now reports the count with the
+rest of the read.
+
+Verified live against a 48-port switch: 48 interfaces and 5 MAC rows read in one
+session, the table returned by the API with a repeated address on two ports and a
+self entry, a lookup by fragment resolving to one port, and a second read replacing
+the snapshot.
+
 ## 1.1.6 — 48 ports read where 0 were reported, and the read finally appears in Activity
 
 Reported on a **Cisco IOS-XE · WS-C3560-48PS**: *"Cisco IOS-XE · WS-C3560-48PS: 0

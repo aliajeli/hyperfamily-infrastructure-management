@@ -55,6 +55,20 @@ export type ParsedInterface = {
 
 export type ParsedVlan = { vlanId: number; name: string; status: 'active' | 'suspended' | 'unknown' };
 
+/** One row of a switch's forwarding table. */
+export type ParsedMacEntry = {
+  /** Lowercase, colon-separated: aa:bb:cc:dd:ee:ff. */
+  mac: string;
+  vlanId: number | null;
+  /** The interface name as the device prints it, so it matches the port rows. */
+  interfaceName: string;
+  entryType: 'static' | 'dynamic' | 'secure' | 'self' | 'other';
+  /** When the device says the entry was first learned, when it says so at all. */
+  firstSeenAt: string;
+  /** When it was last seen, when the device says so at all. */
+  lastSeenAt: string;
+};
+
 export type InterfaceStats = {
   rxBytes: number | null; txBytes: number | null;
   rxPackets: number | null; txPackets: number | null;
@@ -89,12 +103,15 @@ export type Adapter = {
     vlans?: string;
     stats?: (interfaceName: string) => string;
     runningConfig?: string;
+    /** The forwarding table, in the form the vendor prints it. */
+    macTable?: string;
   };
   parseIdentify?: (output: string) => { model: string; version: string };
   parseInterfaces?: (output: string) => ParsedInterface[];
   parseInterfacesFallback?: (output: string) => ParsedInterface[];
   parseVlans?: (output: string) => ParsedVlan[];
   parseStats?: (output: string) => InterfaceStats;
+  parseMacTable?: (output: string) => ParsedMacEntry[];
   /** Commands that set `setting` on `interfaceName`, in a form the CLI accepts. */
   buildPortCommands?: (interfaceName: string, setting: PortSetting) => string[];
   /** A command whose output proves what the setting became. */
@@ -203,6 +220,44 @@ const genericErrorPatterns = [
   /^\s*(error|failure|invalid|syntax error|bad command|command not found)/im,
   /error:\s/i,
 ];
+
+/* -------------------------------------------------------------- MAC addresses */
+
+/**
+ * Normalise a MAC address to `aa:bb:cc:dd:ee:ff`.
+ *
+ * Every vendor prints it differently — Cisco as `001b.2f3a.4c5d`, HPE as
+ * `001b-2f3a-4c5d`, RouterOS as `XX:XX:...` — and the same address must be one
+ * key in the database so "where is this device" has one answer.
+ */
+export function normalizeMac(input: string): string {
+  const raw = input.trim().toLowerCase().replace(/[^0-9a-f]/g, '');
+  if (raw.length !== 12) return '';
+  return raw.match(/.{2}/g)!.join(':');
+}
+
+/**
+ * Locate an interface name inside a MAC-table row.
+ *
+ * The row layout differs per platform (`Gi1/0/5`, `GigabitEthernet1/0/5`,
+ * `Fa0/12`, `Te1/1/1`, `1/0/5`), and some platforms omit the port entirely (a
+ * self entry, or a table printed without an interface column). Matching a shape
+ * rather than a fixed position keeps this working on hardware that has not been
+ * tested, which is the whole difficulty with a table like this.
+ */
+const MAC_PORT_PATTERN =
+  /(?:^|\s)((?:[A-Za-z]{1,20} ?)?(?:Po|Vl|Eth|Et|Fa|Gi|Te|Fo|Twe|Fas|Gig|Ten|Port|Ethernet|FastEthernet|GigabitEthernet|TenGigabitEthernet|FortyGigabitEthernet|TwentyFiveGigE|HundredGigE|ae|ge|xe|et|vlan|mgmt)\d[\d/.:]*|\d+\/\d+(?:\/\d+)?|\d{1,3})$/;
+
+/** Pull the interface name out of a MAC-table row, or '' when there is none. */
+export function macEntryPort(line: string): string {
+  const trimmed = line.replace(/\s+$/, '');
+  const match = trimmed.match(MAC_PORT_PATTERN);
+  if (!match) return '';
+  const name = match[1].trim();
+  // A bare number is only a port when it looks like a slot/port pair.
+  if (!/[A-Za-z]/.test(name) && !/\d+\/\d+/.test(name)) return '';
+  return name;
+}
 
 /* ------------------------------------------------------------------ Cisco IOS */
 
@@ -343,13 +398,176 @@ const ciscoInterfacesBrief = (output: string): ParsedInterface[] => {
   return result;
 };
 
+/**
+ * `show mac address-table` on IOS and IOS-XE.
+ *
+ * Two layouts are in use and both must be read, because the same command on two
+ * firmware trains returns different tables:
+ *
+ *   Mac Address Table                          Mac Address Table
+ *   -----------------------------------------  -------------------
+ *   Vlan    Mac Address       Type        Ports  Vlan Mac Address Type Ports
+ *   ----    -----------       --------    -----  ---- ----------- ---- -----
+ *   10      001b.2f3a.4c5d    DYNAMIC     Gi1/0/5
+ *
+ * A line can also carry several ports (`Gi1/0/5, Gi1/0/6`) or none at all (a
+ * self entry printed as `CPU`), and the port column may be missing entirely on
+ * platforms that place it elsewhere. The rows are therefore located by the MAC
+ * address and the rest is read around it, rather than by column position.
+ */
+const ciscoMacTable = (output: string): ParsedMacEntry[] => {
+  const result: ParsedMacEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    // Headings, separators and the totals line are not entries.
+    if (/^-{2,}|Mac Address Table|^\s*Vlan\s+Mac Address|^\s*Vlan\s+Mac\b|Total Mac Addresses/i.test(line.trim())) continue;
+    /**
+     * The address is the anchor. Cisco prints it as `001b.2f3a.4c5d` (and some
+     * builds as `001b.2f3a.4c5d` in a different case); HPE and others use colons
+     * or dashes, and a few images print `001b2f3a4c5d`.
+     */
+    const macMatch = line.match(/([0-9a-f]{4}[.:-][0-9a-f]{4}[.:-][0-9a-f]{4}|[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{12})/i);
+    if (!macMatch) continue;
+    const mac = normalizeMac(macMatch[1]);
+    if (!mac) continue;
+    const before = line.slice(0, line.indexOf(macMatch[1]));
+    const after = line.slice(line.indexOf(macMatch[1]) + macMatch[1].length);
+    // The VLAN is the leading number of the row (`All` on some platforms).
+    const vlanMatch = before.match(/(\d{1,4})\s*$/);
+    const vlan = vlanMatch ? Number(vlanMatch[1]) : null;
+    const typeMatch = after.match(/(dynamic|static|secure|self|learn|management|cpu)/i);
+    const entryType: ParsedMacEntry['entryType'] = !typeMatch
+      ? 'other'
+      : /static/i.test(typeMatch[1])
+        ? 'static'
+        : /secure/i.test(typeMatch[1])
+          ? 'secure'
+          : /self|management|cpu/i.test(typeMatch[1])
+            ? 'self'
+            : /dynamic|learn/i.test(typeMatch[1])
+              ? 'dynamic'
+              : 'other';
+    // Everything past the type is the port list: one port, several, or none.
+    const portText = typeMatch ? after.slice((typeMatch.index ?? 0) + typeMatch[1].length) : after;
+    const ports = portText
+      .split(/[,\s]+/)
+      .map((candidate) => candidate.trim())
+      .filter((candidate) => candidate && MAC_PORT_PATTERN.test(candidate));
+    const names = ports.length > 0 ? ports : [macEntryPort(line)].filter(Boolean);
+    if (names.length === 0) {
+      // A self/CPU entry has no port; it is still a row of the table, and
+      // dropping it would make the count disagree with the device.
+      result.push({ mac, vlanId: vlan, interfaceName: '', entryType, firstSeenAt: '', lastSeenAt: '' });
+      continue;
+    }
+    for (const interfaceName of names) {
+      const key = `${mac}|${vlan}|${interfaceName}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ mac, vlanId: vlan, interfaceName, entryType, firstSeenAt: '', lastSeenAt: '' });
+    }
+  }
+  return result;
+};
+
+/**
+ * A column-per-field MAC table, as Comware and ProVision print it:
+ *
+ *   MAC Address      VLAN     Port              Type
+ *   001b-2f3a-4c5d   10       1/0/5             Learned
+ *
+ * The address is the only anchor that exists on every platform, so both of these
+ * use the same reader: find the address, take the numeric column before or after
+ * it as the VLAN, take the last column as the type and anything port-shaped as
+ * the port.
+ */
+const columnMacTable = (output: string): ParsedMacEntry[] => {
+  const result: ParsedMacEntry[] = [];
+  const seen = new Set<string>();
+  /**
+   * Column order is declared by the table's own heading, and the two platforms
+   * disagree: Comware prints `MAC Address  VLAN  Port  Type`, ProVision prints
+   * `MAC Address  Port  VLAN`. Reading the heading once is what keeps a bare
+   * numeric port from being mistaken for a VLAN (which would file every address
+   * under the wrong port).
+   */
+  let header = '';
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    if (/MAC Address/i.test(line) && /Port|VLAN/i.test(line)) {
+      header = line.toLowerCase();
+      continue;
+    }
+    if (/^\s*-{2,}|^\s*Total|^\s*----/i.test(line.trim())) continue;
+    const macMatch = line.match(/([0-9a-f]{4}[.:-][0-9a-f]{4}[.:-][0-9a-f]{4}|[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{12})/i);
+    if (!macMatch) continue;
+    const mac = normalizeMac(macMatch[1]);
+    if (!mac) continue;
+    const rest = line.replace(macMatch[1], ' ').trim().split(/\s+/);
+    /**
+     * Both the VLAN and (on ProVision) the port can be a bare number, so position
+     * decides: the first numeric column is the VLAN when a port-shaped column
+     * follows it, otherwise the numeric column *is* the port. Guessing would put
+     * every address on the wrong port, which is worse than leaving the VLAN empty.
+     */
+    const namedPort = rest.find((cell) => MAC_PORT_PATTERN.test(cell) && !/^\d{1,4}$/.test(cell)) ?? '';
+    // The VLAN cell is the first numeric column; it is not a port candidate.
+    const numeric = rest.filter((cell) => /^\d{1,4}$/.test(cell));
+    const typeCell = [...rest].reverse().find((cell) => /^(learned|dynamic|static|secure|self|management|other)$/i.test(cell)) ?? '';
+    let vlanCell = '';
+    let portCell = namedPort;
+    if (!namedPort && numeric.length > 1) {
+      // The heading decides which of the two numbers is which.
+      const portFirst = header.indexOf('port') >= 0 && header.indexOf('port') < header.indexOf('vlan');
+      portCell = (portFirst ? numeric[0] : numeric[numeric.length - 1]) ?? '';
+      vlanCell = portFirst ? numeric[1] ?? '' : numeric[0] ?? '';
+    } else if (!namedPort) {
+      /**
+       * No named port column: the numbers are [vlan, port] when a VLAN column is
+       * present (`Port 5  VLAN 10` on ProVision prints port first, so the caller
+       * orders them). With two numbers the first is the VLAN only when the header
+       * said so — the safest rule that does not move addresses between ports is to
+       * treat the *last* number as the port and the first as the VLAN.
+       */
+      portCell = numeric[numeric.length - 1] ?? '';
+      vlanCell = numeric.length > 1 ? numeric[0] : '';
+    } else {
+      vlanCell = numeric[0] ?? '';
+    }
+    const entryType: ParsedMacEntry['entryType'] = /static/i.test(typeCell)
+      ? 'static'
+      : /secure/i.test(typeCell)
+        ? 'secure'
+        : /self|management/i.test(typeCell)
+          ? 'self'
+          : /learn|dynamic/i.test(typeCell)
+            ? 'dynamic'
+            : 'other';
+    const key = `${mac}|${vlanCell ?? ''}|${portCell}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      mac,
+      vlanId: vlanCell && vlanCell !== portCell ? Number(vlanCell) : null,
+      interfaceName: portCell,
+      entryType,
+      firstSeenAt: '',
+      lastSeenAt: '',
+    });
+  }
+  return result;
+};
+
 export const ciscoIos: Adapter = {
   id: 'cisco_ios',
   label: 'Cisco IOS / IOS-XE',
   identifyPatterns: [/Cisco IOS Software/i, /Cisco IOS XE Software/i, /^cisco\s+\S+/im],
   capabilities: new Set<Capability>([
     'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
-    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics', 'macTable',
   ]),
   prepareCommands: ['terminal length 0'],
   exitConfigCommands: ['end'],
@@ -364,6 +582,7 @@ export const ciscoIos: Adapter = {
     vlans: 'show vlan brief',
     stats: (name) => 'show interfaces ' + name,
     runningConfig: 'show running-config',
+    macTable: 'show mac address-table',
   },
   parseIdentify: (output) => ({
     // The product line ('Cisco IOS Software') is not the model. The model is the
@@ -378,6 +597,7 @@ export const ciscoIos: Adapter = {
   }),
   parseInterfaces: ciscoInterfaces,
   parseInterfacesFallback: ciscoInterfacesBrief,
+  parseMacTable: ciscoMacTable,
   parseVlans: (output) => {
     // `show vlan brief`: VLAN  Name  Status  Ports...
     const result: ParsedVlan[] = [];
@@ -489,7 +709,7 @@ export const hpComware: Adapter = {
   identifyPatterns: [/Comware Software/i, /HPE Comware/i, /H3C Comware/i],
   capabilities: new Set<Capability>([
     'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
-    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics', 'macTable',
   ]),
   prepareCommands: ['screen-length disable'],
   exitConfigCommands: ['quit', 'quit'],
@@ -499,6 +719,10 @@ export const hpComware: Adapter = {
     vlans: 'display vlan brief',
     stats: (name) => 'display interface ' + name,
     runningConfig: 'display current-configuration',
+    // Advertised before it existed; the capability chip was green and nothing
+    // could ever fill it. `display mac-address` prints the same five columns in a
+    // different order, which the shared parser handles.
+    macTable: 'display mac-address',
   },
   parseIdentify: (output) => ({
     model: (output.match(/(?:HPE|H3C)\s+(?:Comware\s+)?(?:Software[^\n]*\n[^\n]*)?$/m) ? '' : '').trim()
@@ -506,6 +730,7 @@ export const hpComware: Adapter = {
     version: (output.match(/Comware Software, Version\s+([^\s,]+)/i)?.[1] ?? '').trim(),
   }),
   parseInterfaces: comwareInterfaces,
+  parseMacTable: columnMacTable,
   parseVlans: (output) => {
     // `display vlan brief` prints a table of VLAN ID / Name, then the IDs.
     const result: ParsedVlan[] = [];
@@ -563,7 +788,7 @@ export const hpProcurve: Adapter = {
   identifyPatterns: [/HP\s+ProCurve/i, /ProCurve\s+Switch/i, /Hewlett-Packard.*ProCurve/i],
   capabilities: new Set<Capability>([
     'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
-    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics',
+    'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics', 'macTable',
   ]),
   prepareCommands: ['no page'],
   exitConfigCommands: ['exit'],
@@ -573,6 +798,7 @@ export const hpProcurve: Adapter = {
     vlans: 'show vlans',
     stats: (name) => 'show interfaces ' + name,
     runningConfig: 'show running-config',
+    macTable: 'show mac-address',
   },
   parseIdentify: (output) => ({
     model: (output.match(/ProCurve\s+(\S+)/i)?.[1] ?? '').trim(),
@@ -604,6 +830,7 @@ export const hpProcurve: Adapter = {
     }
     return result;
   },
+  parseMacTable: columnMacTable,
   parseVlans: (output) => {
     const result: ParsedVlan[] = [];
     for (const line of output.split(/\r?\n/)) {

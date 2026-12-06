@@ -30,6 +30,8 @@ import {
   type ActivityEntry,
   type CommandLibraryGroup,
   type CommandSnippet,
+  type MacEntry,
+  type MacSummary,
   type ManagedInterface,
   type ManagedVlan,
   type OperationResult,
@@ -65,12 +67,13 @@ import { PortDetails } from './switch-details/port-details';
  * The page never shows a metric it did not receive: an unknown counter is a dash.
  */
 
-type TabId = 'port-map' | 'port-list' | 'vlans' | 'statistics' | 'settings' | 'activity';
+type TabId = 'port-map' | 'port-list' | 'vlans' | 'mac-table' | 'statistics' | 'settings' | 'activity';
 
 const TAB_LABELS: Record<TabId, string> = {
   'port-map': 'Port map',
   'port-list': 'Port list',
   vlans: 'VLANs',
+  'mac-table': 'MAC table',
   statistics: 'Statistics',
   settings: 'Settings',
   activity: 'Activity',
@@ -112,6 +115,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [detail, setDetail] = useState<SwitchDetail | null>(null);
   const [interfaces, setInterfaces] = useState<ManagedInterface[]>([]);
   const [vlans, setVlans] = useState<ManagedVlan[]>([]);
+  const [macEntries, setMacEntries] = useState<MacEntry[]>([]);
+  const [macSummary, setMacSummary] = useState<MacSummary | null>(null);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [snapshots, setSnapshots] = useState<SwitchSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
@@ -137,6 +142,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       setInterfaces(nextInterfaces);
       setVlans(nextVlans);
       setActivity(nextActivity);
+      // The per-port counts are small and make the port map useful before the MAC
+      // tab is ever opened, so they are loaded with the page.
+      void api.switchManager.macSummary(deviceId).then(setMacSummary).catch(() => setMacSummary(null));
       setSelection((current) => pruneSelection(current, nextInterfaces.map((entry) => entry.interfaceName)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'This switch could not be loaded.');
@@ -148,6 +156,16 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (activeTab !== 'mac-table') return;
+    // Loaded on demand: a forwarding table can hold thousands of rows and the tab
+    // is opened far less often than the port map.
+    void api.switchManager
+      .macTable(deviceId, { limit: 2000 })
+      .then(setMacEntries)
+      .catch(() => setMacEntries([]));
+  }, [activeTab, deviceId, detail?.capabilities.detectedAt]);
 
   useEffect(() => {
     if (activeTab !== 'statistics') return;
@@ -410,6 +428,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                 <PortMap
                   interfaces={interfaces}
                   selection={selection}
+                  macCounts={macSummary?.byInterface}
                   onSelect={setSelection}
                   onOpen={(entry) => setDetailsFor(entry.interfaceName)}
                   onContextMenu={(_entry, point) => setMenu(point)}
@@ -418,6 +437,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             </Card>
             <PortDetails
               deviceId={deviceId}
+              macCount={focused ? macSummary?.byInterface[focused.interfaceName] ?? 0 : 0}
               entry={focused}
               onClose={() => setDetailsFor(null)}
               onAction={() => setMenu({ x: window.innerWidth / 2 - 120, y: 160 })}
@@ -496,6 +516,20 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* -------------------------------------------------------- mac table */}
+        <TabsContent value="mac-table" className="mt-2">
+          <MacTableTab
+            entries={macEntries}
+            interfaces={interfaces}
+            capability={detail.capabilities.detected.macTable}
+            adapterLabel={detail.capabilities.adapterLabel}
+            onSelectPort={(name) => {
+              setDetailsFor(name);
+              setActiveTab('port-map');
+            }}
+          />
         </TabsContent>
 
         {/* ------------------------------------------------------- statistics */}
@@ -1450,6 +1484,158 @@ function SettingsTab({
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/* ---------------------------------------------------------------- mac table */
+
+/**
+ * The forwarding table, which is what "MAC table" means: for every address the
+ * switch has learned, the port and VLAN it was learned on.
+ *
+ * Reported for four releases as the one capability that would not go green. It is
+ * read now, and this tab answers the two questions the table exists for: what is
+ * plugged into this port, and where is this machine (by a partial address, which
+ * is all an operator usually has).
+ */
+function MacTableTab({
+  entries,
+  interfaces,
+  capability,
+  adapterLabel,
+  onSelectPort,
+}: {
+  entries: MacEntry[];
+  interfaces: ManagedInterface[];
+  capability: boolean;
+  adapterLabel: string;
+  onSelectPort: (name: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [vlan, setVlan] = useState('all');
+  const [type, setType] = useState('all');
+
+  const vlanIds = useMemo(
+    () => [...new Set(entries.map((entry) => entry.vlanId).filter((value): value is number => value !== null))].sort((a, b) => a - b),
+    [entries],
+  );
+  const knownPorts = useMemo(() => new Set(interfaces.map((entry) => entry.interfaceName)), [interfaces]);
+
+  const rows = useMemo(() => {
+    // A partial address is compared with its separators removed, so "1b2f" finds
+    // 00:1b:2f:3a:4c:5d — an operator rarely has all twelve digits.
+    const needle = query.trim().toLowerCase();
+    const flat = needle.replace(/[^0-9a-z]/g, '');
+    return entries.filter((entry) => {
+      if (vlan !== 'all' && String(entry.vlanId ?? '') !== vlan) return false;
+      if (type !== 'all' && entry.entryType !== type) return false;
+      if (!needle) return true;
+      return (
+        entry.mac.includes(needle) ||
+        (flat.length > 0 && entry.mac.replace(/[^0-9a-z]/g, '').includes(flat)) ||
+        entry.interfaceName.toLowerCase().includes(needle)
+      );
+    });
+  }, [entries, query, vlan, type]);
+
+  const capturedAt = entries[0]?.capturedAt ?? '';
+
+  return (
+    <Card>
+      <CardHeader className="gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative">
+            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="MAC or port…"
+              className="h-8 w-48 pl-8 font-mono text-[11px]"
+            />
+          </div>
+          <Select value={vlan} onValueChange={setVlan}>
+            <SelectTrigger className="h-8 w-28 text-[11px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All VLANs</SelectItem>
+              {vlanIds.map((id) => (
+                <SelectItem key={id} value={String(id)}>
+                  VLAN {id}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={type} onValueChange={setType}>
+            <SelectTrigger className="h-8 w-28 text-[11px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All types</SelectItem>
+              <SelectItem value="dynamic">Learned</SelectItem>
+              <SelectItem value="static">Static</SelectItem>
+              <SelectItem value="secure">Secure</SelectItem>
+              <SelectItem value="self">Switch itself</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <CardDescription className="text-[11px]">
+          {rows.length} of {entries.length} addresses{capturedAt ? ` · read ${new Date(capturedAt).toLocaleString()}` : ''}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="px-2 pb-2 pt-0">
+        {!capability ? (
+          <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">
+            {adapterLabel} does not offer a forwarding table this app can read.
+          </p>
+        ) : entries.length === 0 ? (
+          <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">
+            No addresses have been read yet. Use Refresh to read the device — the table is only as current as the last
+            read, and a switch that has just been restarted may legitimately have learned nothing.
+          </p>
+        ) : (
+          <Table>
+            <THead>
+              <TR>
+                <TH>MAC address</TH>
+                <TH>Port</TH>
+                <TH>VLAN</TH>
+                <TH>Type</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {rows.map((entry) => (
+                <TR key={entry.id}>
+                  <TD className="font-mono text-[11px]">{entry.mac}</TD>
+                  <TD className="text-[11px]">
+                    {entry.interfaceName ? (
+                      <button
+                        type="button"
+                        className={cn(
+                          'rounded px-1 font-mono hover:bg-accent',
+                          knownPorts.has(entry.interfaceName) ? 'text-primary' : 'text-muted-foreground',
+                        )}
+                        title={knownPorts.has(entry.interfaceName) ? 'Open this port' : 'The port map does not list this interface'}
+                        onClick={() => onSelectPort(entry.interfaceName)}
+                      >
+                        {entry.interfaceName}
+                      </button>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TD>
+                  <TD className="text-[11px]">{entry.vlanId ?? '—'}</TD>
+                  <TD className="text-[11px] capitalize">{entry.entryType}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        )}
+        {rows.length === 0 && entries.length > 0 && (
+          <p className="py-8 text-center text-[11px] text-muted-foreground">No address matches the filter.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
