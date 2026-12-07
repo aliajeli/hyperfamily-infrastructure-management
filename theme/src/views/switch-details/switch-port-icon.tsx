@@ -3,17 +3,19 @@ import { cn } from '@/lib/utils';
 /**
  * One switch port, drawn from the operator's own vector.
  *
- * The shape is the file the operator sent: body, metal face, jack opening, the
- * bottom detail line and the eight contact pins. Only the fills are driven by data,
- * and every one carries one fact:
+ * The paths are the ones the operator supplied: body, metal face, jack opening, the
+ * bottom detail line and the eight contact pins. Only the fills are data, and each
+ * one carries a single fact:
  *
- *   - the **body** is the port's **VLAN** (its palette colour);
- *   - the **opening** is the **link state** — online, offline, disabled, unknown;
- *   - the **number** sits in the middle of the opening.
+ *   - the **whole face** of the socket is the port's **VLAN** colour;
+ *   - the **jack opening** is the **link state** — online, offline, disabled,
+ *     unknown;
+ *   - the **number** is printed by the map above or below the socket, never inside
+ *     the drawing, because it stays upright on the bottom row where the socket is
+ *     upside down.
  *
- * The sockets on the bottom row are the same drawing turned 180°, which is how a
- * real switch looks: the top row's pins point up, the bottom row's point down. The
- * number is drawn outside that rotation so it is never upside down.
+ * `flipped` turns this socket 180°, which is how the operator's vector relates to
+ * the intended orientation on both rows.
  */
 
 export type PortLinkState = 'up' | 'down' | 'disabled' | 'unknown';
@@ -22,10 +24,11 @@ export type PortLinkState = 'up' | 'down' | 'disabled' | 'unknown';
  * The VLAN palette, in hex, because SVG fills need a colour and not a class.
  *
  * Fixed and cyclical: a VLAN keeps its colour across reloads, and two VLANs on one
- * switch never share a slot until the palette runs out.
+ * switch never share a slot until the palette runs out. The first entry is the
+ * vector's own blue.
  */
 export const VLAN_COLORS = [
-  '#0EA5E9', // the vector's own blue
+  '#0EA5E9', // sky
   '#A78BFA', // violet
   '#F59E0B', // amber
   '#10B981', // emerald
@@ -35,34 +38,30 @@ export const VLAN_COLORS = [
   '#84CC16', // lime
 ] as const;
 
-/** No VLAN reported: the vector's own body colour, desaturated. */
-export const NEUTRAL_RING = '#64748B';
+/** No VLAN reported: the vector's own body colour, greyed. */
+export const NEUTRAL_RING = '#94A3B8';
 
 /**
- * The opening's fill per link state.
+ * The opening per link state.
  *
- * Online keeps the vector's green exactly; the others are chosen to stay
- * distinguishable on a dark background and to survive being small: a neutral slate
- * for offline, amber for administratively disabled, a dim slate when the device did
- * not say.
+ * Online keeps the vector's own green. The others are chosen to stay apart at
+ * thumbnail size on the light metal face: violet-grey slate for offline, amber for
+ * administratively disabled, a dim slate when the device did not say.
  */
-const OPENING: Record<PortLinkState, string> = {
-  up: '#16A34A',
-  down: '#64748B',
-  disabled: '#D97706',
-  unknown: '#475569',
+const OPENING: Record<PortLinkState, { fill: string; pins: number }> = {
+  up: { fill: '#16A34A', pins: 1 },
+  down: { fill: '#94A3B8', pins: 0.45 },
+  disabled: { fill: '#D97706', pins: 0.45 },
+  unknown: { fill: '#64748B', pins: 0.3 },
 };
 
 type Props = {
-  /** The port number, printed in the middle of the socket. */
-  label: string;
   state: PortLinkState;
-  /** The port's VLAN colour; neutral when it has none. */
+  /** The port's VLAN colour, filling the whole face; neutral when it has none. */
   vlanColor?: string | null;
-  /** Turned 180° for the bottom row, as on the hardware. */
+  /** Turned 180° — the operator's vector is upside down as supplied. */
   flipped?: boolean;
-  /** Fixed pixel width; omit to let it fill its grid cell. */
-  size?: number;
+  size?: number | string;
   className?: string;
   title?: string;
 };
@@ -75,58 +74,33 @@ const OPENING_PATH = 'M38 49H122V65H127V82H122V97H105V111H55V97H38V82H33V65H38V4
 const DETAIL = 'M45 89H61V103H99V89H115';
 const PINS = [49, 58, 67, 76, 85, 94, 103, 112];
 
-export function SwitchPortIcon({ label, state, vlanColor, flipped = false, size, className, title }: Props) {
-  const body = vlanColor || NEUTRAL_RING;
+export function SwitchPortIcon({ state, vlanColor, flipped = false, size, className, title }: Props) {
+  const face = vlanColor || NEUTRAL_RING;
   const opening = OPENING[state];
-  const lit = state === 'up';
-  const drawing = (
-    <>
-      {/* Body: the VLAN. */}
-      <path d={BODY} fill={body} stroke="#414952" strokeWidth="3" />
-      {/* Metal face. */}
-      <path d={FACE} fill="#DCE1E6" stroke="#89949E" strokeWidth="2" />
-      {/* Opening: the link state. */}
-      <path d={OPENING_PATH} fill={opening} stroke="#414952" strokeWidth="2" strokeLinejoin="round" />
-      {/* The detail line under the jack. */}
-      <path d={DETAIL} fill="none" stroke="#59636D" strokeWidth="2" strokeLinejoin="round" />
-      {/* Contact pins; dimmed when there is no link, because that is what a dead
-          link looks like: the contacts are there and nothing is happening. */}
-      <g stroke="#FFCC00" strokeWidth="3" strokeLinecap="round" opacity={lit ? 1 : 0.35}>
-        {PINS.map((x) => (
-          <path key={x} d={`M${x} 53V67`} />
-        ))}
-      </g>
-    </>
-  );
-
   return (
     <svg
       viewBox="0 0 160 160"
-      // Either a fixed width or the whole grid cell, never a scrollbar: the map has
-      // to show the switch without being panned.
       width={size ?? '100%'}
-      height={size ?? undefined}
+      height={size}
       className={cn('block', className)}
       role="img"
-      aria-label={title ?? `Port ${label}`}
+      aria-label={title ?? 'Switch port'}
     >
-      {flipped ? <g transform="rotate(180 80 80)">{drawing}</g> : drawing}
-      {/* The number is outside the rotation so it always reads upright. */}
-      <text
-        x="80"
-        y="82"
-        textAnchor="middle"
-        dominantBaseline="middle"
-        fontSize="30"
-        fontWeight="700"
-        fill="#FFFFFF"
-        stroke="#0F172A"
-        strokeWidth="0.9"
-        paintOrder="stroke"
-        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-      >
-        {label}
-      </text>
+      <g transform={flipped ? 'rotate(180 80 80)' : undefined}>
+        {/* Body: the port's VLAN, filling the whole face. */}
+        <path d={BODY} fill={face} stroke="#414952" strokeWidth="3" />
+        <path d={FACE} fill={face} stroke="#89949E" strokeWidth="2" />
+        {/* Opening: the link state. */}
+        <path d={OPENING_PATH} fill={opening.fill} stroke="#414952" strokeWidth="2" strokeLinejoin="round" />
+        {/* The detail line under the jack. */}
+        <path d={DETAIL} fill="none" stroke="#0F172A" strokeOpacity="0.55" strokeWidth="2" strokeLinejoin="round" />
+        {/* Contact pins; dim when there is no link, as a dead link looks. */}
+        <g stroke="#FFCC00" strokeWidth="3" strokeLinecap="round" opacity={opening.pins}>
+          {PINS.map((x) => (
+            <path key={x} d={`M${x} 53V67`} />
+          ))}
+        </g>
+      </g>
     </svg>
   );
 }

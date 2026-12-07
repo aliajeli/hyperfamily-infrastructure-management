@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IconActivity, IconLoader2, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { api, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -42,6 +43,38 @@ type Props = {
   onAction: () => void;
 };
 
+/**
+ * The port details as a pop-up.
+ *
+ * The operator asked for "View details" to open in a pop-up rather than in a panel
+ * that has to be found on the page: a right-click on a socket and one click on the
+ * menu entry should show everything about that port in front of them, and closing it
+ * should return to the map with the selection intact.
+ */
+export function PortDetailsDialog({
+  open,
+  deviceId,
+  macCount = 0,
+  entry,
+  onClose,
+  onAction,
+}: Props & { open: boolean }) {
+  return (
+    <Dialog open={open && Boolean(entry)} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="text-sm">Port details</DialogTitle>
+          <DialogDescription className="text-[11px]">
+            Read from the switch at the last read; counters are read live only when asked.
+          </DialogDescription>
+        </DialogHeader>
+        <PortDetails deviceId={deviceId} macCount={macCount} entry={entry} onClose={onClose} onAction={onAction} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The details themselves: the same content in a panel or a pop-up, so the two cannot drift. */
 export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }: Props) {
   const [counters, setCounters] = useState<SwitchSnapshot | null>(null);
   const [live, setLive] = useState<string>('');
@@ -62,10 +95,10 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
 
   if (!entry) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-6 text-center">
+      <div className="flex flex-col items-center justify-center gap-2 p-6 text-center">
         <IconActivity className="size-6 text-muted-foreground/60" />
         <p className="text-[11px] text-muted-foreground">
-          Select a port to see its details here. Shift-click a range to inspect several at once.
+          Select a port on the map to see its details. Shift-click a range to inspect several at once.
         </p>
       </div>
     );

@@ -55,7 +55,7 @@ import {
 import { PortMap, groupKeyOf, portNumberOf, portStateOf } from './switch-details/port-map';
 import { PortContextMenu, type ContextAction } from './switch-details/port-context-menu';
 import { OperationDialog } from './switch-details/operation-dialog';
-import { PortDetails } from './switch-details/port-details';
+import { PortDetailsDialog } from './switch-details/port-details';
 import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
 
 /**
@@ -130,6 +130,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [selection, setSelection] = useState<Selection>(clearSelection());
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  /** The port the open context menu was raised on, so "View details" names it. */
+  const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
   const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
 
@@ -258,7 +260,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
   const handleAction = (action: ContextAction) => {
     if (action === 'details') {
-      setDetailsFor(selectedEntries[0]?.interfaceName ?? null);
+      // The menu is opened from a socket or a row, so the port it is about is the
+      // one that was right-clicked — not the first of a Ctrl-built selection, which
+      // would show details for a port the operator never pointed at.
+      setDetailsFor(menuSelection ?? selectedEntries[0]?.interfaceName ?? null);
+      setMenuSelection(null);
       return;
     }
     if (action === 'terminal') {
@@ -453,42 +459,39 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
         {/* --------------------------------------------------------- port map */}
         <TabsContent value="port-map" className="mt-2">
-          <div className="grid gap-2 xl:grid-cols-[minmax(0,1fr)_280px]">
-            <Card>
-              <CardHeader className="pb-1">
-                <div>
-                  <CardTitle className="flex items-center gap-1.5">
-                    <IconNetwork className="size-4 text-primary" /> Port map
-                  </CardTitle>
-                  <CardDescription>
-                    {detail.portSource === 'device'
-                      ? 'Generated from the interfaces this switch reported.'
-                      : 'No ports reported by the switch yet; read the device to collect them.'}
-                  </CardDescription>
-                </div>
-                <Button size="xs" variant="outline" onClick={() => setSelection(selectAll(order))} disabled={!order.length}>
-                  Select all
-                </Button>
-              </CardHeader>
-              <CardContent className="pt-1">
-                <PortMap
-                  interfaces={interfaces}
-                  selection={selection}
-                  macCounts={macSummary?.byInterface}
-                  onSelect={setSelection}
-                  onOpen={(entry) => setDetailsFor(entry.interfaceName)}
-                  onContextMenu={(_entry, point) => setMenu(point)}
-                />
-              </CardContent>
-            </Card>
-            <PortDetails
-              deviceId={deviceId}
-              macCount={focused ? macSummary?.byInterface[focused.interfaceName] ?? 0 : 0}
-              entry={focused}
-              onClose={() => setDetailsFor(null)}
-              onAction={() => setMenu({ x: window.innerWidth / 2 - 120, y: 160 })}
-            />
-          </div>
+          {/* The map is the whole width: it has to show a 48-port switch without
+              being scrolled, and a side panel took a third of that width. Details
+              are a pop-up, opened from the right-click menu or by double-clicking a
+              socket. */}
+          <Card>
+            <CardHeader className="pb-1">
+              <div>
+                <CardTitle className="flex items-center gap-1.5">
+                  <IconNetwork className="size-4 text-primary" /> Port map
+                </CardTitle>
+                <CardDescription>
+                  {detail.portSource === 'device'
+                    ? 'Generated from the interfaces this switch reported.'
+                    : 'No ports reported by the switch yet; read the device to collect them.'}
+                </CardDescription>
+              </div>
+              <Button size="xs" variant="outline" onClick={() => setSelection(selectAll(order))} disabled={!order.length}>
+                Select all
+              </Button>
+            </CardHeader>
+            <CardContent className="pt-1">
+              <PortMap
+                interfaces={interfaces}
+                selection={selection}
+                onSelect={setSelection}
+                onOpen={(entry) => setDetailsFor(entry.interfaceName)}
+                onContextMenu={(entry, point) => {
+                  setMenuSelection(entry.interfaceName);
+                  setMenu(point);
+                }}
+              />
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {/* -------------------------------------------------------- port list */}
@@ -638,6 +641,17 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           onClose={() => setMenu(null)}
         />
       )}
+
+      {/* View details, as a pop-up: opened from the socket double-click, the port
+          list, or the right-click menu while the details panel is gone. */}
+      <PortDetailsDialog
+        open={Boolean(detailsFor)}
+        deviceId={deviceId}
+        macCount={focused ? macSummary?.byInterface[focused.interfaceName] ?? 0 : 0}
+        entry={focused && focused.interfaceName === detailsFor ? focused : interfaces.find((entry) => entry.interfaceName === detailsFor) ?? null}
+        onClose={() => setDetailsFor(null)}
+        onAction={() => setMenu({ x: window.innerWidth / 2 - 120, y: 160 })}
+      />
 
       <VlanDialog
         open={Boolean(vlanDialog)}
