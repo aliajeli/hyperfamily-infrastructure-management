@@ -292,15 +292,18 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       onData: (handler) => {
         dataHandlers.push(handler);
         /**
-         * Replay what the device has already said.
+         * Replay what the device has already said, **synchronously and before any
+         * live chunk**.
          *
          * A CLI prints its prompt the moment the login completes, which is before the
          * caller has attached — and an `enable` step that never sees `Switch>` never
-         * sends `enable`. The replay is the same behaviour the SSH shell already has,
-         * so a caller does not have to care which transport it is on.
+         * sends `enable`. The replay has to be delivered in order: handing it over in
+         * a microtask let a live chunk overtake it, so a slow runner could present the
+         * session with the prompt *after* the answer it was already reacting to, and
+         * the enable step then saw a `>` where it expected `#`.
          */
         const seen = recent();
-        if (seen) queueMicrotask(() => handler(seen));
+        if (seen) handler(seen);
       },
       onClose: (handler) => {
         closeHandlers.push(handler);

@@ -88,7 +88,11 @@ test('telnet: the runner enters privileged mode with the enable secret', async (
     // After the login, `enable` came first with the stored secret, then the
     // preparation command — and only then the work.
     const afterLogin = device.state.input.slice(2);
-    assert.deepEqual(afterLogin.slice(0, 3), ['enable', 'enable-secret', 'terminal length 0']);
+    assert.deepEqual(
+      afterLogin.slice(0, 3),
+      ['enable', 'enable-secret', 'terminal length 0'],
+      `the enable step ran in the wrong order; device saw ${JSON.stringify(afterLogin)}`,
+    );
     const result = await runner.exec('show vlan brief', 20000);
     assert.match(result.output, /Floor one/);
     runner.close();

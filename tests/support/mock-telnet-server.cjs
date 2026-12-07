@@ -72,7 +72,12 @@ function startTelnetSwitch(options = {}) {
         if (line) handle(line);
         // A real CLI answers an empty line by printing its prompt again, which is
         // how a client nudges a screen that is waiting.
-        else if (!awaitingUser && !awaitingPassword) socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
+        // Only an idle, logged-in CLI answers an empty line with its prompt. A device
+        // waiting at `Password:` (login or enable) says nothing, which is exactly what
+        // makes the enable step unambiguous.
+        else if (!awaitingUser && !awaitingPassword && !awaitingEnable) {
+          socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
+        }
         newline = pending.search(/\r\n|\n|\r/);
       }
     });
