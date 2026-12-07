@@ -5,19 +5,25 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
-### The port is a vector icon, read in one glance
+### The port is the operator's own vector
 
-Each port is drawn as an SVG socket (`switch-port-icon.tsx`) with three separate
-channels, so nothing has to be guessed from one colour:
+Each port is drawn from the vector the operator supplied (`switch-port-icon.tsx`),
+with only the fills driven by data:
 
 | Part | Means |
 | --- | --- |
-| **ring** (bezel) | the port's **VLAN** — its palette colour |
-| **fill** (contact window) | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
+| **body** | the port's **VLAN** — its palette colour |
+| **opening** (jack) | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
 | **number in the middle** | the **port number** |
 
-The keystone clip is drawn in the VLAN colour too, and the VLAN id is written under
-the socket: a colour is a label, the number is what can be checked.
+The bottom row is the same socket turned **180°**, as on the hardware, and the number
+is drawn outside that rotation so it never reads upside down. The contact pins dim
+when the link is down.
+
+The map is now exactly **two rows** that share the card's width — one grid track per
+column, sockets scaled by the grid — so 48 ports fit side by side and nothing has to
+be scrolled or panned. The odd/even row captions are gone; the drawing itself says
+which row is which.
 
 ### The port map is the front panel
 
@@ -26,17 +32,17 @@ the socket: a colour is a label, the number is what can be checked.
   standing in front of the rack. The rows are derived from the port numbers the
   device reported, so an 8-port, a 24-port and a 48-port all lay out by the same
   rule, and a stack with two chassis keeps its groups.
-- **Each tile is an RJ45 socket**, drawn as its own shape: bezel, contact block,
-  clip notch and a link LED, with the port number inside the socket and its speed
-  and VLAN underneath. Not a square with a number in it.
-- **VLANs are colour-coded**: every VLAN gets a stable palette slot (in VLAN-id
-  order, so the colour does not move between reloads) applied to the socket, and
-  the VLAN number is printed on it as well — colour alone would be unreadable for
-  anyone who cannot tell two hues apart, and the number is the fact.
+- **Each tile is the operator's RJ45 vector**: body, metal face, jack opening, contact
+  pins and the bottom detail line, with the port number in the middle and the speed
+  underneath when the device reports one.
+- **VLANs are colour-coded**: every VLAN gets a stable palette slot (in VLAN-id order,
+  so the colour does not move between reloads) applied to the socket body. The VLAN id
+  is in the tooltip and in the port details panel — colour alone would be unreadable
+  for anyone who cannot tell two hues apart.
 - **One click opens the port**, not two. Ctrl-click still adds to the selection,
   Shift-click extends it, right-click still opens the actions.
-- **All 48 ports are on screen side by side**, two rows, in a horizontally
-  scrollable strip instead of a wrapping grid.
+- **All 48 ports are on screen side by side**, two rows, scaled from the card's width
+  so the whole switch is visible without scrolling.
 
 ### Changes now always go through privileged mode
 
