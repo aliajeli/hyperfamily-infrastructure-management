@@ -1331,6 +1331,56 @@ can be linked to directly (and reviewed without clicking through the console).
 Baseline: `npm test` **301 tests, 300 pass, 0 fail, 1 skipped**; HTTP 3/3; both
 type checks clean; `theme:build` succeeds.
 
+## 6s. Round of six reported fixes (1.1.8, fifth review)
+
+**Telnet login** (`switch-manager/telnet.client.ts`) — every step of the login state
+machine now reads only what arrived *since* the previous answer (a `consumed` cursor),
+because a device that prints `% Login invalid` once keeps it in the buffer and the old
+"look at the tail of the whole stream" test re-read it as a fresh rejection. The user
+prompt also matches `User Name:`, `Username:`, `Login:` and `User:`. `terminal.service.ts`
+passes `TelnetError`/`SshError` messages through verbatim instead of flattening them to
+"TELNET connection failed.". The mock telnet server gained `options.userPrompt`, and
+`tests/telnet-transport.test.cjs` is 7 tests.
+
+**IP per port** (`snmp/switch-ip-bindings.{service,controller}.ts`, migration 0018) — a
+switch only knows `port → MAC`, so an address is resolved from a second source, chosen
+per switch and stored on `device_services`: `arp` sweeps a subnet from the console
+(bounded to 4094 hosts, 64 concurrent pings, fire-and-forget) then reads the machine's
+ARP cache; `snmp` walks `ipNetToMediaPhysAddress` (1.3.6.1.2.1.4.22.1.2), whose instance
+is `<ifIndex>.<a>.<b>.<c>.<d>`. Both produce `MAC → IP`, which is tied to a port through
+`switch_mac_entries`. Results land in `switch_ip_bindings` (kept when they age, so "last
+seen" is honest), are joined into `SwitchPortsService.list` (a typed address wins over a
+resolved one) and shown in the port details pop-up. Settings UI lives on the old
+Switch Ports page ("IP address per port"), with the local subnets offered as one-click
+fill-ins. `tests/switch-ip-bindings.test.cjs` (12 tests) covers subnet arithmetic, ARP
+parsing for `ip neigh` and Windows `arp -a`, storage and port tie-in.
+
+**Updates** (`updates/download.ts`, rewritten) — a large package is fetched as byte
+ranges over up to 16 connections (default 4, threshold 1.5 MB, ≥1 MB per worker), each
+writing at an absolute offset of one pre-allocated `.part` file; a `.ranges` sidecar
+records each worker's progress so a cancelled run resumes only the missing slices. A
+one-byte range probe decides whether the server honours ranges at all — a proxy that
+answers 200 to everything falls back to a single stream instead of corrupting the file.
+Stall detection now cancels the body reader (aborting `fetch` alone did not stop a body
+already handed over — that was the "hangs for ever" trap), and a stream that ends early
+is retried with a Range instead of being accepted and rejected at the size check.
+Progress is coalesced to ~5 samples/s and monotonic; the page eases the bar towards the
+reported value, so it cannot sit at 0 and jump to 100. `purgeOldPackages()` removes
+every `package-*.zip(.part|.ranges)` except the one being installed, called at the start
+of `startDownload`. `scripts/apply-update.ps1` streams the archive out of one open
+`ZipArchive` (replacing `Expand-Archive`, which re-scans per entry) and uses one .NET
+recursive copy for a delta base. `tests/update-download-parallel.test.cjs` (8 tests).
+
+**Socket tokens** (`theme/src/index.css`) — `--socket` is `var(--card)` in both themes
+(the section's own surface) and `--socket-edge` is the opposite theme's `--background`
+(`#f4f7fb` on dark, `#0b1120` on light).
+
+**Selection bar** (`switch-details-view.tsx`) — `justify-between` with the buttons in a
+`ml-auto` group: the text starts at the left edge, the buttons sit at the right.
+
+Baseline after this round: `npm test` **325 tests, 324 pass, 0 fail, 1 skipped**; HTTP
+3/3; both type checks clean; `theme:build` succeeds.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

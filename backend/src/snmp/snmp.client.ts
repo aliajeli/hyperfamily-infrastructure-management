@@ -379,6 +379,13 @@ export const SNMP_OIDS = {
    * VLAN 1, so the PVID is the honest answer for "which VLAN is this port on".
    */
   dot1qPvid: '1.3.6.1.2.1.17.7.1.4.5.1.2',
+  /**
+   * The switch's own ARP table (`ipNetToMediaPhysAddress`, RFC 1213).
+   *
+   * Indexed by `<ifIndex>.<a>.<b>.<c>.<d>`, so one walk answers both "which MAC" and
+   * "on which interface / for which address" — the pair the IP-per-port map needs.
+   */
+  ipNetToMediaPhysAddress: '1.3.6.1.2.1.4.22.1.2',
 } as const;
 
 export type SnmpWalkLike = (oids: string[], options: SnmpOptions) => Promise<SnmpValue[]>;

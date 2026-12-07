@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { launchWindowsScheduledTask } from './windows-update-task';
-import { discardPartial, downloadResumable, removePackage, sizeOf } from './download';
+import { connectionCount, discardPartial, downloadResumable, purgeOldPackages, removePackage, sizeOf } from './download';
 
 type Channel = 'main' | 'beta' | 'develop';
 type PackageType = 'delta' | 'full';
@@ -174,9 +174,28 @@ export function checksumFrom(manifest: string, assetName: string): string | unde
 }
 
 /** The message shown while a transfer is (re)starting. */
-export function downloadMessage(type: PackageType, attempt: number, maxAttempts: number, mode: 'fresh' | 'range' | 'restarted'): string {
+/**
+ * Purge packages of earlier versions without ever failing the caller.
+ *
+ * A locked file must not turn into a failed download: the previous package may still
+ * be open by the update helper, and space can be reclaimed on the next run.
+ */
+export function safePurgeOldPackages(directory: string, keepPath: string): { removed: string[]; freedBytes: number } {
+  try {
+    return purgeOldPackages(directory, keepPath);
+  } catch {
+    return { removed: [], freedBytes: 0 };
+  }
+}
+
+export function downloadMessage(
+  type: PackageType,
+  attempt: number,
+  maxAttempts: number,
+  mode: 'fresh' | 'range' | 'restarted' | 'segment',
+): string {
   const base = type === 'delta' ? 'Downloading the incremental changes' : 'Downloading the full update package';
-  if (attempt <= 1 && mode !== 'restarted') return base + '…';
+  if (attempt <= 1 && (mode === 'fresh' || mode === 'segment')) return base + '…';
   if (mode === 'range') return base + ' — resuming, attempt ' + attempt + ' of ' + maxAttempts + '…';
   return base + ' — attempt ' + attempt + ' of ' + maxAttempts + '…';
 }
@@ -255,6 +274,18 @@ export class UpdatesService {
 
     this.busy = true;
     const destination = join(this.updateRoot, 'package-' + release.tag_name + '.zip');
+    /**
+     * A new version is about to be downloaded, so the packages of earlier versions
+     * are dead weight: nothing reads them again (an install always uses the file it
+     * was just given) and each one is tens of megabytes. They are removed now rather
+     * than after the transfer, because the space is needed *while* downloading.
+     */
+    const purged = safePurgeOldPackages(this.updateRoot, destination);
+    if (purged.removed.length) {
+      appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({
+        timestamp: new Date().toISOString(), event: 'purge-old-packages',
+        removed: purged.removed, freedBytes: purged.freedBytes }) + '\n');
+    }
     this.set({ state: 'downloading', channel, version: release.tag_name,
       message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
       releaseUrl: release.html_url, packageType: selected.type, baseVersion: selected.baseVersion,
@@ -412,7 +443,8 @@ export class UpdatesService {
 
       // Re-resolved for every attempt: GitHub signs the asset URL for minutes.
       this.resolvedAsset = undefined;
-      const attemptStartedAt = Date.now();
+      const transferStartedAt = Date.now();
+      const connections = connectionCount(selected.totalSize);
       const outcome = await downloadResumable({
         resolveUrl: () => this.resolveAssetUrl(selected.asset.browser_download_url),
         destination,
@@ -420,16 +452,31 @@ export class UpdatesService {
         expectedSize: selected.totalSize,
         maxAttempts: DOWNLOAD_MAX_ATTEMPTS,
         stallTimeoutMs: DOWNLOAD_STALL_TIMEOUT_MS,
+        connections,
         signal: this.downloadAbort.signal,
         onProgress: (bytes, total, attempt) => {
-          const elapsed = Math.max(1, Date.now() - attemptStartedAt) / 1000;
-          this.set({ ...this.state, state: 'downloading', phase: 'download',
-            percent: Math.min(99, Math.floor((bytes / Math.max(1, total)) * 100)),
-            transferredBytes: bytes, totalBytes: total,
-            bytesPerSecond: Math.round((bytes - attempt.from) / elapsed),
+          /**
+           * The bar must move the way a bar is expected to move: forward, and
+           * smoothly. Two rules enforce that. The percentage never decreases,
+           * because a new attempt (or a resumed range) used to report a smaller
+           * value than the one already shown and the bar visibly jumped back. And
+           * a percentage point is only published when it actually changes, while
+           * byte counters still update on every sample — that keeps the number
+           * moving without writing the status file for every chunk.
+           */
+          const raw = Math.min(99, Math.floor((bytes / Math.max(1, total)) * 100));
+          const percent = Math.max(this.state.percent ?? 0, raw);
+          const elapsed = Math.max(1, Date.now() - transferStartedAt) / 1000;
+          this.set({
+            ...this.state, state: 'downloading', phase: 'download',
+            percent,
+            transferredBytes: Math.max(this.state.transferredBytes ?? 0, Math.min(bytes, total)),
+            totalBytes: total,
+            bytesPerSecond: Math.round(bytes / elapsed),
             downloadAttempt: attempt.attempt, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
             downloadResumed: attempt.mode === 'range', downloadResumeFrom: attempt.from,
-            message: downloadMessage(selected.type, attempt.attempt, DOWNLOAD_MAX_ATTEMPTS, attempt.mode) });
+            message: downloadMessage(selected.type, attempt.attempt, DOWNLOAD_MAX_ATTEMPTS, attempt.mode),
+          });
         },
         onRetry: (attempt, delayMs, nextAttempt) => {
           appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({

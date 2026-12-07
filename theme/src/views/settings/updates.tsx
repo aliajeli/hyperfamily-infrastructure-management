@@ -74,6 +74,16 @@ export function UpdatesSettings() {
   const [busy, setBusy] = useState<'' | 'check' | 'download' | 'install'>('');
   const [error, setError] = useState('');
   const installStartedAt = useRef(0);
+  /**
+   * The percentage the bar is allowed to show.
+   *
+   * Reported progress arrives in steps (a copy of the status file, or a poll), so the
+   * bar used to sit at 0 and then leap to 100. Two rules fix that: the shown value
+   * only ever increases during one operation, and it eases towards the reported value
+   * a few points per tick, so the bar moves on every tick even when the transfer is
+   * momentarily quiet. `shownPercent` is never allowed to overtake reality.
+   */
+  const [progress, setProgress] = useState(0);
   const reloading = useRef(false);
 
   const loadInstalled = useCallback(async () => {
@@ -180,6 +190,34 @@ export function UpdatesSettings() {
     };
   }, [status, finishInstall]);
 
+  /**
+   * The bar eases towards the reported percentage instead of jumping to it.
+   *
+   * Samples arrive in steps (a poll every two seconds, and a status write only when a
+   * point changes), so a bar bound directly to them sat still and then leapt. The
+   * shown value therefore only ever moves forward, at most a few points per tick, and
+   * is pinned to 100 only once the service says the package is verified.
+   */
+  useEffect(() => {
+    if (!status) {
+      setProgress(0);
+      return;
+    }
+    if (status.state === 'downloaded' || status.state === 'completed') {
+      setProgress(100);
+      return;
+    }
+    if (status.state === 'available' || status.state === 'idle') {
+      setProgress(0);
+      return;
+    }
+    const reported = percentOf(status);
+    setProgress((current) => {
+      if (reported <= current) return current;
+      return Math.min(reported, current + (status.state === 'downloading' ? 3 : 10));
+    });
+  }, [status]);
+
   const guard = async (action: () => Promise<void>) => {
     setError('');
     try {
@@ -252,7 +290,9 @@ export function UpdatesSettings() {
   const canCheck = busy === '' && !['downloading', 'installing'].includes(state);
   const canDownload = busy === '' && state === 'available';
   const canInstall = busy === '' && state === 'downloaded';
-  const progress = percentOf(status);
+  // While a download is in flight the bar is animated on every frame, so a slow
+  // sample still looks like progress instead of a frozen bar.
+  const animate = state === 'downloading' || state === 'installing';
   const channelHint = CHANNELS.find((item) => item.value === channel)?.hint ?? '';
 
   return (
@@ -352,7 +392,7 @@ export function UpdatesSettings() {
                   {state === 'downloading' && status?.downloadResumed ? ' · resumed' : ''}
                 </span>
               </div>
-              <Progress value={progress} />
+              <Progress value={progress} className={animate ? 'transition-[transform] duration-700 ease-out' : undefined} />
             </div>
           )}
 

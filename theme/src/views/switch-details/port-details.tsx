@@ -3,7 +3,7 @@ import { IconActivity, IconLoader2, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { api, type MacEntry, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
+import { api, type IpBinding, type MacEntry, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -89,6 +89,33 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
   /** Addresses the switch has learned on this port, read on demand from its MAC table. */
   const [addresses, setAddresses] = useState<MacEntry[]>([]);
   const [addressState, setAddressState] = useState<'idle' | 'loading' | 'done'>('idle');
+  /**
+   * The IP addresses resolved for this port.
+   *
+   * The switch cannot supply these, but the console can: an IP-per-port run (SNMP's
+   * own ARP table, or a sweep of the subnet) ties each MAC it found to the port the
+   * switch learned it on. Showing them here is the whole point of that feature — the
+   * operator reads *what is plugged into port 7* in one place.
+   */
+  const [resolved, setResolved] = useState<IpBinding[]>([]);
+  useEffect(() => {
+    if (!entry) {
+      setResolved([]);
+      return;
+    }
+    let active = true;
+    void api.ipBindings
+      .list(deviceId)
+      .then((stored) => {
+        if (active) setResolved(stored.byInterface[entry.interfaceName] ?? []);
+      })
+      .catch(() => {
+        if (active) setResolved([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [deviceId, entry]);
 
   useEffect(() => {
     setCounters(null);
@@ -271,9 +298,22 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         )}
         {addresses.length === 0 && addressState !== 'done' && (
           <p className="text-[10px] text-muted-foreground">
-            MAC addresses only: a switch reports which MAC it has learned on a port, never the IP address behind it.
-            Read the addresses here, then match them against a DHCP lease or an ARP table for the IP.
+            The switch reports which MAC it has learned on a port, never the IP address behind it. Read the addresses
+            here; the addresses below come from the IP-per-port read (the switch&apos;s ARP table, or a sweep of the
+            subnet), which ties an address to the port through its MAC.
           </p>
+        )}
+        {resolved.length > 0 && (
+          <ul className="mt-1 flex flex-col gap-0.5 border-t border-border/60 pt-1">
+            {resolved.map((binding) => (
+              <li key={binding.mac + binding.ipAddress} className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="font-mono text-success">{binding.ipAddress}</span>
+                <span className="text-muted-foreground">
+                  {binding.mac} · VLAN {binding.vlanId ?? '—'} · {binding.method === 'arp' ? 'sweep' : 'SNMP'}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
 

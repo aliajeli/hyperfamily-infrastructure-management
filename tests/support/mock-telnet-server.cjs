@@ -49,7 +49,10 @@ function startTelnetSwitch(options = {}) {
 
     // Negotiate like a real device so the client has to filter the option bytes.
     socket.write(Buffer.from([IAC, WILL, 1, IAC, WILL, 3, IAC, DO, 1, IAC, DO, 3]));
-    socket.write('\r\nUser Access Verification\r\n\r\nUsername: ');
+    // Real IOS says `User Name:` and some builds print `Login invalid` for a wrong
+    // *username* only. `options.prompt` lets a test reproduce either wording.
+    const userPrompt = options.userPrompt ?? 'Username: ';
+    socket.write('\r\nUser Access Verification\r\n\r\n' + userPrompt);
 
     const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
 
@@ -89,7 +92,7 @@ function startTelnetSwitch(options = {}) {
       if (echo) socket.write(line + '\r\n');
       if (awaitingUser) {
         if (line !== username) {
-          socket.write('\r\n% Login invalid\r\n\r\nUsername: ');
+          socket.write('\r\n% Login invalid\r\n\r\n' + userPrompt);
           return;
         }
         awaitingUser = false;
@@ -99,7 +102,7 @@ function startTelnetSwitch(options = {}) {
       }
       if (awaitingPassword) {
         if (line !== password) {
-          socket.write('\r\n% Login invalid\r\n\r\nUsername: ');
+          socket.write('\r\n% Login invalid\r\n\r\n' + userPrompt);
           awaitingUser = true;
           awaitingPassword = false;
           return;

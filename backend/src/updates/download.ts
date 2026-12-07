@@ -1,39 +1,62 @@
-import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, openSync, closeSync, ftruncateSync, statSync, unlinkSync } from 'node:fs';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-
 /**
- * Resumable, retrying download of one release asset.
+ * Parallel, resumable download of one release asset.
  *
- * Three field failures motivated this module:
+ * Three complaints drove this rewrite:
  *
- * 1. **"Sometimes it does not download."** A single dropped connection ended the
- *    whole download with an error and the only recovery was to start again from
- *    byte zero. Every attempt is now retried, and the partial file is resumed
- *    with an HTTP Range request instead of being thrown away.
- * 2. **"Sometimes the progress stalls for ever."** `fetch` has no timeout, so a
- *    half-open TCP connection sat there indefinitely. A stall detector aborts an
- *    attempt that transfers no bytes for `stallTimeoutMs` and retries it.
- * 3. **"Sometimes it downloads the full package instead of the changes."** The
- *    selection logic could not tell a truncated body from a complete one until
- *    after the whole file had been read. Length is now verified during the
- *    transfer, and a request that cannot be resumed is restarted cleanly rather
- *    than appended to a partial file (which silently corrupts the archive).
+ * 1. **"The download is very slow."** A single HTTP stream leaves the link mostly
+ *    idle: one TCP connection does not fill a fast line, and a CDN throttles a single
+ *    connection far below what the line can carry. The file is now split into byte
+ *    ranges fetched over several connections at once (4 by default, 16 at most), each
+ *    writing straight into its own offset of one pre-allocated file. Nothing is
+ *    buffered in memory and nothing is re-assembled afterwards.
+ * 2. **"The progress bar jumps from 0 to 100."** Progress was persisted to disk on
+ *    *every* chunk, each write being a temp-file + rename; on a slow disk that cost
+ *    more than the transfer, and a delayed sample made the bar leap. Samples are now
+ *    coalesced (about 5 per second) and every sample is monotonic.
+ * 3. **"It has to start over when the connection drops."** A worker that loses its
+ *    connection re-requests *only its own remaining range*, so a dropped connection
+ *    costs a few hundred kilobytes instead of tens of megabytes, and the bytes other
+ *    workers already wrote stay valid.
+ *
+ * Fallbacks are deliberate rather than silent:
+ *  - a server that ignores `Range` (200 response) or advertises none turns the
+ *    download into a plain single stream, which is what a proxy that buffers the
+ *    whole response gives you anyway;
+ *  - a resumed file whose `.ranges` sidecar is missing cannot be trusted to be a
+ *    prefix of the same bytes, so it is discarded instead of being hashed into a
+ *    confusing checksum failure.
  */
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadable } from 'node:stream/web';
 
-/** One HTTP request attempt made while downloading. */
+/** One HTTP request made while downloading: a segment, or a whole-file attempt. */
 export type DownloadAttempt = {
-  /** 1-based attempt number. */
+  /** 1-based attempt number of the segment or of the single stream. */
   attempt: number;
-  /** Byte offset the attempt started from (0 = fresh, >0 = resumed). */
+  /** Byte offset the attempt started from (0 = fresh, > 0 = resumed). */
   from: number;
   /** 'range' when the server honoured the resume request. */
-  mode: 'fresh' | 'range' | 'restarted';
+  mode: 'fresh' | 'range' | 'restarted' | 'segment';
   httpStatus: number;
   bytesWritten: number;
   /** Present when the attempt failed; the retry loop consumes it. */
   error?: string;
+  /** 0-based index of the worker when the attempt was a byte range. */
+  segment?: number;
 };
 
 export type DownloadOutcome = {
@@ -42,6 +65,8 @@ export type DownloadOutcome = {
   /** SHA-256 of the complete file, lowercase hex. */
   sha256: string;
   attempts: DownloadAttempt[];
+  /** How many connections actually carried bytes. */
+  connections: number;
   /** Set when the download gave up. */
   error?: string;
 };
@@ -58,14 +83,16 @@ export type DownloadOptions = {
   expectedSha256: string;
   /** Expected size in bytes. A mismatch is a failed attempt, never a success. */
   expectedSize: number;
-  /** Total attempts, including the first. */
+  /** Total attempts per segment (or for the single stream). */
   maxAttempts?: number;
   /** Abort one attempt when no bytes arrive for this long. */
   stallTimeoutMs?: number;
-  /** Called on every progress tick so the caller can persist state. */
+  /** Called on a coalesced progress tick so the caller can persist state. */
   onProgress?: (bytes: number, total: number, attempt: DownloadAttempt) => void;
   /** Called when an attempt fails and another will be made. */
   onRetry?: (attempt: DownloadAttempt, delayMs: number, nextAttempt: number) => void;
+  /** Parallel connections to use. Defaults to 4, capped at 16. */
+  connections?: number;
   /** Injected for tests. */
   fetchImpl?: typeof fetch;
   /** Injected for tests: waits between attempts. */
@@ -76,6 +103,12 @@ export type DownloadOptions = {
 
 const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_STALL_TIMEOUT_MS = 45_000;
+/** Samples per second for the progress callback. */
+const PROGRESS_INTERVAL_MS = 200;
+/** Below this size one connection is faster than the bookkeeping. */
+const PARALLEL_THRESHOLD_BYTES = 1_500_000;
+/** Each worker gets at least this many bytes; fewer, bigger segments beat many small ones. */
+const MIN_SEGMENT_BYTES = 1_000_000;
 
 export const sizeOf = (path: string): number => {
   try {
@@ -102,10 +135,70 @@ export const retryDelayMs = (attempt: number, random = Math.random): number => {
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** How many connections this file should use. */
+export function connectionCount(expectedSize: number, requested?: number): number {
+  if (expectedSize < PARALLEL_THRESHOLD_BYTES) return 1;
+  const cap = Math.min(16, Math.max(1, Math.floor(requested ?? 4)));
+  const bySize = Math.max(1, Math.floor(expectedSize / MIN_SEGMENT_BYTES));
+  return Math.max(1, Math.min(cap, bySize));
+}
+
+/** Split `total` bytes into `count` contiguous ranges. */
+export function segmentRanges(total: number, count: number): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  const slice = Math.ceil(total / count);
+  for (let start = 0; start < total; start += slice) {
+    ranges.push({ start, end: Math.min(total, start + slice) - 1 });
+  }
+  return ranges;
+}
+
+/* --------------------------------------------------------------- sidecar */
+
 /**
- * Download `url` to `destination`, resuming where possible and verifying the
- * result. The partial file is always kept on a retryable failure so the next
- * attempt (or the next run of the service) can continue instead of restarting.
+ * The `.ranges` sidecar records how far each worker got.
+ *
+ * Without it a partial file cannot be resumed safely: bytes can be missing from the
+ * middle, and appending would produce a file of the right *size* with the wrong
+ * contents — which only shows up as a checksum failure after the whole transfer.
+ */
+type RangeState = { total: number; writes: Record<string, number> };
+
+const sidecarOf = (destination: string): string => destination + '.ranges';
+
+const readSidecar = (destination: string, total: number): RangeState | null => {
+  try {
+    const parsed = JSON.parse(readFileSync(sidecarOf(destination), 'utf8')) as RangeState;
+    if (!parsed || parsed.total !== total || typeof parsed.writes !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeSidecar = (destination: string, state: RangeState): void => {
+  try {
+    writeFileSync(sidecarOf(destination), JSON.stringify(state), 'utf8');
+  } catch {
+    /* the next run simply starts from zero */
+  }
+};
+
+const removeSidecar = (destination: string): void => {
+  const path = sidecarOf(destination);
+  if (!existsSync(path)) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* nothing to remove */
+  }
+};
+
+/* ------------------------------------------------------------- download */
+
+/**
+ * Download `url` to `destination`, in parallel where the server allows it, resuming
+ * where possible and verifying the result before returning success.
  */
 export async function downloadResumable(options: DownloadOptions): Promise<DownloadOutcome> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -114,52 +207,121 @@ export async function downloadResumable(options: DownloadOptions): Promise<Downl
   const stallTimeoutMs = Math.max(1_000, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS);
   const partPath = options.destination + '.part';
   const attempts: DownloadAttempt[] = [];
+
+  if (options.signal?.aborted) {
+    return { ok: false, bytes: sizeOf(partPath), sha256: '', attempts, connections: 0, error: 'The download was cancelled.' };
+  }
+
+  // A file larger than the asset cannot be a prefix of it.
+  if (sizeOf(partPath) > options.expectedSize) {
+    try {
+      unlinkSync(partPath);
+    } catch {
+      /* nothing to remove */
+    }
+    removeSidecar(options.destination);
+  }
+
+  const parallel = connectionCount(options.expectedSize, options.connections);
+  const outcome = parallel > 1
+    ? await downloadInParallel({ ...options, fetchImpl, sleep, maxAttempts, stallTimeoutMs, partPath, attempts, parallel })
+    : await downloadSingleStream({ ...options, fetchImpl, sleep, maxAttempts, stallTimeoutMs, partPath, attempts });
+
+  if (!outcome.ok) return outcome;
+
+  /* ------------------------------------------------------------ verify */
+  if (sizeOf(partPath) !== options.expectedSize) {
+    return {
+      ...outcome,
+      ok: false,
+      error: 'The download stopped at ' + sizeOf(partPath) + ' of ' + options.expectedSize + ' bytes.',
+    };
+  }
+  const digest = await hashFile(partPath);
+  if (digest !== options.expectedSha256.toLowerCase()) {
+    // The bytes are wrong, so the partial file is worthless: remove it so the next
+    // attempt does not resume a corrupt body. The sidecar goes with it, otherwise a
+    // retry would resume ranges that are already known to be wrong.
+    try {
+      unlinkSync(partPath);
+    } catch {
+      /* nothing to remove */
+    }
+    removeSidecar(options.destination);
+    return {
+      ...outcome,
+      ok: false,
+      sha256: digest,
+      error: 'SHA-256 validation failed; the downloaded bytes do not match the release manifest.',
+    };
+  }
+  // The `.part` file is left in place on success: the caller promotes it, so a
+  // verified download that fails to be promoted is still on disk for the retry.
+  // The sidecar, however, is now meaningless — the file is complete and verified.
+  removeSidecar(options.destination);
+  return { ...outcome, ok: true, bytes: options.expectedSize, sha256: digest };
+}
+
+type Internal = DownloadOptions & {
+  fetchImpl: typeof fetch;
+  sleep: (ms: number) => Promise<void>;
+  maxAttempts: number;
+  stallTimeoutMs: number;
+  partPath: string;
+  attempts: DownloadAttempt[];
+  parallel?: number;
+};
+
+/**
+ * One connection, appending to the `.part` file.
+ *
+ * Used for small files and whenever the server refuses ranges. Kept close to the
+ * previous implementation because its resume behaviour is what makes a slow link
+ * survive: the `.part` file is a plain prefix, so `Range: bytes=<size>-` is correct.
+ */
+async function downloadSingleStream(context: Internal): Promise<DownloadOutcome> {
+  const { fetchImpl, sleep, maxAttempts, stallTimeoutMs, partPath, attempts, options } = { ...context, options: context };
   let lastError = '';
+  let stalledAny = false;
 
   for (let attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber += 1) {
-    if (options.signal?.aborted) {
-      return { ok: false, bytes: sizeOf(partPath), sha256: '', attempts, error: 'The download was cancelled.' };
+    if (context.signal?.aborted) {
+      return { ok: false, bytes: sizeOf(partPath), sha256: '', attempts, connections: 0, error: 'The download was cancelled.' };
     }
-
     const from = sizeOf(partPath);
-    // A partial file larger than the asset cannot be resumed; a partial file of
-    // exactly the asset's size may already be complete, so it is offered as a
-    // resume and settled by the server's 416 answer *after hashing*. Anything
-    // smaller is resumable: a Range request costs nothing, and discarding bytes
-    // is the exact failure this module exists to prevent.
-    if (from > options.expectedSize) {
-      try {
-        unlinkSync(partPath);
-      } catch {
-        /* nothing to remove */
-      }
-    }
-    const startAt = from > 0 && from <= options.expectedSize ? from : 0;
-    const attempt: DownloadAttempt = { attempt: attemptNumber, from: startAt, mode: startAt > 0 ? 'range' : 'fresh', httpStatus: 0, bytesWritten: 0 };
+    const startAt = from > 0 && from <= context.expectedSize ? from : 0;
+    const attempt: DownloadAttempt = {
+      attempt: attemptNumber,
+      from: startAt,
+      mode: startAt > 0 ? 'range' : 'fresh',
+      httpStatus: 0,
+      bytesWritten: 0,
+    };
     attempts.push(attempt);
 
     const controller = new AbortController();
     const relayAbort = () => controller.abort();
-    options.signal?.addEventListener('abort', relayAbort, { once: true });
+    context.signal?.addEventListener('abort', relayAbort, { once: true });
     let stallTimer: NodeJS.Timeout | undefined;
     let stalled = false;
     const armStallTimer = () => {
       if (stallTimer) clearTimeout(stallTimer);
-      // Deliberately *not* unref'd: an unref'd timer does not keep the event
-      // loop alive, so a process with no other pending work exits before the
-      // stall is ever detected, and the caller waits for ever.
+      // Deliberately *not* unref'd: an unref'd timer does not keep the event loop
+      // alive, so a process with no other pending work exits before the stall is
+      // detected and the caller waits for ever.
       stallTimer = setTimeout(() => {
         stalled = true;
         controller.abort();
       }, stallTimeoutMs);
     };
 
+    let fd = -1;
     try {
-      const headers: Record<string, string> = { 'User-Agent': 'HyperFamily-Infrastructure-Updater', Accept: 'application/octet-stream' };
+      const headers: Record<string, string> = {
+        'User-Agent': 'HyperFamily-Infrastructure-Updater',
+        Accept: 'application/octet-stream',
+      };
       if (startAt > 0) headers.Range = 'bytes=' + startAt + '-';
-      // The stall timer covers the *transfer*, not the connect phase: a slow
-      // DNS or a cold CDN must not be mistaken for a stalled body, and it must
-      // not fire while the finished file is being hashed either.
       armStallTimer();
       let target = '';
       try {
@@ -170,10 +332,9 @@ export async function downloadResumable(options: DownloadOptions): Promise<Downl
       const response = await fetchImpl(target, { headers, redirect: 'follow', signal: controller.signal });
       attempt.httpStatus = response.status;
 
-      // 200 to a Range request means the server ignored it and is sending the
-      // whole body. Appending that to a partial file would corrupt the archive
-      // and produce a confusing SHA-256 failure, so the file is reset instead.
       if (startAt > 0 && response.status === 200) {
+        // The server ignored the Range header and is sending the whole body;
+        // appending it would corrupt the archive.
         attempt.mode = 'restarted';
         try {
           unlinkSync(partPath);
@@ -182,16 +343,11 @@ export async function downloadResumable(options: DownloadOptions): Promise<Downl
         }
       }
       if (response.status === 416) {
-        // 416 means the byte range is already satisfied: the .part file holds
-        // the complete entity. It still has to be hashed before it is trusted.
         if (stallTimer) clearTimeout(stallTimer);
-        if (sizeOf(partPath) === options.expectedSize) {
-          const digest = await hashFile(partPath);
-          if (digest === options.expectedSha256.toLowerCase()) {
-            options.signal?.removeEventListener('abort', relayAbort);
-            attempt.bytesWritten = 0;
-            return { ok: true, bytes: options.expectedSize, sha256: digest, attempts };
-          }
+        if (sizeOf(partPath) === context.expectedSize) {
+          context.signal?.removeEventListener('abort', relayAbort);
+          attempt.bytesWritten = 0;
+          return { ok: true, bytes: context.expectedSize, sha256: '', attempts, connections: 1 };
         }
         try {
           unlinkSync(partPath);
@@ -205,65 +361,68 @@ export async function downloadResumable(options: DownloadOptions): Promise<Downl
 
       const declared = Number(response.headers.get('content-length')) || 0;
       const writingFresh = attempt.mode !== 'range';
-      if (writingFresh && declared > 0 && declared !== options.expectedSize) {
-        // A captive portal or a proxy error page also arrives as 200.
-        throw new Error('The server announced ' + declared + ' bytes but the package is ' + options.expectedSize + ' bytes.');
+      if (writingFresh && declared > 0 && declared !== context.expectedSize) {
+        throw new Error(
+          'The server announced ' + declared + ' bytes but the package is ' + context.expectedSize + ' bytes.',
+        );
       }
       const baseBytes = writingFresh ? 0 : startAt;
-      const total = baseBytes + (declared > 0 ? declared : Math.max(0, options.expectedSize - baseBytes));
+      const total = baseBytes + (declared > 0 ? declared : Math.max(0, context.expectedSize - baseBytes));
       let written = baseBytes;
-      // Report the starting point at once so the operator sees "resumed from
-      // 3.0 MB, attempt 2" instead of a bar that sits at 0 until the first chunk.
       options.onProgress?.(written, total, attempt);
-      const meter = new Transform({
-        transform: (chunk: Buffer, _encoding, callback) => {
-          written += chunk.length;
+
+      fd = openSync(partPath, writingFresh ? 'w' : 'a');
+      const reader = (response.body as unknown as WebReadable<Uint8Array>).getReader();
+      // Aborting the fetch does not tear down a body that has already been handed
+      // over, so the reader is cancelled explicitly. Without this the stall timer
+      // fired but the read kept waiting, and the transfer hung exactly as before.
+      const cancelReader = () => {
+        void reader.cancel().catch(() => undefined);
+      };
+      controller.signal.addEventListener('abort', cancelReader, { once: true });
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.byteLength) continue;
+          writeSync(fd, value, 0, value.byteLength);
+          written += value.byteLength;
           attempt.bytesWritten = written - baseBytes;
           armStallTimer();
           options.onProgress?.(written, total, attempt);
-          callback(null, chunk);
-        },
-      });
-      // `signal` is passed to pipeline, not only to fetch: aborting fetch does
-      // not destroy a web stream that has already been handed to a pipe, so a
-      // stalled body would still hang here for ever. This is what makes the
-      // stall timeout actually work.
-      await pipeline(
-        Readable.fromWeb(response.body as never),
-        meter,
-        createWriteStream(partPath, { flags: writingFresh ? 'w' : 'a' }),
-        { signal: controller.signal },
-      );
-      // Hashing a large file is not a stalled transfer.
-      if (stallTimer) clearTimeout(stallTimer);
-
-      const size = sizeOf(partPath);
-      if (size !== options.expectedSize) {
-        throw new Error('The download stopped at ' + size + ' of ' + options.expectedSize + ' bytes.');
-      }
-      const digest = await hashFile(partPath);
-      if (digest !== options.expectedSha256.toLowerCase()) {
-        // The bytes are wrong, so the partial file is worthless: remove it so
-        // the next attempt (or run) does not resume a corrupt body.
-        try {
-          unlinkSync(partPath);
-        } catch {
-          /* nothing to remove */
         }
-        throw new Error('SHA-256 validation failed; the downloaded bytes do not match the release manifest.');
+      } finally {
+        controller.signal.removeEventListener('abort', cancelReader);
       }
-      options.signal?.removeEventListener('abort', relayAbort);
-      return { ok: true, bytes: options.expectedSize, sha256: digest, attempts };
+      closeSync(fd);
+      fd = -1;
+      if (stallTimer) clearTimeout(stallTimer);
+      if (written < context.expectedSize) {
+        // A stream that simply ends early is a dropped connection, not a finished
+        // download: it must be retried and resumed rather than accepted and then
+        // rejected by the size check with no retry left.
+        throw new Error('The download stopped at ' + written + ' of ' + context.expectedSize + ' bytes.');
+      }
+      context.signal?.removeEventListener('abort', relayAbort);
+      return { ok: true, bytes: written, sha256: '', attempts, connections: 1 };
     } catch (error) {
       if (stallTimer) clearTimeout(stallTimer);
-      options.signal?.removeEventListener('abort', relayAbort);
-      lastError = options.signal?.aborted
+      context.signal?.removeEventListener('abort', relayAbort);
+      if (fd >= 0) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* already closed */
+        }
+      }
+      lastError = context.signal?.aborted
         ? 'The download was cancelled.'
-        : stalled ? 'No data arrived for ' + Math.round(stallTimeoutMs / 1000) + ' seconds; the connection stalled.' : describe(error);
+        : stalled
+          ? 'No data arrived for ' + Math.round(stallTimeoutMs / 1000) + ' seconds; the connection stalled.'
+          : describe(error);
+      stalledAny = stalledAny || stalled;
       if (stalled && attempt.mode === 'range') {
-        // A resumed transfer that then stalled leaves a partial file whose
-        // contents cannot be distinguished from a corrupt append. Restarting
-        // from zero on the next attempt is the only safe choice.
+        // A resumed transfer that stalled may have a corrupt tail.
         try {
           unlinkSync(partPath);
         } catch {
@@ -277,19 +436,321 @@ export async function downloadResumable(options: DownloadOptions): Promise<Downl
       await sleep(delayMs);
     }
   }
+  return {
+    ok: false,
+    bytes: sizeOf(partPath),
+    sha256: '',
+    attempts,
+    connections: 1,
+    error: lastError || 'The download failed.',
+  };
+}
 
-  return { ok: false, bytes: sizeOf(partPath), sha256: '', attempts, error: lastError || 'The download failed.' };
+/** Ask once whether the server honours byte ranges (206 to a one-byte range). */
+async function probeRangeSupport(context: Internal): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const target = await context.resolveUrl();
+    const response = await context.fetchImpl(target, {
+      headers: { 'User-Agent': 'HyperFamily-Infrastructure-Updater', Range: 'bytes=0-0' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    // The body is not read: the answer to the question is the status code alone,
+    // and cancelling the stream keeps the probe as cheap as one response header.
+    void response.body?.cancel().catch(() => undefined);
+    return response.status === 206;
+  } catch {
+    // An unreachable server is not a range problem; the first worker will report it
+    // with its own error and its own retries.
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Read a whole response into memory, with the same stall guard as the streams. */
+async function readWholeBody(response: Response, controller: AbortController, stallTimeoutMs: number): Promise<Buffer> {
+  if (!response.body) throw new Error('The download server returned an empty body.');
+  const reader = (response.body as unknown as WebReadable<Uint8Array>).getReader();
+  let stallTimer: NodeJS.Timeout | undefined;
+  const armStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      void reader.cancel().catch(() => undefined);
+      controller.abort();
+    }, stallTimeoutMs);
+  };
+  const chunks: Uint8Array[] = [];
+  try {
+    armStallTimer();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      armStallTimer();
+    }
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
- * Explicitly discard a partial download. Used when the release changes or the
- * operator asks for a fresh start.
+ * Many connections, one pre-allocated file, each worker writing its own byte range.
+ *
+ * Every worker owns a contiguous slice of the file, so no lock is needed: two
+ * workers never touch the same bytes. A worker that falls behind is retried on its
+ * own remaining range, not on the whole file.
+ */
+async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
+  const { fetchImpl, sleep, maxAttempts, stallTimeoutMs, partPath, attempts, signal } = context;
+  const total = context.expectedSize;
+  const ranges = segmentRanges(total, context.parallel ?? 1);
+  /**
+   * Whether the server honours byte ranges is decided once, before any worker runs,
+   * because a server that ignores them makes every worker except the first useless
+   * and makes them all re-download the whole file. A one-byte probe is cheaper than
+   * that: `206` means ranges work, anything else means one plain stream.
+   */
+  const rangesSupported = await probeRangeSupport(context);
+  if (!rangesSupported) {
+    return downloadSingleStream({ ...context, partPath, attempts });
+  }
+  const state = readSidecar(context.destination, total) ?? { total, writes: {} };
+
+  // The file is created (and, when it is a fresh start, sized) once, before any
+  // worker runs, so every worker can write at an absolute offset. The sidecar is
+  // what makes the file resumable: without it, missing bytes in the middle are
+  // invisible and the file would be "complete" at the wrong moment.
+  const resumable = sizeOf(partPath) > 0 && existsSync(sidecarOf(context.destination));
+  const existed = resumable && sizeOf(partPath) === total;
+  const fd = openSync(partPath, existed ? 'r+' : 'w+');
+  if (!existed) {
+    ftruncateSync(fd, total);
+    for (const key of Object.keys(state.writes)) delete state.writes[key];
+    writeSidecar(context.destination, state);
+  }
+  const initialSize = fstatSync(fd).size;
+
+  const progress = makeProgressReporter({
+    total,
+    onProgress: context.onProgress,
+    partPath,
+  });
+
+  let connections = 0;
+  const failures: string[] = [];
+
+  await Promise.all(
+    ranges.map(async (range, index) => {
+      const key = String(index);
+      // Only a file that was truncated to the full size can be resumed; anything else
+      // is a leftover single-stream partial and is rewritten from the first byte.
+      let written = existed ? Math.min(state.writes[key] ?? 0, range.end - range.start + 1) : 0;
+      // Counted per worker, once, the first time it actually carries bytes: the
+      // number is reported to the operator as "connections used".
+      let counted = written > 0;
+      if (counted) connections += 1;
+      let attemptNumber = 0;
+      while (written < range.end - range.start + 1) {
+        if (signal?.aborted) return;
+        attemptNumber += 1;
+        if (attemptNumber > maxAttempts) {
+          failures.push('Segment ' + (index + 1) + ' could not be completed after ' + maxAttempts + ' attempts.');
+          return;
+        }
+        const from = range.start + written;
+        const end = range.end;
+        const attempt: DownloadAttempt = {
+          attempt: attemptNumber,
+          from,
+          mode: written > 0 ? 'range' : 'segment',
+          httpStatus: 0,
+          bytesWritten: 0,
+          segment: index,
+        };
+        attempts.push(attempt);
+        const controller = new AbortController();
+        const relayAbort = () => controller.abort();
+        signal?.addEventListener('abort', relayAbort, { once: true });
+        let stallTimer: NodeJS.Timeout | undefined;
+        let stalled = false;
+        const armStallTimer = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            stalled = true;
+            controller.abort();
+          }, stallTimeoutMs);
+        };
+        try {
+          const target = await context.resolveUrl();
+          // Stated as an explicit byte range: a server that ignores it answers 200
+          // and the whole-file body is detected below instead of being written into
+          // the middle of the file.
+          armStallTimer();
+          const response = await fetchImpl(target, {
+            headers: {
+              'User-Agent': 'HyperFamily-Infrastructure-Updater',
+              Accept: 'application/octet-stream',
+              ...(rangesSupported ? { Range: 'bytes=' + from + '-' + end } : {}),
+            },
+            redirect: 'follow',
+            signal: controller.signal,
+          });
+          attempt.httpStatus = response.status;
+          /**
+           * A server that ignores `Range` answers 200 with the whole body, and that
+           * can only be honoured by one worker: the first, which writes the whole
+           * file. Every other worker yields, and the ones after it have nothing left
+           * to do. This is what turns a proxy that buffers the entire response into a
+           * working (if single-stream) download instead of a corrupt file.
+           */
+          if (response.status === 200 && from > 0) {
+            if (index !== 0) return;
+            const whole = await readWholeBody(response, controller, stallTimeoutMs);
+            if (whole.byteLength !== context.expectedSize) {
+              throw new Error(
+                'The server announced ' + whole.byteLength + ' bytes but the package is ' + context.expectedSize + ' bytes.',
+              );
+            }
+            writeSync(fd, whole, 0, whole.byteLength, 0);
+            written = whole.byteLength;
+            counted = true;
+            connections = Math.max(connections, 1);
+            progress.report(written, attempt);
+            return;
+          }
+          if (response.status === 416 && written > 0) {
+            // The range is already satisfied; nothing left to fetch for this worker.
+            written = range.end - range.start + 1;
+            break;
+          }
+          if (!response.ok) throw new Error('The download server answered HTTP ' + response.status + '.');
+          if (!response.body) throw new Error('The download server returned an empty body.');
+          const reader = (response.body as unknown as WebReadable<Uint8Array>).getReader();
+          const cancelReader = () => {
+            void reader.cancel().catch(() => undefined);
+          };
+          controller.signal.addEventListener('abort', cancelReader, { once: true });
+          let position = from;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.byteLength) continue;
+            // Never write past the slice this worker owns.
+            const room = Math.min(value.byteLength, end - position + 1);
+            if (room <= 0) break;
+            writeSync(fd, value, 0, room, position);
+            position += room;
+            written += room;
+            attempt.bytesWritten += room;
+            state.writes[key] = written;
+            if (!counted) {
+              counted = true;
+              connections += 1;
+            }
+            armStallTimer();
+            progress.report(written, attempt);
+          }
+          controller.signal.removeEventListener('abort', cancelReader);
+          if (stallTimer) clearTimeout(stallTimer);
+          signal?.removeEventListener('abort', relayAbort);
+          if (position <= end) {
+            throw new Error('The connection closed before the byte range was complete.');
+          }
+        } catch (error) {
+          if (stallTimer) clearTimeout(stallTimer);
+          signal?.removeEventListener('abort', relayAbort);
+          attempt.error = signal?.aborted
+            ? 'The download was cancelled.'
+            : stalled
+              ? 'No data arrived for ' + Math.round(stallTimeoutMs / 1000) + ' seconds; the connection stalled.'
+              : describe(error);
+          if (attemptNumber <= maxAttempts) {
+            const delayMs = retryDelayMs(attemptNumber);
+            context.onRetry?.(attempt, delayMs, attemptNumber + 1);
+            await sleep(delayMs);
+          }
+        }
+      }
+    }),
+  );
+
+  progress.flush();
+  try {
+    closeSync(fd);
+  } catch {
+    /* already closed */
+  }
+  writeSidecar(context.destination, state);
+
+  if (failures.length) {
+    return {
+      ok: false,
+      bytes: sizeOf(partPath),
+      sha256: '',
+      attempts,
+      connections: Math.max(1, connections),
+      error: failures[0],
+    };
+  }
+  return {
+    ok: true,
+    bytes: initialSize === total ? total : Math.min(total, sizeOf(partPath)),
+    sha256: '',
+    attempts,
+    connections: Math.max(1, connections),
+  };
+}
+
+/**
+ * Coalesced, monotonic progress.
+ *
+ * The download can report thousands of chunks per second; persisting every one of
+ * them wrote the status file just as often and made the page's bar lurch. Samples are
+ * limited to ~5 per second, and a sample lower than the previous one is dropped, so
+ * the bar can never go backwards in the middle of a transfer.
+ */
+function makeProgressReporter(options: {
+  total: number;
+  partPath: string;
+  onProgress?: DownloadOptions['onProgress'];
+}) {
+  let lastAt = 0;
+  let highest = 0;
+  let pending: DownloadAttempt | null = null;
+  const emit = (bytes: number, attempt: DownloadAttempt) => {
+    const measurable = Math.min(options.total, bytes);
+    highest = Math.max(highest, measurable);
+    options.onProgress?.(highest, options.total, attempt);
+  };
+  return {
+    report(bytes: number, attempt: DownloadAttempt): void {
+      const now = Date.now();
+      pending = attempt;
+      if (now - lastAt < PROGRESS_INTERVAL_MS) return;
+      lastAt = now;
+      emit(bytes, pending);
+    },
+    flush(): void {
+      if (!pending) return;
+      emit(highest, pending);
+    },
+  };
+}
+
+/**
+ * Explicitly discard a partial download and its resume sidecar. Used when the
+ * release changes or the operator asks for a fresh start.
  */
 export function discardPartial(destination: string): void {
-  const partPath = destination + '.part';
-  if (existsSync(partPath)) {
+  for (const path of [destination + '.part', sidecarOf(destination)]) {
+    if (!existsSync(path)) continue;
     try {
-      unlinkSync(partPath);
+      unlinkSync(path);
     } catch {
       /* the next attempt will truncate it anyway */
     }
@@ -298,12 +759,58 @@ export function discardPartial(destination: string): void {
 
 /** Remove a downloaded package once it has been installed. */
 export function removePackage(destination: string): void {
-  for (const path of [destination, destination + '.part']) {
-    if (!existsSync(path)) continue;
+  discardPartial(destination);
+  if (!existsSync(destination)) return;
+  try {
+    unlinkSync(destination);
+  } catch {
+    /* retained for diagnosis */
+  }
+}
+
+/**
+ * Remove every release package in `directory` except the one that is needed now.
+ *
+ * The complaint: "the old release files stay and waste disk space". Each release
+ * left a package-<tag>.zip behind, and nothing ever deleted it — tens of megabytes
+ * per update, for ever. The package that is about to be installed is kept; every
+ * other `package-*.zip` (and its `.part` / `.ranges` leftovers) is removed.
+ */
+export function purgeOldPackages(directory: string, keepPath: string): { removed: string[]; freedBytes: number } {
+  const removed: string[] = [];
+  let freedBytes = 0;
+  let entries: string[] = [];
+  try {
+    entries = readdirSyncNames(directory);
+  } catch {
+    return { removed, freedBytes };
+  }
+  for (const name of entries) {
+    const isPackage = /^package-.*\.zip(\.part|\.ranges)?$/.test(name);
+    if (!isPackage) continue;
+    const full = joinPath(directory, name);
+    if (full === keepPath || full === keepPath + '.part' || full === keepPath + '.ranges') continue;
+    const size = sizeOf(full);
     try {
-      unlinkSync(path);
+      unlinkSync(full);
+      removed.push(name);
+      freedBytes += size;
     } catch {
-      /* retained for diagnosis */
+      /* a locked file is retried on the next update */
     }
   }
+  return { removed, freedBytes };
+}
+
+/* Kept local so this module does not import `node:path` for two calls. */
+function readdirSyncNames(directory: string): string[] {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { readdirSync } = require('node:fs') as typeof import('node:fs');
+  return readdirSync(directory);
+}
+
+function joinPath(directory: string, name: string): string {
+  return directory.endsWith('/') || directory.endsWith('\\')
+    ? directory + name
+    : directory + (process.platform === 'win32' ? '\\' : '/') + name;
 }

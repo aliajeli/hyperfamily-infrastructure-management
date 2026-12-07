@@ -79,9 +79,39 @@ export class SwitchPortsService {
 
   list(deviceId: string): SwitchPortRow[] {
     this.requireSwitch(deviceId);
-    return this.db.connection
+    const rows = this.db.connection
       .prepare('SELECT * FROM device_ports WHERE device_id=? ORDER BY port_number')
       .all(deviceId) as SwitchPortRow[];
+    /**
+     * Show the address that was resolved for a port, not only the one an operator
+     * typed. `device_ports.ip_address` stays the operator's own note — it is what an
+     * update writes — while a resolved address is joined in here so the map answers
+     * "which IP is on this port" without anyone filling the field by hand.
+     */
+    const resolved = this.db.connection
+      .prepare(
+        `SELECT interface_name AS interfaceName, ip_address AS ip, mac, last_seen_at AS seen
+           FROM switch_ip_bindings WHERE device_id = ? AND interface_name <> ''
+           ORDER BY last_seen_at DESC`,
+      )
+      .all(deviceId) as { interfaceName: string; ip: string; mac: string; seen: string }[];
+    if (!resolved.length) return rows;
+    const byInterface = new Map<string, { ip: string; mac: string; seen: string }[]>();
+    for (const entry of resolved) {
+      const list = byInterface.get(entry.interfaceName) ?? [];
+      list.push(entry);
+      byInterface.set(entry.interfaceName, list);
+    }
+    return rows.map((row) => {
+      const match = byInterface.get(row.name) ?? byInterface.get('Port ' + row.port_number) ?? [];
+      if (!match.length) return row;
+      return {
+        ...row,
+        // A typed address is a decision; a resolved one is an observation. The decision
+        // wins until it is cleared, which is why the resolved list rides along.
+        ip_address: row.ip_address || match[0].ip,
+      };
+    });
   }
 
   create(deviceId: string, input: Input, actorId: string): SwitchPortRow {
