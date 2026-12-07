@@ -38,7 +38,15 @@ async function request<T>(path: string, options: RequestInitWithAuth = {}): Prom
   if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
   try {
-    response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' });
+    /*
+     * `include`, not `same-origin`: the theme dev server (5273-5276) proxies `/api`
+     * to the backend on another port, so the API origin differs from the page
+     * origin in development and `same-origin` sent no cookie at all — every page
+     * showed the sign-in card even with a valid session. In production the app is
+     * served from the backend's own origin, where the two are identical and no
+     * cookie is ever sent cross-site.
+     */
+    response = await fetch(path, { ...init, headers, credentials: 'include', cache: 'no-store' });
   } catch {
     throw new ApiError('The local service is unreachable. Confirm that it is running.', 0);
   }

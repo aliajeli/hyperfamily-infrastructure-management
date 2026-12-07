@@ -9,8 +9,26 @@ import { ConsoleContext, validateBranch, validateDevice, type ConsoleState, type
  */
 const STATUS_POLL_MS = 10_000;
 
+/**
+ * The page the URL asks for, so a screen can be opened and shared directly.
+ *
+ * Only `?device=<id>` is understood: it is what the Switch Manager's detail view
+ * needs, and the rest of the console navigates by its own state. An unknown or
+ * missing value falls back to the Dashboard rather than to an empty screen.
+ */
+function initialRoute(): Route {
+  if (typeof window === 'undefined') return { page: 'Dashboard' };
+  const params = new URLSearchParams(window.location.search);
+  const device = params.get('device');
+  if (device) return { page: 'SwitchDetails', deviceId: device };
+  const page = params.get('page');
+  if (page === 'SwitchManager') return { page: 'SwitchManager' };
+  if (page === 'Terminal') return { page: 'Terminal' };
+  return { page: 'Dashboard' };
+}
+
 export function ConsoleProvider({ user, onSignOut, children }: { user: string; onSignOut: () => void; children: React.ReactNode }) {
-  const [route, setRoute] = useState<Route>({ page: 'Dashboard' });
+  const [route, setRoute] = useState<Route>(initialRoute);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [schedule, setSchedule] = useState<Schedule | null>(null);

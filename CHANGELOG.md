@@ -5,6 +5,20 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### The port is a vector icon, read in one glance
+
+Each port is drawn as an SVG socket (`switch-port-icon.tsx`) with three separate
+channels, so nothing has to be guessed from one colour:
+
+| Part | Means |
+| --- | --- |
+| **ring** (bezel) | the port's **VLAN** — its palette colour |
+| **fill** (contact window) | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
+| **number in the middle** | the **port number** |
+
+The keystone clip is drawn in the VLAN colour too, and the VLAN id is written under
+the socket: a colour is a label, the number is what can be checked.
+
 ### The port map is the front panel
 
 - **Odd ports on the top row, even ports on the bottom row**: `1 3 5 … 47` over
