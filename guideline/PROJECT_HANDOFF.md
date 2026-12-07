@@ -1166,28 +1166,35 @@ nothing; remove "run a command" from Settings; snippets must be global for the
 Terminal; the terminal must not open on the switch page.
 
 **The port drawing** (`theme/src/views/switch-details/switch-port-icon.tsx`)
-- One SVG per port with three independent channels: the **ring** is the VLAN colour,
-  the **fill** is the link state (online green / offline slate / disabled amber /
-  unknown dim), the **number in the middle** is the port. The keystone clip takes the
-  VLAN colour and the VLAN id is also printed under the socket.
-- `VLAN_COLORS` (hex) and `NEUTRAL_RING` are exported from the icon so the ring, the
-  legend and any future surface use one palette. The palette is assigned per switch in
-  VLAN-id order (`buildPalette`) and cycles.
-- The operator asked for this after a Figma reference; figma.com requires a session and
-  the file could not be opened from here, so the three rules the operator stated in
-  words are what was implemented. If the reference differs, the shape lives in one
-  component and changing it touches nothing else.
+- The operator sent the vector file itself (an SVG: body, metal face, jack opening,
+  detail line and eight contact pins) after rejecting the first drawing. The paths are
+  used verbatim; only the fills are data-driven:
+  - **body** = the port's VLAN colour (`VLAN_COLORS`, the vector's own `#0EA5E9` first);
+  - **opening** = link state (`#16A34A` online — the vector's own green —, `#64748B`
+    offline, `#D97706` disabled, `#475569` unknown);
+  - **number** = the port, drawn outside the rotation.
+- `flipped` rotates the drawing 180° for the bottom row, so the bottom row is the same
+  socket upside down **while its number stays upright**.
+- Contact pins are full opacity only when the link is up.
+- Figma (`figma.com/design/M0qpq…`) never opened: it needs a signed-in session. The raw
+  SVG the operator pasted is the reference that was implemented.
 
 **Port map** (`theme/src/views/switch-details/port-map.tsx`)
-- `splitRows()` puts odd numbers on the top row and even on the bottom, derived
-  from the port number in the identifier — no model is hard-coded. Two grids of
-  equal length per group, so columns line up and all 48 sockets sit side by side.
-- `Rj45Socket` draws the socket in CSS (bezel, contact block, clip notch, link
-  LED). Port number inside, speed and VLAN under it.
+- `splitRows()` puts odd numbers on the top row and even on the bottom, derived from
+  the port number in the identifier — no model is hard-coded.
+- Exactly **two rows per group**, both a grid with the same number of tracks, sharing
+  the card's width (`repeat(columns, minmax(0,1fr))`) and sockets drawn at `width:100%`:
+  the map fits without any horizontal scroll, at 8, 24 or 48 ports.
+- The `odd`/`even` captions are gone at the operator's request; the rotated row says
+  which is which.
 - `buildPalette()` assigns a stable palette slot per VLAN in VLAN-id order;
-  `vlanToneOf()` paints the socket. The VLAN number is always printed too.
+  `vlanColorOf()` paints the body. The VLAN id is in the tooltip, under the socket and
+  in the port details panel.
 - One click both selects and opens the port; Ctrl/Shift-click still extend the
   selection and right-click still opens the actions menu.
+- **Right-click bug fixed in this rewrite:** the context menu was opened at `{x:0,y:0}`
+  because the socket passed a fixed point. It now forwards the real pointer position,
+  which is where the menu is drawn.
 
 **Privileged mode** (`switch-manager.service.ts`)
 - `executePreview` and the new `applyVlanChange` both open the runner with
