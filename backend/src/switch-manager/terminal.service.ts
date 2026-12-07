@@ -8,6 +8,7 @@ import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
 import { SshError, type SshSession, type SshShellChannel } from './ssh.client';
 import { normaliseProtocol, openTransport } from './transport';
+import { TelnetError } from './telnet.client';
 
 export type TerminalKind = 'local' | 'ssh';
 
@@ -297,7 +298,19 @@ export class TerminalService implements OnModuleInit {
       ).session;
     } catch (error) {
       runtime.log?.end();
-      const message = error instanceof SshError ? error.message : `${target.protocol.toUpperCase()} connection failed.`;
+      /**
+       * Report the transport's own reason.
+       *
+       * Both transports throw an error that already says what happened ("the device
+       * rejected the stored username or password", "nothing is listening on that
+       * address and port", "the device closed the connection before the login
+       * completed"). Flattening them into "<PROTOCOL> connection failed." threw that
+       * away and is exactly the message the operator could do nothing with.
+       */
+      const message =
+        error instanceof SshError || error instanceof TelnetError
+          ? error.message
+          : `${target.protocol.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`;
       info.status = 'failed';
       info.closeReason = message;
       this.db.connection

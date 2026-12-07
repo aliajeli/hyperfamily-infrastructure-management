@@ -5,6 +5,37 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Fifth review: a telnet login that survives odd prompts, IP per port, and a download that uses the line
+
+- **Telnet login is read from the device's own answers.** Each step now reads only the
+  text that arrived since the previous answer, so a `% Login invalid` printed earlier in
+  the session can no longer be mistaken for a rejection of the password that was just
+  sent. The user prompt is matched as `User Name:`, `Username:`, `Login:` or `User:`,
+  which is what the field actually prints.
+- **A transport error now says what happened.** The terminal used to collapse every
+  failure into "TELNET connection failed."; the device's own message is shown instead.
+- **IP per port, both ways, chosen by the operator.** A switch only knows
+  `port → MAC`, so an address is resolved by a second source: `arp` sweeps the subnet
+  from the console and reads its own ARP cache, `snmp` reads the switch's
+  `ipNetToMedia` table. Either way the address is tied to a port through the MAC the
+  switch learned there, and the result appears on the port details and in the port list.
+  The choice and the subnet are stored per switch.
+- **The map shows the address behind a port** even when no MAC table has been read yet,
+  and says so explicitly instead of showing a blank that looks like an empty port.
+- **Downloads use the whole line.** A large package is fetched as several byte ranges
+  over up to sixteen connections, each writing into its own offset of one pre-allocated
+  file; a dropped connection resumes only its own range, and a server that refuses
+  ranges falls back to one stream instead of corrupting the file.
+- **The progress bar moves.** Samples are coalesced (about five a second, instead of one
+  status-file write per chunk) and the percentage is monotonic in the service and eased
+  in the page, so it cannot sit at 0 and then leap to 100.
+- **Installing is faster.** The archive is streamed out of one open archive object
+  instead of `Expand-Archive` re-scanning it per entry, a delta base is copied with a
+  single .NET recursive copy, and every file's hash is verified once.
+- **Old release packages are removed** when a new version is downloaded — the package of
+  the running version, its `.part` leftovers and its resume sidecar — so the disk does
+  not fill with one full package per update.
+
 ### Fourth review: telnet, a wider details pop-up, and the address behind a port
 
 - **Telnet is a transport now.** A switch can be stored as `ssh` or `telnet`; the port

@@ -82,7 +82,12 @@ export type TelnetShellChannel = {
 
 /** A CLI prompt: `Switch#`, `Switch>`, `CompNet>`, `<Switch>`. */
 const PROMPT = /(?:^|[\r\n])[^\r\n]{0,80}[#>]\s*$/;
-const LOGIN_PROMPT = /(?:username|login)\s*[:：]\s*$/i;
+/**
+ * The username prompt, in the wordings network gear actually uses:
+ * `Username:`, `User Name:`, `User Access Verification` then `login:`, `Login:`,
+ * and `User:` on some Comware builds.
+ */
+const LOGIN_PROMPT = /(?:user\s*name|username|login|user)\s*[:：]\s*$/i;
 const PASSWORD_PROMPT = /(?:password|passwd|secret)\s*[:：]\s*$/i;
 /** The device was asked for telnet but answered with its own command set. */
 const SHELL_PROMPT = /(?:telnet>|^\s*$)/;
@@ -166,6 +171,8 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     let sentPassword = false;
     let sentEnable = false;
     let sentEnableSecret = false;
+    /** How much of the raw stream the handshake has already acted on. */
+    let consumed = 0;
     /** What the device said around the enable step, for the caller's diagnostics. */
     let enableOutput = '';
     /** The device refused the privileged secret; it is not retried. */
@@ -227,8 +234,33 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     };
 
     const answerLogin = () => {
-      const tail = raw.slice(-400);
-      const rejected = /% ?(bad secrets?|access denied|login invalid|authentication failed)/i.test(tail);
+      /**
+       * Only look at what arrived since the last line was answered.
+       *
+       * The handshake used to inspect the last 400 characters of everything, which
+       * included the device's own error from an *earlier* step. A real switch that
+       * prints `Login invalid` and then asks again for the username was therefore
+       * reported as "the username or password is wrong" even though it had just
+       * accepted the username, and the operator was sent to re-enter credentials that
+       * were correct. Each step now gets the text it is actually answering.
+       */
+      const tail = raw.slice(consumed);
+      if (tail.length > 2000) consumed = raw.length - 2000;
+
+      /** One step is answered per call, and only for the prompt that asked. */
+      const decide = (): 'user' | 'password' | 'enable-secret' | 'enable' | 'done' | 'wait' => {
+        const atPassword = PASSWORD_PROMPT.test(tail);
+        const atLogin = LOGIN_PROMPT.test(tail);
+        // `Password:` and `Username:` both end in a colon; the password test wins
+        // because `Password` is a distinct word and never matches the login prompt.
+        if (atPassword && !sentPassword) return 'password';
+        if (atPassword && sentEnable && !sentEnableSecret) return 'enable-secret';
+        if (atLogin && !sentUser) return 'user';
+        if (PROMPT.test(tail) && !atPassword && !atLogin) return 'done';
+        return 'wait';
+      };
+
+      const rejected = /% ?(bad secrets?|access denied|login invalid|authentication failed)|authentication failed/i.test(tail);
       /**
        * A rejection means different things depending on where it happened.
        *
@@ -236,45 +268,48 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * device's own words. During the `enable` step it is *not*: the credentials were
        * fine and only the privileged secret was wrong, so the session is opened
        * unprivileged and the caller reports "the switch would not enter privileged
-       * mode" — which is the message an operator can act on, and the one the change
-       * paths already produce.
+       * mode" — which is the message an operator can act on.
        */
       if (rejected && !sentEnableSecret) {
         fail(new TelnetError('The device rejected the stored username or password.', 'auth'));
         return;
       }
       if (rejected && sentEnableSecret) {
-        // The device is back at its enable prompt. Asking again with the same secret
-        // would only burn another attempt, so the session opens unprivileged and the
-        // caller says why.
         enableRejected = true;
         enableOutput = raw.slice(-400);
         loggedIn = true;
         settle();
         return;
       }
-      if (!sentUser && LOGIN_PROMPT.test(tail)) {
+
+      const step = decide();
+      if (step === 'user') {
         sentUser = true;
+        consumed = raw.length;
         socket.write(options.username + '\r\n');
         return;
       }
-      if (sentUser && !sentPassword && PASSWORD_PROMPT.test(tail)) {
+      if (step === 'password') {
         sentPassword = true;
+        consumed = raw.length;
         socket.write(options.password + '\r\n');
         return;
       }
-      if (sentUser && sentPassword && sentEnable && !sentEnableSecret && PASSWORD_PROMPT.test(tail)) {
+      if (step === 'enable-secret') {
         sentEnableSecret = true;
+        consumed = raw.length;
         socket.write((options.enableSecret ?? '') + '\r\n');
         return;
       }
-      const atPrompt = PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail) && !LOGIN_PROMPT.test(tail);
-      if (!atPrompt) return;
+      if (step !== 'done') return;
+
+      // A prompt: the answer is privileged if it ends in `#`.
       privileged = /#\s*$/.test(tail);
       if (!privileged && !sentEnable && !enableRejected && options.enableSecret) {
         // At `Switch>` with a secret to give: ask for privileged mode now, while this
         // is the only reader of the stream.
         sentEnable = true;
+        consumed = raw.length;
         socket.write('enable\r\n');
         return;
       }

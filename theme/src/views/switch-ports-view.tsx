@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { api, isUnauthorized, type PortDiscovery, type SwitchPort } from '@/lib/api';
+import { api, isUnauthorized, type IpBindingSettings, type IpResolution, type PortDiscovery, type SwitchPort } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 
 /**
@@ -51,6 +51,12 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
   const [snmpPort, setSnmpPort] = useState('');
   const [discovery, setDiscovery] = useState<PortDiscovery | null>(null);
 
+  /* IP per port: the operator's choice between the ARP sweep and the switch's own table */
+  const [ipSettings, setIpSettings] = useState<IpBindingSettings | null>(null);
+  const [ipResolution, setIpResolution] = useState<IpResolution | null>(null);
+  const [ipMethod, setIpMethod] = useState<'arp' | 'snmp'>('snmp');
+  const [ipSubnet, setIpSubnet] = useState('');
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -65,9 +71,39 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
     }
   }, [deviceId]);
 
+  const loadIpSettings = useCallback(async () => {
+    try {
+      const settings = await api.ipBindings.settings(deviceId);
+      setIpSettings(settings);
+      setIpMethod(settings.method);
+      setIpSubnet(settings.subnet || settings.localSubnets[0] || '');
+    } catch {
+      /* Not a switch, or no services row yet: the card simply stays empty. */
+    }
+  }, [deviceId]);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadIpSettings();
+  }, [load, loadIpSettings]);
+
+  const resolveIps = async () => {
+    setBusy('ips');
+    setError('');
+    try {
+      // The choice is saved first, so the next page load starts where this run ended.
+      await api.ipBindings.saveSettings(deviceId, { method: ipMethod, subnet: ipSubnet.trim() });
+      const result = await api.ipBindings.resolve(deviceId, { method: ipMethod, subnet: ipSubnet.trim() });
+      setIpResolution(result);
+      await load();
+      notify(result.message);
+    } catch (cause) {
+      if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The addresses could not be resolved.');
+    } finally {
+      setBusy('');
+      void loadIpSettings();
+    }
+  };
 
   const counts = useMemo(() => ({
     total: ports.length,
@@ -267,6 +303,92 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
                   <p className="text-warning">{discovery.keptManual} port(s) you entered by hand were kept unchanged.</p>
                 )}
               </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* ------------------------------------------------------ IP per port */}
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle className="flex items-center gap-1.5"><IconPlugConnected className="size-4 text-primary" /> IP address per port</CardTitle>
+              <CardDescription>
+                A switch only knows which MAC is on which port, never the address. Pick how the address should be
+                found: sweep the subnet from this machine, or read the switch&apos;s own ARP table over SNMP.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2 pt-3">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label htmlFor="ip-method">Method</Label>
+                <Select
+                  value={ipMethod}
+                  onValueChange={(value) => {
+                    setIpMethod(value as 'arp' | 'snmp');
+                    void api.ipBindings.saveSettings(deviceId, { method: value as 'arp' | 'snmp' }).then(setIpSettings).catch(() => undefined);
+                  }}
+                >
+                  <SelectTrigger id="ip-method" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="snmp">Read the switch&apos;s ARP table (SNMP)</SelectItem>
+                    <SelectItem value="arp">Sweep the subnet from this machine (ARP)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ip-subnet">Subnet</Label>
+                <Input
+                  id="ip-subnet"
+                  value={ipSubnet}
+                  onChange={(event) => setIpSubnet(event.target.value)}
+                  placeholder="192.168.10.0/24"
+                  disabled={ipMethod === 'snmp'}
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {ipMethod === 'snmp'
+                ? 'Uses the SNMP community saved for this switch. It sees every VLAN the switch routes, and needs no broadcast.'
+                : 'Pings every address in the subnet and reads this machine\u2019s ARP cache afterwards. Works without SNMP, but only for the subnet this machine is on.'}
+              {ipSettings && !ipSettings.hasSnmpCommunity && ipMethod === 'snmp'
+                ? ' No community is saved yet — save one under SNMP and FTP in this switch\u2019s settings.'
+                : ''}
+            </p>
+            {ipMethod === 'arp' && ipSettings && ipSettings.localSubnets.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                Subnets this machine is on:{' '}
+                {ipSettings.localSubnets.map((subnet) => (
+                  <button
+                    key={subnet}
+                    type="button"
+                    className="mr-2 underline decoration-dotted"
+                    onClick={() => {
+                      setIpSubnet(subnet);
+                      void api.ipBindings.saveSettings(deviceId, { subnet }).then(setIpSettings).catch(() => undefined);
+                    }}
+                  >
+                    {subnet}
+                  </button>
+                ))}
+              </p>
+            )}
+            <Button size="sm" onClick={() => void resolveIps()} disabled={notASwitch || busy === 'ips'}>
+              {busy === 'ips' ? <IconLoader2 className="size-4 animate-spin" /> : <IconPlugConnected className="size-4" />} Find the addresses
+            </Button>
+            {ipResolution && (
+              <div className="rounded-md border border-border/70 bg-secondary/40 p-2 text-[11px]">
+                <p className="flex items-center gap-1 font-semibold text-success">
+                  <IconCheck className="size-3.5" /> {ipResolution.observed} address(es) seen · {ipResolution.matched} tied to a port
+                </p>
+                <p className="text-muted-foreground">{ipResolution.message}</p>
+                <p className="text-muted-foreground">Method: {ipResolution.method === 'arp' ? 'ARP sweep' : 'SNMP table'} · {ipResolution.subnets.join(', ')}</p>
+              </div>
+            )}
+            {ipSettings?.lastRunAt && !ipResolution && (
+              <p className="text-[11px] text-muted-foreground">
+                Last read {new Date(ipSettings.lastRunAt).toLocaleString()} with {ipSettings.lastMethod || '—'}. {ipSettings.lastMessage}
+              </p>
             )}
           </CardContent>
         </Card>

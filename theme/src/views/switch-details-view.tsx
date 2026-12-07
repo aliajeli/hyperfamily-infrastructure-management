@@ -466,7 +466,10 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             className={cn(
               // Same height as the tab strip (h-9), so the two pieces sit level and
               // the row is exactly one strip tall whether or not ports are selected.
-              'flex h-9 min-w-0 flex-1 items-center justify-end gap-2 overflow-x-auto rounded-md border px-2 text-[11px] transition-colors',
+              // The text starts at the left edge and the buttons stay on the right:
+              // the row reads left-to-right like the rest of the page instead of being
+              // pushed to the far right as one block.
+              'flex h-9 min-w-0 flex-1 items-center justify-between gap-2 overflow-x-auto rounded-md border px-2 text-[11px] transition-colors',
               selectedEntries.length > 0
                 ? 'border-primary/40 bg-primary/10'
                 : 'border-transparent bg-transparent text-transparent',
@@ -485,7 +488,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                     {selectedEntries.length > 6 ? ', …' : ''})
                   </span>
                 </span>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="ml-auto flex shrink-0 items-center gap-1">
                   <Button size="xs" variant="outline" onClick={() => setDialogAction('enable')} disabled={!capabilities.portEnable}>
                     Enable
                   </Button>

@@ -121,6 +121,40 @@ export type SwitchPort = {
   updated_at: string;
 };
 
+/** One address observed on a port, with the method that observed it. */
+export type IpBinding = {
+  mac: string;
+  ipAddress: string;
+  vlanId: number | null;
+  interfaceName: string;
+  method: 'arp' | 'snmp';
+  lastSeenAt: string;
+};
+
+/** The stored IP-per-port choice for a switch: sweep the subnet, or read SNMP. */
+export type IpBindingSettings = {
+  deviceId: string;
+  method: 'arp' | 'snmp';
+  subnet: string;
+  lastRunAt: string;
+  lastMethod: string;
+  lastMessage: string;
+  hasSnmpCommunity: boolean;
+  localSubnets: string[];
+};
+
+export type IpResolution = {
+  deviceId: string;
+  method: 'arp' | 'snmp';
+  subnets: string[];
+  observed: number;
+  matched: number;
+  byInterface: Record<string, IpBinding[]>;
+  byMac: Record<string, IpBinding>;
+  message: string;
+  checkedAt: string;
+};
+
 export type PortDiscovery = {
   deviceId: string;
   deviceName: string;
@@ -748,6 +782,29 @@ export const api = {
       request<PortDiscovery>(
         `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/discover`,
         json('POST', { community, ...(port ? { port } : {}) }),
+      ),
+  },
+  /**
+   * IP per port. A switch only knows `port -> MAC`, so the address has to come from
+   * somewhere else: sweeping the subnet (arp) or the switch's own ARP table (snmp).
+   * The operator picks, and the choice is stored per switch.
+   */
+  ipBindings: {
+    list: (deviceId: string) =>
+      request<{ byInterface: Record<string, IpBinding[]>; byMac: Record<string, IpBinding>; lastRunAt: string }>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ip-bindings`,
+      ),
+    settings: (deviceId: string) =>
+      request<IpBindingSettings>(`/api/v1/devices/${encodeURIComponent(deviceId)}/ip-bindings/settings`),
+    saveSettings: (deviceId: string, input: { method?: 'arp' | 'snmp'; subnet?: string }) =>
+      request<IpBindingSettings>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ip-bindings/settings`,
+        json('PUT', input),
+      ),
+    resolve: (deviceId: string, input: { method?: 'arp' | 'snmp'; subnet?: string } = {}) =>
+      request<IpResolution>(
+        `/api/v1/devices/${encodeURIComponent(deviceId)}/ip-bindings/resolve`,
+        json('POST', input),
       ),
   },
   monitoring: {

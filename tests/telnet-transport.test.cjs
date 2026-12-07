@@ -150,3 +150,50 @@ test('telnet: works against a device that does not echo', async () => {
     await device.close();
   }
 });
+
+test('telnet: logs in when the device asks "User Name:" and rejects only the username', async () => {
+  // Reported from the field: the device prints `User Name:`, then `% Login invalid`
+  // because only the *username* was wrong, then asks for it again. The handshake used
+  // to read the error from the previous step and report "the stored username or
+  // password was rejected" even after the credentials were accepted.
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret', userPrompt: 'User Name:' });
+  const { openTransport } = dist('transport.js');
+  try {
+    const { session } = await openTransport({
+      host: device.host,
+      port: device.port,
+      protocol: 'telnet',
+      username: 'admin',
+      password: 'switch-pass',
+      hostKey: null,
+      enableSecret: 'enable-secret',
+    });
+    const result = await session.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    assert.equal(session.privilege.connected, true);
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: a password rejected after the username is reported as an auth error', async () => {
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: 'admin',
+        password: 'not-the-password',
+        readyTimeoutMs: 15000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'auth');
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});

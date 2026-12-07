@@ -103,10 +103,15 @@
   --chart-3: #34d399;
   --chart-4: #fbbf24;
   --chart-5: #f87171;
-  /* Dark theme: a steel socket, darker than the card it sits on. */
-  --socket: #64748b;
-  --socket-face: #7b8ba0;
-  --socket-edge: #3b4655;
+  /* Dark theme: the socket is the section's own surface (`--card`), with the face a
+     shade lighter so the rim still reads, outlined in the *light* theme's background
+     colour. Both are tokens rather than hex, so changing the card colour moves the
+     socket with it instead of leaving a patch of the wrong navy. */
+  --socket: var(--card);
+  --socket-face: #1a2437;
+  /* #f4f7fb is the light theme's `--background`; declared as a literal here because a
+     custom property cannot resolve the other theme's declarations. */
+  --socket-edge: #f4f7fb;
   --socket-selected: #3b82f6;
   --socket-selected-face: #60a5fa;
   --socket-selected-edge: #1d4ed8;
@@ -147,11 +152,14 @@
   --sidebar-accent: #e8f6f9;
   --sidebar-accent-foreground: #0a7189;
   --sidebar-border: #e3eaf2;
-  /* Light theme: the same socket in a cooler, darker grey so it still reads as
-     metal on white, and a deeper selection blue so the highlight is not washed out. */
-  --socket: #7c8797;
-  --socket-face: #8e9aab;
-  --socket-edge: #4a5563;
+  /* Light theme: the section background again, outlined in the *dark* theme's
+     background colour. The pair is deliberate — "background of the section, border in
+     the opposite theme" — so the socket is visible on either page without becoming a
+     grey blob. */
+  --socket: var(--card);
+  --socket-face: var(--secondary);
+  /* #0b1120 is the dark theme's `--background`. */
+  --socket-edge: #0b1120;
   --socket-selected: #2563eb;
   --socket-selected-face: #3b82f6;
   --socket-selected-edge: #1e40af;
