@@ -3,6 +3,7 @@ import { IconChevronDown, IconChevronRight, IconPower, IconStack2 } from '@table
 import type { ManagedInterface } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { Selection } from '@/lib/port-selection';
+import { NEUTRAL_RING, SwitchPortIcon, VLAN_COLORS } from './switch-port-icon';
 import { clickSelection, contextSelection } from '@/lib/port-selection';
 
 /**
@@ -101,22 +102,12 @@ export function splitRows(entries: ManagedInterface[]): RowLayout {
  * VLAN number is always printed on the socket as well: colour alone would fail for
  * anyone who cannot tell two hues apart, and the number is the fact.
  */
-const VLAN_PALETTE = [
-  { border: 'border-sky-500/70', bg: 'bg-sky-500/15', text: 'text-sky-300' },
-  { border: 'border-violet-500/70', bg: 'bg-violet-500/15', text: 'text-violet-300' },
-  { border: 'border-amber-500/70', bg: 'bg-amber-500/15', text: 'text-amber-300' },
-  { border: 'border-emerald-500/70', bg: 'bg-emerald-500/15', text: 'text-emerald-300' },
-  { border: 'border-rose-500/70', bg: 'bg-rose-500/15', text: 'text-rose-300' },
-  { border: 'border-cyan-500/70', bg: 'bg-cyan-500/15', text: 'text-cyan-300' },
-  { border: 'border-fuchsia-500/70', bg: 'bg-fuchsia-500/15', text: 'text-fuchsia-300' },
-  { border: 'border-lime-500/70', bg: 'bg-lime-500/15', text: 'text-lime-300' },
-];
-
-export function vlanToneOf(vlanId: number | null, palette: Record<number, number>): (typeof VLAN_PALETTE)[number] | null {
+/** The VLAN colour for a port, from its slot in the palette. */
+export function vlanColorOf(vlanId: number | null, palette: Record<number, number>): string | null {
   if (vlanId === null) return null;
   const index = palette[vlanId];
   if (index === undefined) return null;
-  return VLAN_PALETTE[index % VLAN_PALETTE.length];
+  return VLAN_COLORS[index % VLAN_COLORS.length];
 }
 
 /** Assign a palette slot to every VLAN present, in VLAN-id order. */
@@ -134,43 +125,40 @@ export function portStateOf(entry: ManagedInterface): 'up' | 'down' | 'disabled'
   return 'unknown';
 }
 
-/** The link LED on the socket: green when the link is up, off otherwise. */
-const ledTone: Record<ReturnType<typeof portStateOf>, string> = {
-  up: 'bg-success shadow-[0_0_4px] shadow-success/70',
-  down: 'bg-muted-foreground/40',
-  disabled: 'bg-warning/70',
-  unknown: 'bg-muted-foreground/20',
-};
-
+/** The legend: the fill is the state, the ring is the VLAN. */
 const legend = [
-  { state: 'up' as const, label: 'Connected' },
-  { state: 'down' as const, label: 'Disconnected' },
+  { state: 'up' as const, label: 'Online' },
+  { state: 'down' as const, label: 'Offline' },
   { state: 'disabled' as const, label: 'Disabled' },
   { state: 'unknown' as const, label: 'Unknown' },
 ];
 
 /**
- * One RJ45 socket.
+ * One port on the front panel.
  *
- * Drawn with CSS rather than an icon: the shape is a body with the contact block
- * above the clip notch, which is what makes a row of them read as a switch and not
- * as a row of buttons. The number is under the socket, the VLAN number inside it,
- * and the link state is the LED in the corner.
+ * The drawing is `SwitchPortIcon`, and everything read from the picture is decided
+ * here: the ring is the VLAN colour, the fill is the link state, the number in the
+ * middle is the port. The speed and the VLAN are written underneath in text, because
+ * a colour is a label and not evidence — the number is what can be checked.
  */
-function Rj45Socket({
+function PortSocket({
   entry,
-  vlanTone,
+  vlanColor,
   macCount,
+  selection,
+  order,
   isSelected,
   onSelect,
   onOpen,
   onContextMenu,
 }: {
   entry: ManagedInterface;
-  vlanTone: (typeof VLAN_PALETTE)[number] | null;
+  vlanColor: string | null;
   macCount: number;
+  selection: Selection;
+  order: string[];
   isSelected: boolean;
-  onSelect: (event: ReactMouseEvent) => void;
+  onSelect: (selection: Selection) => void;
   onOpen: () => void;
   onContextMenu: (event: ReactMouseEvent) => void;
 }) {
@@ -180,65 +168,58 @@ function Rj45Socket({
     <button
       type="button"
       data-port={entry.interfaceName}
+      data-state={state}
+      data-vlan={entry.vlanId ?? ''}
       aria-pressed={isSelected}
+      aria-label={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}, ${
+        state === 'up' ? 'online' : state === 'disabled' ? 'disabled' : state === 'down' ? 'offline' : 'unknown'
+      }`}
       title={[
         entry.interfaceName,
         entry.description || 'no description',
-        `VLAN ${entry.vlanId ?? '—'}`,
+        `VLAN ${entry.vlanId ?? '—'} (ring colour)`,
+        state === 'up' ? 'online' : state === 'disabled' ? 'administratively disabled' : state === 'down' ? 'offline' : 'state unknown',
         entry.speedMbps ? `${entry.speedMbps} Mbps` : 'speed auto',
         entry.duplex || 'duplex auto',
         entry.poeSupported ? `PoE ${entry.poeEnabled ? 'on' : 'off'}` : 'no PoE',
         macCount ? `${macCount} MAC address${macCount === 1 ? '' : 'es'}` : 'no MAC address learned',
       ].join(' · ')}
       className={cn(
-        'group flex min-w-0 flex-col items-center gap-0.5 rounded-sm px-0.5 py-0.5 transition-colors',
+        'group flex min-w-0 flex-col items-center gap-0.5 rounded px-0.5 py-0.5 transition-colors hover:bg-accent/40',
         isSelected && 'bg-primary/10 ring-1 ring-primary',
       )}
-      // One click opens the port, as asked: a single click on a socket is the
-      // operator pointing at a port, and the panel that answers is the point.
+      // One click opens the port: the picture is the operator pointing at a port.
       onClick={(event) => {
-        onSelect(event);
+        onSelect(clickSelection(selection, order, entry.interfaceName, event));
         if (!event.ctrlKey && !event.metaKey && !event.shiftKey) onOpen();
       }}
-      onContextMenu={onContextMenu}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onSelect(contextSelection(selection, entry.interfaceName));
+        onContextMenu(event);
+      }}
     >
-      <span className="relative flex flex-col items-center">
-        {/* The socket outline: bezel, then the contact block, then the clip. */}
+      <SwitchPortIcon
+        label={portLabelOf(entry.interfaceName)}
+        state={state}
+        vlanColor={vlanColor}
+        title={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}`}
+      />
+      <span className="flex items-center gap-[3px] leading-none">
         <span
-          className={cn(
-            'relative block h-[26px] w-[22px] rounded-[2px] border-2',
-            vlanTone ? vlanTone.border : state === 'up' ? 'border-success/60' : 'border-border',
-            vlanTone ? vlanTone.bg : state === 'up' ? 'bg-success/10' : 'bg-secondary/40',
-          )}
+          className={cn('font-mono text-[8px]', state === 'up' ? 'text-success' : 'text-muted-foreground')}
+          title="VLAN"
         >
-          {/* Contact block. */}
-          <span
-            className={cn(
-              'absolute inset-x-[3px] top-[3px] flex h-[13px] items-center justify-center rounded-[1px]',
-              vlanTone ? vlanTone.text : 'text-muted-foreground',
-              vlanTone ? 'bg-background/60' : 'bg-background/50',
-            )}
-          >
-            <span className="font-mono text-[8px] font-semibold leading-none">{portLabelOf(entry.interfaceName)}</span>
-          </span>
-          {/* Clip notch. */}
-          <span className="absolute bottom-[1px] left-1/2 h-[4px] w-[8px] -translate-x-1/2 rounded-b-[1px] bg-background/70" />
-          {/* Link LED. */}
-          <span className={cn('absolute -right-[3px] -top-[3px] size-[5px] rounded-full', ledTone[state])} />
+          {entry.vlanId ?? '—'}
         </span>
-        <span className="flex items-center gap-[3px] leading-none">
-          {vlanTone && entry.vlanId !== null && (
-            <span className={cn('font-mono text-[8px]', vlanTone.text)}>{entry.vlanId}</span>
-          )}
-          {speed && <span className="text-[8px] text-muted-foreground">{speed}</span>}
-        </span>
+        {entry.poeSupported && (
+          <IconPower
+            className={cn('size-2', entry.poeEnabled ? 'text-info' : 'text-muted-foreground/40')}
+            aria-label={entry.poeEnabled ? 'PoE delivering power' : 'PoE capable'}
+          />
+        )}
+        {speed && <span className="text-[8px] text-muted-foreground">{speed}</span>}
       </span>
-      {entry.poeSupported && (
-        <IconPower
-          className={cn('size-2', entry.poeEnabled ? 'text-info' : 'text-muted-foreground/40')}
-          aria-label={entry.poeEnabled ? 'PoE delivering power' : 'PoE capable'}
-        />
-      )}
     </button>
   );
 }
@@ -275,13 +256,15 @@ export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, on
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
           {legend.map((entry) => (
             <span key={entry.state} className="flex items-center gap-1.5">
-              <span className={cn('size-2.5 rounded-sm border border-border', ledTone[entry.state])} />
+              <SwitchPortIcon label="" state={entry.state} vlanColor={NEUTRAL_RING} size={16} />
               {entry.label}
             </span>
           ))}
           <span className="flex items-center gap-1.5">
-            <span className="size-2.5 rounded-sm border-2 border-sky-500/70 bg-sky-500/15" />
-            VLAN colour
+            {[0, 1, 2].map((slot) => (
+              <SwitchPortIcon key={slot} label="" state="down" vlanColor={VLAN_COLORS[slot]} size={16} />
+            ))}
+            ring = VLAN
           </span>
         </div>
         <span className="text-[11px] text-muted-foreground">
@@ -306,16 +289,18 @@ export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, on
               // A fixed column width, one column per socket: the row is then
               // exactly as wide as the hardware and the two rows line up whatever
               // the container does.
-              style={{ gridTemplateColumns: `repeat(${Math.max(rows.top.length, rows.bottom.length) || 1}, 26px)` }}
+              style={{ gridTemplateColumns: `repeat(${Math.max(rows.top.length, rows.bottom.length) || 1}, 38px)` }}
             >
               {entries.map((entry) => (
-                <Rj45Socket
+                <PortSocket
                   key={entry.id}
                   entry={entry}
-                  vlanTone={vlanToneOf(entry.vlanId, palette)}
+                  vlanColor={vlanColorOf(entry.vlanId, palette)}
                   macCount={macCounts?.[entry.interfaceName] ?? 0}
                   isSelected={selected.has(entry.interfaceName)}
-                  onSelect={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
+                  selection={selection}
+                  order={order}
+                  onSelect={onSelect}
                   onOpen={() => onOpen(entry)}
                   onContextMenu={(event) => {
                     event.preventDefault();
@@ -357,9 +342,10 @@ export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, on
         );
       })}
       <p className="text-[10px] text-muted-foreground">
-        Odd ports are the top row and even ports the bottom row, as on the front of the switch. Click a socket to open
-        the port · Ctrl-click to add · Shift-click for a range · right-click for actions. The number on a socket is the
-        port, the smaller number under it is its VLAN and the colour is that VLAN.
+        Odd ports are the top row and even ports the bottom row, as on the front of the switch. The <span className="text-foreground">ring</span> is
+        the port&apos;s VLAN (the number under the socket says which), the <span className="text-foreground">fill</span> is whether the
+        port is online, and the <span className="text-foreground">number in the middle</span> is the port. Click once to open it ·
+        Ctrl-click to add · Shift-click for a range · right-click for actions.
       </p>
     </div>
   );

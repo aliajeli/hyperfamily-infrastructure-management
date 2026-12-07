@@ -1165,6 +1165,19 @@ not 1, 10–19, 2; VLANs must be creatable/editable/deletable; Statistics shows
 nothing; remove "run a command" from Settings; snippets must be global for the
 Terminal; the terminal must not open on the switch page.
 
+**The port drawing** (`theme/src/views/switch-details/switch-port-icon.tsx`)
+- One SVG per port with three independent channels: the **ring** is the VLAN colour,
+  the **fill** is the link state (online green / offline slate / disabled amber /
+  unknown dim), the **number in the middle** is the port. The keystone clip takes the
+  VLAN colour and the VLAN id is also printed under the socket.
+- `VLAN_COLORS` (hex) and `NEUTRAL_RING` are exported from the icon so the ring, the
+  legend and any future surface use one palette. The palette is assigned per switch in
+  VLAN-id order (`buildPalette`) and cycles.
+- The operator asked for this after a Figma reference; figma.com requires a session and
+  the file could not be opened from here, so the three rules the operator stated in
+  words are what was implemented. If the reference differs, the shape lives in one
+  component and changing it touches nothing else.
+
 **Port map** (`theme/src/views/switch-details/port-map.tsx`)
 - `splitRows()` puts odd numbers on the top row and even on the bottom, derived
   from the port number in the identifier — no model is hard-coded. Two grids of
@@ -1220,6 +1233,16 @@ fixture can be a device whose account lands in privileged mode; every operation
 fixture in `switch-manager.test.cjs` and the HTTP integration fixture now sets
 `shellPrompt: '<host># '`, because a change against a `switch>`-only shell is
 correctly refused and would no longer exercise the operation.
+
+**Dev-server cookie fix** (`theme/src/lib/api.ts`) — every request now uses
+`credentials: 'include'`. The theme dev server proxies `/api` to another port, so the
+API origin differs from the page origin and `same-origin` sent no cookie: the preview
+always showed the sign-in card even with a valid session. Production serves the app
+from the backend's own origin, so nothing changes there.
+
+**Deep links** (`theme/src/state/console-provider.tsx`) — `?device=<id>` opens that
+switch's detail page and `?page=SwitchManager|Terminal` opens those pages, so a screen
+can be linked to directly (and reviewed without clicking through the console).
 
 Baseline: `npm test` **301 tests, 300 pass, 0 fail, 1 skipped**; HTTP 3/3; both
 type checks clean; `theme:build` succeeds.
