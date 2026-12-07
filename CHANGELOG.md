@@ -26,6 +26,24 @@ Four more points from the operator:
   width: the same grid tracks now hold a visibly larger socket, and the 48 ports still
   fit the card's width without scrolling.
 
+### Third review: the socket is themed, and the VLAN key answers questions
+
+- **The socket metal is a theme token, not a hex.** `--socket`, `--socket-face` and
+  `--socket-edge` (dark: a darker steel; light: a cooler grey) are mixed per theme, so
+  the socket reads as metal on the navy page *and* on a white one.
+- **The selection blue is a theme token too** (`--socket-selected*`) and a step
+  lighter than before, so a selected port is obvious without being a warning colour.
+- **The VLAN colour is themed per slot** (`--vlan-1…8`): the same eight slots keep their
+  identity, in a bright mix for the dark page and a deeper mix for the light one, so
+  the number stays legible in both.
+- **The VLAN key is interactive**: pressing a VLAN lights the ports in it and dims the
+  others (pressing again, or *clear highlight*, undoes it), which answers "where is
+  VLAN 20" without removing the shape of the switch.
+- **The selection bar is capped at the tab strip's own measured width** and scrolls
+  inside itself, so selecting ports can never wrap the tabs onto a second line.
+- **Capabilities moved below SNMP and FTP**, into the same two-column grid as *Device
+  and connection* instead of spanning the full width underneath.
+
 ### The port is the operator's own vector
 
 Each port is drawn from the vector the operator supplied (`switch-port-icon.tsx`),

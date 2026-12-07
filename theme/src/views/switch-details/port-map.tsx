@@ -4,7 +4,7 @@ import type { ManagedInterface } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { Selection } from '@/lib/port-selection';
 import { clickSelection, contextSelection } from '@/lib/port-selection';
-import { NEUTRAL_RING, SwitchPortIcon, VLAN_COLORS, type PortLinkState } from './switch-port-icon';
+import { NEUTRAL_RING, SwitchPortIcon, VLAN_COLOR_VARS, type PortLinkState } from './switch-port-icon';
 
 /**
  * The port map is the front of the switch.
@@ -95,12 +95,22 @@ export function columnCountOf(groups: PortGroup[]): number {
   }, 1);
 }
 
-/** The VLAN colour for a port, from its slot in the palette. */
+/**
+ * The VLAN colour for a port, from its slot in the palette.
+ *
+ * The value is a themed CSS variable, not a fixed hex: the same slot is a bright hue
+ * on the dark page and a deeper one on the light page.
+ */
 export function vlanColorOf(vlanId: number | null, palette: Record<number, number>): string | null {
   if (vlanId === null) return null;
   const index = palette[vlanId];
   if (index === undefined) return null;
-  return VLAN_COLORS[index % VLAN_COLORS.length];
+  return VLAN_COLOR_VARS[index % VLAN_COLOR_VARS.length];
+}
+
+/** Is this VLAN the one the operator asked to see highlighted, and does such a VLAN exist? */
+export function isVlanEmphasised(vlanId: number | null, emphasis: number | null): boolean {
+  return emphasis !== null && vlanId === emphasis;
 }
 
 /** Assign a palette slot to every VLAN present, in VLAN-id order. */
@@ -128,6 +138,7 @@ const legend: { state: PortLinkState; label: string }[] = [
 function PortSocket({
   entry,
   vlanColor,
+  dimmed,
   selection,
   order,
   isSelected,
@@ -139,6 +150,8 @@ function PortSocket({
   entry: ManagedInterface;
   /** The port's VLAN colour, painted on the number outside the socket. */
   vlanColor: string | null;
+  /** True while a different VLAN is being highlighted from the key. */
+  dimmed: boolean;
   selection: Selection;
   order: string[];
   isSelected: boolean;
@@ -181,10 +194,13 @@ function PortSocket({
         'Right-click for actions and details',
       ].join(' · ')}
       className={cn(
-        'group flex min-w-0 flex-col items-center gap-0.5 rounded-sm transition-colors',
+        'group flex min-w-0 flex-col items-center gap-0.5 rounded-sm transition-opacity',
         // The selection is read off the socket itself, so the cell needs no frame
         // of its own: a ring around the button only added a second outline.
-        isSelected && 'bg-primary/5',
+        isSelected && 'bg-primary/10',
+        // Highlighting one VLAN dims the others instead of removing them, so the
+        // shape of the switch stays recognisable while the answer is legible.
+        dimmed && 'opacity-30',
       )}
       onClick={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
       onDoubleClick={() => undefined}
@@ -216,6 +232,11 @@ type Props = {
 
 export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu }: Props) {
   void onOpen;
+  // Clicking a VLAN in the key does not select anything by itself: it dims the ports
+  // that are not in that VLAN, so the answer to "where does VLAN 20 live" is the
+  // whole map with one VLAN lit. Clicking the same entry again clears it. It is kept
+  // here rather than in the parent because nothing outside the map reads it.
+  const [emphasis, setEmphasis] = useState<number | null>(null);
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const palette = useMemo(() => buildPalette(interfaces), [interfaces]);
@@ -260,26 +281,50 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
       </div>
 
       {/* The VLAN key: the colour stands in front of the number it is painted on,
-          so the two are read together. */}
+          so the two are read together. Each entry is a button — pressing it lights the
+          ports of that VLAN (and the VLAN they belong to) and dims the rest, which is
+          the question the key exists to answer. */}
       {vlanLegend.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 rounded border border-border bg-secondary/20 px-2 py-1">
           <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">VLAN</span>
           {vlanLegend.map((vlan) => {
             const ports = interfaces.filter((entry) => entry.vlanId === vlan.id).length;
+            const active = emphasis === vlan.id;
             return (
-              <span
+              <button
+                type="button"
                 key={vlan.id}
-                className="flex items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5"
-                title={`${ports} port${ports === 1 ? '' : 's'} in VLAN ${vlan.id}`}
+                aria-pressed={active}
+                onClick={() => setEmphasis(active ? null : vlan.id)}
+                title={
+                  active
+                    ? `Stop highlighting VLAN ${vlan.id}`
+                    : `Highlight the ${ports} port${ports === 1 ? '' : 's'} in VLAN ${vlan.id}`
+                }
+                className={cn(
+                  'flex items-center gap-1 rounded border px-1.5 py-0.5 transition-colors',
+                  active
+                    ? 'border-primary bg-primary/15 text-foreground'
+                    : 'border-border/70 bg-background/60 text-foreground/80 hover:border-primary/50 hover:bg-primary/10',
+                )}
               >
                 <span className="size-2.5 rounded-sm" style={{ backgroundColor: vlan.color }} />
                 <span className="font-mono text-[10px] font-semibold">{vlan.id}</span>
                 <span className="text-[9px] text-muted-foreground">
                   {ports} port{ports === 1 ? '' : 's'}
                 </span>
-              </span>
+              </button>
             );
           })}
+          {emphasis !== null && (
+            <button
+              type="button"
+              className="ml-1 rounded px-1 text-[9px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              onClick={() => setEmphasis(null)}
+            >
+              clear highlight
+            </button>
+          )}
         </div>
       )}
 
@@ -305,6 +350,7 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
                 key={entry.id}
                 entry={entry}
                 vlanColor={vlanColorOf(entry.vlanId, palette)}
+                dimmed={emphasis !== null && entry.vlanId !== emphasis}
                 selection={selection}
                 order={order}
                 isSelected={selected.has(entry.interfaceName)}
