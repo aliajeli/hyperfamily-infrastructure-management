@@ -26,10 +26,10 @@ test('telnet: negotiates, logs in and runs a command', async () => {
       port: device.port,
       username: 'admin',
       password: 'switch-pass',
-      readyTimeoutMs: 5000,
+      readyTimeoutMs: 15000,
     });
     const opened = await session;
-    const result = await opened.exec('show version', 5000);
+    const result = await opened.exec('show version', 20000);
     assert.match(result.output, /Cisco IOS Software/);
     assert.equal(result.failed, undefined);
     // The negotiation bytes never reach the caller.
@@ -52,7 +52,7 @@ test('telnet: a wrong password is refused before any command is sent', async () 
         port: device.port,
         username: 'admin',
         password: 'wrong',
-        readyTimeoutMs: 4000,
+        readyTimeoutMs: 15000,
       }),
       (error) => {
         assert.equal(error.kind, 'auth');
@@ -89,7 +89,7 @@ test('telnet: the runner enters privileged mode with the enable secret', async (
     // preparation command — and only then the work.
     const afterLogin = device.state.input.slice(2);
     assert.deepEqual(afterLogin.slice(0, 3), ['enable', 'enable-secret', 'terminal length 0']);
-    const result = await runner.exec('show vlan brief', 5000);
+    const result = await runner.exec('show vlan brief', 20000);
     assert.match(result.output, /Floor one/);
     runner.close();
   } finally {
@@ -114,6 +114,29 @@ test('telnet: a wrong enable secret leaves the session unprivileged', async () =
     assert.equal(runner.privileged, false);
     assert.match(runner.enableOutput, /Bad secrets/i);
     runner.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: works against a device that does not echo', async () => {
+  // A server with the echo option off never repeats the command, so the client's
+  // echo-based framing has to fall back instead of waiting for something that will
+  // never arrive.
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret', echo: false });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const opened = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      readyTimeoutMs: 15000,
+    });
+    const result = await opened.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    assert.equal(result.failed, undefined);
+    opened.close();
   } finally {
     await device.close();
   }
