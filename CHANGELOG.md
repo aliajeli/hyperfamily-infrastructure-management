@@ -5,6 +5,27 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Second review of the map: the colour now marks the number, the blue marks the selection
+
+Four more points from the operator:
+
+- **The selection bar sits beside the tabs, not above them.** It shares the row with
+  the tab strip and ends where the strip ends, so it spans the tabbed content instead
+  of the whole page. Its height is **reserved** — with nothing selected the same row
+  and the same height are kept — so selecting the first port no longer pushes the
+  tabs and the map down the page.
+- **The VLAN colour is on the port number**, not on the socket: the number is painted
+  in its VLAN's palette colour, and the socket face is plain metal. The VLAN key at
+  the top keeps showing the same colour next to the VLAN id, so the two read together.
+- **A selected port turns its socket blue.** The selection is read off the socket
+  itself (`bg-primary/5` cell, selection-blue body and metal face), so nothing has to
+  be inferred from a ring around the tile.
+- **The sockets are bigger without leaving the card.** The vector's `viewBox` is
+  cropped from the 160 × 160 canvas it arrived on to the drawing itself
+  (`17 30 126 100`), so the empty margin is no longer paid for out of the column
+  width: the same grid tracks now hold a visibly larger socket, and the 48 ports still
+  fit the card's width without scrolling.
+
 ### The port is the operator's own vector
 
 Each port is drawn from the vector the operator supplied (`switch-port-icon.tsx`),
@@ -12,9 +33,9 @@ with only the fills driven by data:
 
 | Part | Means |
 | --- | --- |
-| **whole face** | the port's **VLAN** — its palette colour fills the body *and* the metal face |
+| **socket face** | metal — selection blue while the port is selected |
 | **jack opening** | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
-| **number** | printed by the map, above the top row and below the bottom row — never inside the socket |
+| **number** | the port's **VLAN**, in the palette colour of that VLAN, printed above the top row and below the bottom row — never inside the socket |
 
 Refinements from the operator's review of the first attempt:
 

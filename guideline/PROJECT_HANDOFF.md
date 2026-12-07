@@ -1168,8 +1168,9 @@ Terminal; the terminal must not open on the switch page.
 **The port drawing** (`theme/src/views/switch-details/switch-port-icon.tsx`)
 - The operator pasted the vector itself (body, metal face, jack opening, detail line,
   eight contact pins). The paths are used verbatim; **only fills are data**:
-  - the **whole face** (body *and* the inner face path) is the port's VLAN colour —
-    the operator explicitly rejected a ring-only treatment;
+  - the **socket face** is metal (`#94A3B8`); the VLAN colour is **not** on the socket
+    — see the second review below, where the operator moved it onto the number;
+  - a **selected** port fills body and face with selection blue (`#2563EB`);
   - the **jack opening** is the link state: `#16A34A` online (the vector's green),
     `#94A3B8` offline, `#D97706` disabled, `#64748B` unknown;
   - **no text inside the SVG** — the operator wants the drawing untouched.
@@ -1192,7 +1193,14 @@ Terminal; the terminal must not open on the switch page.
 - `columnCountOf()` measures the widest row **across all groups**, so every group draws
   its sockets at the same size — opening a different group never resizes the ports.
 - **One group open at a time** (`openKey`), the first group open by default.
-- The **number is outside the socket**: above the top row, below the bottom row.
+- The **number is outside the socket**: above the top row, below the bottom row, and
+  it carries the port's **VLAN colour** (muted or success when the port has no VLAN).
+- The **selected** socket is filled blue (`SwitchPortIcon selected`), and the cell gets
+  `bg-primary/5`; the old ring around the tile is gone — the socket itself says it.
+- The `viewBox` is cropped to the drawing (`17 30 126 100`, not `0 0 160 160`), which
+  makes every socket bigger **without** widening the grid: the margin the vector
+  arrived with was being paid for out of the column width. The crop is symmetric about
+  (80, 80), so the 180° rotation centre did not move.
 - A **VLAN key** above the map lists every VLAN as colour + number + port count.
 - **Speed is only in the details**, not on the map.
 - **View details is a pop-up** (`PortDetailsDialog`, same body as the old side panel).
@@ -1201,6 +1209,13 @@ Terminal; the terminal must not open on the switch page.
 - The context menu records **which port it was raised on** (`menuSelection`): "View
   details" used to show the first port of a Ctrl-built selection instead of the one
   right-clicked. It also opens at the real pointer position (it was `{x:0,y:0}`).
+
+**Selection bar** (`theme/src/views/switch-details-view.tsx`)
+- The bar is **inside** `<Tabs>`, rendered as a flex row with `<TabsList>`: it spans the
+  width of the tab strip and the content below it, not the whole page.
+- Its height is **reserved** (`min-h-8`, transparent text "no ports selected") so
+  selecting the first port does not push the tabs and the map down. It used to be a
+  `sticky top-0` block above `<Tabs>`, which moved everything when it appeared.
 
 **Privileged mode** (`switch-manager.service.ts`)
 - `executePreview` and the new `applyVlanChange` both open the runner with
