@@ -330,6 +330,7 @@ function execOnStream(
   return new Promise((resolve) => {
     let output = '';
     let echoed = false;
+    let settling = false;
     let done = false;
     const finish = (failed?: 'timeout' | 'empty') => {
       if (done) return;
@@ -349,9 +350,24 @@ function execOnStream(
      */
     const echoFallback = setTimeout(() => {
       if (done || echoed) return;
+      // The echo never came (a server with echo off, or one that was slower than
+      // this window). Two cases, and they are told apart by whether the device has
+      // printed a prompt *after* some content:
+      //
+      //   - content then a prompt: the whole answer is already here (a fast server
+      //     with echo off), so it is kept and finished;
+      //   - only the previous prompt: it belongs to the previous command and is
+      //     dropped, and `settling` makes the real answer wait for a newline before
+      //     a prompt may end the wait.
+      if (PROMPT.test(output) && /[\r\n]/.test(output.replace(/^[^\r\n]*/, ''))) {
+        echoed = true;
+        finish();
+        return;
+      }
       echoed = true;
+      settling = true;
       output = '';
-    }, 1500);
+    }, 2500);
     const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const onData = (text: string) => {
       if (!echoed) {
@@ -363,6 +379,12 @@ function execOnStream(
         return;
       }
       output += text;
+      if (settling) {
+        // Nothing counts until the device has printed a whole line since the
+        // command was written.
+        if (!/[\r\n]/.test(output)) return;
+        settling = false;
+      }
       if (PROMPT.test(output) && output.trim()) finish();
     };
     handlers.add(onData);

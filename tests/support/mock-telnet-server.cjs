@@ -23,6 +23,8 @@ function startTelnetSwitch(options = {}) {
   const username = options.username ?? 'admin';
   const password = options.password ?? 'switch-pass';
   const enableSecret = options.enableSecret ?? '';
+  /** A device with the echo option off does not repeat what the client typed. */
+  const echo = options.echo !== false;
   const state = {
     /** Every complete line the client sent, in order. */
     input: [],
@@ -79,7 +81,7 @@ function startTelnetSwitch(options = {}) {
       state.input.push(line);
       // A telnet server echoes the line it received, which is what makes the echo
       // usable as a delimiter for the answer that follows.
-      socket.write(line + '\r\n');
+      if (echo) socket.write(line + '\r\n');
       if (awaitingUser) {
         if (line !== username) {
           socket.write('\r\n% Login invalid\r\n\r\nUsername: ');
