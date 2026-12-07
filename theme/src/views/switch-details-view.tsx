@@ -426,7 +426,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         tabs down the page.
       */}
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabId)}>
-        <div className="flex items-start gap-2">
+        <div className="flex items-stretch gap-2">
           <TabsList className="flex-wrap">
             {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
               <TabsTrigger key={id} value={id}>
@@ -440,7 +440,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
           <div
             className={cn(
-              'flex min-h-8 flex-1 items-center justify-end gap-2 rounded-lg border px-2 py-0.5 text-[11px] transition-colors',
+              // Same height as the tab strip (h-9), so the two pieces sit level and
+              // the row is exactly one strip tall whether or not ports are selected.
+              'flex h-9 min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden rounded-md border px-2 text-[11px] transition-colors',
               selectedEntries.length > 0
                 ? 'border-primary/40 bg-primary/10'
                 : 'border-transparent bg-transparent text-transparent',
