@@ -449,6 +449,14 @@ export type ManagedInterface = {
   lastStatusChange: string;
   updatedAt: string;
   manual: { port_number: number; name: string; ip_address: string; details: string } | null;
+  /**
+   * Addresses the last read resolved for this port, newest first.
+   *
+   * A switch only reports `port -> MAC`; these come from the ARP sweep or the switch's
+   * own ARP table, tied to the port through its MAC. Empty means nothing answered — it
+   * does not mean the port is unused.
+   */
+  addresses?: { ip: string; mac: string; vlanId: number | null; method: 'arp' | 'snmp'; lastSeenAt: string }[];
 };
 
 export type ManagedVlan = {
@@ -587,6 +595,19 @@ export type SwitchProbeResult = {
   portNote?: string;
   statisticsCollected: number;
   durationMs: number;
+  /**
+   * What the address pass of the read found.
+   *
+   * Collected with the read itself: a switch only reports `port -> MAC`, so the
+   * address is resolved from the second source the operator chose. `method` is empty
+   * when the pass could not run, and `message` says why in that case.
+   */
+  addresses?: {
+    method: 'arp' | 'snmp' | '';
+    observed: number;
+    matched: number;
+    message: string;
+  };
   previouslyDetected: boolean;
   hostKey: { pinned: boolean; fingerprint: string };
 };

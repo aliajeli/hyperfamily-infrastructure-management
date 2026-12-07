@@ -35,6 +35,7 @@ process.env.HYPERFAMILY_CONFIG_BACKUP_DIR = join(directory, 'config-backups');
 const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
 const { SwitchManagerService } = require('../backend-dist/switch-manager/switch-manager.service.js');
+const { SwitchIpBindingsService } = require(join(__dirname, '..', 'backend-dist', 'snmp', 'switch-ip-bindings.service'));
 const { TerminalService, mayOpenLocalShell, localShellPolicy } = require('../backend-dist/switch-manager/terminal.service.js');
 const { authorizeUpgrade, readCookie, TerminalGateway } = require('../backend-dist/switch-manager/terminal.gateway.js');
 const { openSshSession } = require('../backend-dist/switch-manager/ssh.client.js');
@@ -120,7 +121,7 @@ let switchId;
 test.before(async () => {
   db = new DatabaseService();
   db.onModuleInit();
-  service = new SwitchManagerService(db);
+  service = new SwitchManagerService(db, new SwitchIpBindingsService(db));
   branchId = '11111111-1111-4111-8111-111111111111';
   switchId = '22222222-2222-4222-8222-222222222222';
   db.connection.prepare('INSERT INTO branches (id,name,warehouse_id) VALUES (?,?,?)').run(branchId, 'Amsterdam', 'WH-1');
@@ -373,6 +374,18 @@ test.describe('probe', () => {
       const result = await service.probe(switchId, '', { refreshStats: true });
 
       assert.equal(result.adapter, 'cisco_ios');
+      /**
+       * The read collects the addresses too.
+       *
+       * The fixture has no SNMP agent and no stored community, so the pass cannot run —
+       * and that must be reported as a sentence, not as a failed read: the ports, the
+       * VLANs and the MAC table above are what the operator asked for.
+       */
+      assert.ok(result.addresses, 'the read reports what the address pass did');
+      // Either reason is honest: no community is stored, or the fixture has no SNMP
+      // agent to answer with. Both are reported as a sentence, and neither fails the read.
+      assert.equal(result.addresses.method, '');
+      assert.match(result.addresses.message, /community|SNMP/i);
       assert.equal(result.interfaces, 4);
       assert.equal(result.vlans, 4);
       assert.ok(result.statisticsCollected >= 1);

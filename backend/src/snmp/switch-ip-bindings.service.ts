@@ -171,6 +171,40 @@ export class SwitchIpBindingsService {
    * stored MAC table; when there is none the run still collects addresses and says
    * that they could not be tied to a port yet.
    */
+  /**
+   * Resolve without ever failing the caller.
+   *
+   * Called at the end of a device read, which must not be reported as failed because an
+   * address could not be found: a read that collected the ports, the VLANs and the MAC
+   * table is a success even on a layer-2 switch whose ARP table is empty.
+   */
+  async resolveQuietly(deviceId: string): Promise<{
+    method: IpMethod | '';
+    observed: number;
+    matched: number;
+    message: string;
+  }> {
+    try {
+      const resolution = await this.resolve(deviceId, {});
+      return {
+        method: resolution.method,
+        observed: resolution.observed,
+        matched: resolution.matched,
+        message: resolution.message,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      try {
+        this.db.connection
+          .prepare('UPDATE device_services SET ip_last_run_at = ?, ip_last_message = ? WHERE device_id = ?')
+          .run(new Date().toISOString(), message, deviceId);
+      } catch {
+        /* the read itself already succeeded; nothing to repair here */
+      }
+      return { method: '', observed: 0, matched: 0, message };
+    }
+  }
+
   async resolve(deviceId: string, input: Record<string, unknown>): Promise<IpResolution> {
     const device = this.requireSwitch(deviceId);
     const settings = this.settings(deviceId);

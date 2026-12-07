@@ -23,6 +23,7 @@ import {
   commandFailed,
   detectAdapter,
 } from './adapters';
+import { SwitchIpBindingsService } from '../snmp/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type ExecResult, type SshSession, openSshSession } from './ssh.client';
 import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
@@ -314,7 +315,17 @@ export class SwitchManagerService {
   /** One configuration session per device at a time, so commands cannot interleave. */
   private readonly locks = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    /**
+     * IP per port: used by a device read.
+     *
+     * Reported: the addresses should be collected by the read itself, not by a second
+     * button. A read is the one moment the switch's forwarding table is guaranteed
+     * fresh, which is what ties an address to a port, so the resolution happens here.
+     */
+    private readonly ipBindings: SwitchIpBindingsService,
+  ) {}
 
   /* ------------------------------------------------------------ inventory */
 
@@ -1442,6 +1453,17 @@ export class SwitchManagerService {
       });
     })();
 
+    /**
+     * IP per port, collected as part of the read.
+     *
+     * A switch only knows `port -> MAC`, so the address comes from the second source
+     * the operator chose (the switch's own ARP table, or a sweep of the subnet). It runs
+     * after the port and MAC rows are stored, because it is those rows that tie an
+     * address to a port. A failure here never fails the read: the ports and VLANs that
+     * were just collected are what the operator asked for.
+     */
+    const addresses = await this.ipBindings.resolveQuietly(deviceId);
+
     // A successful probe is evidence the device is reachable; the monitoring
     // probe owns the device status, so it is left alone here.
 
@@ -1476,6 +1498,13 @@ export class SwitchManagerService {
       portSourceCommand: result.portSourceCommand,
       portNote: result.portNote,
       durationMs: Date.now() - startedAt,
+      /** What the address pass found, so the page can say it without a second call. */
+      addresses: {
+        method: addresses.method,
+        observed: addresses.observed,
+        matched: addresses.matched,
+        message: addresses.message,
+      },
       previouslyDetected: Boolean(capabilitiesRow),
       hostKey: {
         pinned: Boolean(this.credentialRow(deviceId)?.host_key_base64),
@@ -1492,6 +1521,26 @@ export class SwitchManagerService {
     const macs = this.db.connection
       .prepare('SELECT port_number, name, ip_address, details FROM device_ports WHERE device_id = ?')
       .all(deviceId) as { port_number: number; name: string; ip_address: string; details: string }[];
+    /**
+     * The addresses behind each interface.
+     *
+     * A read collects them, but the port map has to show them without opening a pop-up
+     * per socket, so they travel with the interface rows. The list is small (one entry
+     * per device that answered) and a port with no address simply has none.
+     */
+    const bindings = this.db.connection
+      .prepare(
+        `SELECT interface_name AS interfaceName, ip_address AS ip, mac, vlan_id AS vlanId, method, last_seen_at AS seen
+           FROM switch_ip_bindings WHERE device_id = ? AND interface_name <> ''
+           ORDER BY last_seen_at DESC`,
+      )
+      .all(deviceId) as { interfaceName: string; ip: string; mac: string; vlanId: number | null; method: string; seen: string }[];
+    const addressesFor = new Map<string, typeof bindings>();
+    for (const binding of bindings) {
+      const list = addressesFor.get(binding.interfaceName) ?? [];
+      list.push(binding);
+      addressesFor.set(binding.interfaceName, list);
+    }
     return rows.map((row) => ({
       id: row.id,
       interfaceName: row.interface_name,
@@ -1510,6 +1559,20 @@ export class SwitchManagerService {
       updatedAt: row.updated_at,
       /** Operator-entered metadata for the matching port number, when present. */
       manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,
+      /**
+       * Addresses resolved for this port by the last read, newest first.
+       *
+       * Separate from `manual.ip_address` on purpose: a typed address is a decision,
+       * a resolved one is an observation, and the map shows both without confusing
+       * them. Empty means nothing answered for this port, not that the port is empty.
+       */
+      addresses: (addressesFor.get(row.interface_name) ?? []).map((binding) => ({
+        ip: binding.ip,
+        mac: binding.mac,
+        vlanId: binding.vlanId,
+        method: binding.method === 'arp' ? 'arp' : 'snmp',
+        lastSeenAt: binding.seen,
+      })),
     }));
   }
 

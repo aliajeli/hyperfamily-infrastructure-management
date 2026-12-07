@@ -9,5 +9,6 @@ import { SwitchPortsService } from './switch-ports.service';
   imports: [AuthModule],
   controllers: [SwitchPortsController, SwitchIpBindingsController],
   providers: [SwitchPortsService, SwitchIpBindingsService],
+  exports: [SwitchIpBindingsService],
 })
 export class SnmpModule {}

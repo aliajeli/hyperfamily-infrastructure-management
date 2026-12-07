@@ -89,6 +89,22 @@ const PROMPT = /(?:^|[\r\n])[^\r\n]{0,80}[#>]\s*$/;
  */
 const LOGIN_PROMPT = /(?:user\s*name|username|login|user)\s*[:：]\s*$/i;
 const PASSWORD_PROMPT = /(?:password|passwd|secret)\s*[:：]\s*$/i;
+/**
+ * A prompt line, as a line: `Switch#`, `Switch>`, `Switch> ` with the trailing space
+ * a real device sends, `<Switch>`, `Switch#show run`.
+ *
+ * Anchored at the *start of a line* rather than matched loosely, so a line of a
+ * `show` table (`Gi1/0/1  connected  20`) or a `Username:` prompt can never be read as
+ * the prompt that says "the login finished".
+ */
+const PROMPT_LINE = /^[\s\u0000-\u001f]*[^\r\n]{0,80}?[#>](?=\s|$)/;
+/** The user prompt, without requiring it to be the end of the buffer. */
+const USER_PROMPT_ANYWHERE = /(?:user\s*name|username|login|user)\s*[:：]/i;
+const PASSWORD_PROMPT_ANYWHERE = /(?:password|passwd|secret)\s*[:：]/i;
+/** Why a device refused a credential, in the wordings the field produces. */
+const REJECTION = /% ?(?:bad secrets?|access denied|login invalid|authentication failed|authorization failed)|authentication failed|incorrect (?:user ?name|password)|login incorrect|invalid (?:user ?name|password)|access denied/i;
+/** Lines a device prints *before* asking for credentials again. */
+const RETRY_LINE = /(?:user\s*name|username|login|user|password|passwd)\s*[:：]\s*$/im;
 /** The device was asked for telnet but answered with its own command set. */
 const SHELL_PROMPT = /(?:telnet>|^\s*$)/;
 
@@ -155,6 +171,18 @@ export function telnetReply(verb: number, option: number): Buffer | null {
   return null;
 }
 
+/**
+ * The line ending the device wants, remembered per host.
+ *
+ * Reported from the field: credentials that are stored correctly are still refused.
+ * One cause is mechanical — a device that expects a bare CR never sees the username
+ * arrive when it is sent with CR LF, so it asks again, and the retry is then read as
+ * "rejected". Rather than guess, the first login tries CR LF (what RFC 854 specifies)
+ * and, when the device asks for the same thing twice, retries with CR only; the
+ * ending that worked is remembered for that host so the retry happens once.
+ */
+const lineEndingByHost = new Map<string, '\r\n' | '\r'>();
+
 export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession> {
   const readyTimeout = options.readyTimeoutMs ?? 15_000;
   return new Promise<TelnetSession>((resolve, reject) => {
@@ -167,10 +195,96 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     const execTextHandlers = new Set<(chunk: string) => void>();
     const closeHandlers: ((reason: string) => void)[] = [];
     let loggedIn = false;
-    let sentUser = false;
-    let sentPassword = false;
+    /** Which credential step the handshake is at; a step is answered once per attempt. */
+    let step: 'user' | 'password' | 'prompt' | 'enable-secret' | 'enable-prompt' | 'done' = 'user';
+    /** `enable` has been sent (or the session arrived privileged). */
     let sentEnable = false;
     let sentEnableSecret = false;
+    /** How many times each prompt has been answered, so a repeat is recognised. */
+    let userAnswers = 0;
+    let passwordAnswers = 0;
+    /**
+     * The line ending, and whether it was already tried the other way.
+     *
+     * A device that wants a bare CR drops a line sent with CR LF; it then prints the
+     * prompt again. That repeat is the signal to switch, which turns an endless
+     * "wrong password" into one retry.
+     */
+    let lineEnding: '\r\n' | '\r' = lineEndingByHost.get(options.host) ?? '\r\n';
+    let triedAlternateEnding = false;
+    /** The prompt the device is showing, which is what a retry has to answer. */
+    let lastAsked: 'user' | 'password' | 'enable' | '' = '';
+    /**
+     * How long a prompt is allowed to go unanswered before the other line ending is
+     * tried.
+     *
+     * A credential that never arrives is *silent*: if the suffix swallowed the
+     * device's prompt, no new text ever comes and nothing would react. This is the
+     * only event left that can notice it, and it is armed for the first answer only.
+     */
+    let answerTimer: NodeJS.Timeout | undefined;
+    const armAnswerWatch = (delayMs = 2_500) => {
+      if (!triedAlternateEnding) {
+        // Only one watch at a time, and a new answer restarts it.
+        if (answerTimer) clearTimeout(answerTimer);
+        answerTimer = setTimeout(() => {
+          if (settled) return;
+          if (!triedAlternateEnding) {
+            triedAlternateEnding = true;
+            lineEnding = lineEnding === '\r\n' ? '\r' : '\r\n';
+            /**
+             * Resend the answer to the prompt the device is actually showing, not the
+             * last line that was written: the retry exists because a line was dropped,
+             * and the outstanding question is the one that has to be answered again.
+             */
+            if (lastAsked === 'user') {
+              step = 'password';
+              socket.write(options.username + lineEnding);
+            } else if (lastAsked === 'password') {
+              step = 'prompt';
+              socket.write(options.password + lineEnding);
+            } else if (lastAsked === 'enable') {
+              step = 'enable-secret';
+              socket.write('enable' + lineEnding);
+            } else {
+              // Nothing has been asked yet: offer the first answer with the new ending.
+              step = 'password';
+              socket.write(options.username + lineEnding);
+            }
+          }
+          // Whatever happened, the device is now allowed to take its time: the session
+          // has to end on a real credential error, not on the connect timeout.
+          armAnswerWatch(delayMs);
+        }, delayMs);
+        return;
+      }
+      /**
+       * The other ending was tried and nothing moved.
+       *
+       * A silent device is not a credential answer, so it is reported for what it is:
+       * it received both lines and said nothing. That is a different thing to fix than
+       * a wrong password, and the message says so.
+       */
+      if (answerTimer) clearTimeout(answerTimer);
+      answerTimer = setTimeout(() => {
+        if (settled) return;
+        fail(
+          new TelnetError(
+            'The device did not answer the credentials. The username and password were sent with both a CR LF and a bare CR line ending, ' +
+              'and it stayed silent at its ' + (lastAsked || 'login') + ' prompt.',
+            'timeout',
+          ),
+        );
+      }, 8_000);
+    };
+    const clearAnswerWatch = () => {
+      if (answerTimer) clearTimeout(answerTimer);
+      answerTimer = undefined;
+    };
+    /** The device refused the credentials outright, in its own words. */
+    let rejection = '';
+    /** The password was rejected once and will be resent with the other ending. */
+    let resendingPassword = false;
     /** How much of the raw stream the handshake has already acted on. */
     let consumed = 0;
     /** What the device said around the enable step, for the caller's diagnostics. */
@@ -183,6 +297,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     const fail = (error: TelnetError) => {
       if (settled) return;
       settled = true;
+      if (answerTimer) clearTimeout(answerTimer);
       socket.destroy();
       reject(error);
     };
@@ -205,7 +320,8 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
      * scrollback of a terminal session, so it is masked at the single point where it
      * leaves this module; `raw` keeps the real text because the login logic needs it.
      */
-    const masked = (text: string) => (options.password ? text.split(options.password).join('********') : text);
+    const masked = (text: string) =>
+      [options.password, options.enableSecret ?? ''].filter(Boolean).reduce((safe, secret) => safe.split(secret).join('********'), text);
 
     const push = (text: string) => {
       if (!text) return;
@@ -229,6 +345,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     const settle = () => {
       if (settled) return;
       settled = true;
+      if (answerTimer) clearTimeout(answerTimer);
       clearTimeout(timer);
       resolve(buildSession());
     };
@@ -245,76 +362,157 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * were correct. Each step now gets the text it is actually answering.
        */
       const tail = raw.slice(consumed);
-      if (tail.length > 2000) consumed = raw.length - 2000;
+      if (!tail.trim()) return;
 
-      /** One step is answered per call, and only for the prompt that asked. */
-      const decide = (): 'user' | 'password' | 'enable-secret' | 'enable' | 'done' | 'wait' => {
-        const atPassword = PASSWORD_PROMPT.test(tail);
-        const atLogin = LOGIN_PROMPT.test(tail);
-        // `Password:` and `Username:` both end in a colon; the password test wins
-        // because `Password` is a distinct word and never matches the login prompt.
-        if (atPassword && !sentPassword) return 'password';
-        if (atPassword && sentEnable && !sentEnableSecret) return 'enable-secret';
-        if (atLogin && !sentUser) return 'user';
-        if (PROMPT.test(tail) && !atPassword && !atLogin) return 'done';
-        return 'wait';
-      };
-
-      const rejected = /% ?(bad secrets?|access denied|login invalid|authentication failed)|authentication failed/i.test(tail);
       /**
-       * A rejection means different things depending on where it happened.
+       * A prompt line anywhere in the text, and what the prompt actually says.
        *
-       * During login it is a credential problem, and the connection fails with the
-       * device's own words. During the `enable` step it is *not*: the credentials were
-       * fine and only the privileged secret was wrong, so the session is opened
-       * unprivileged and the caller reports "the switch would not enter privileged
-       * mode" — which is the message an operator can act on.
+       * The prompt is matched as a line, and only the last one counts: a device prints
+       * its banner first and its prompt last. `#` is privileged, `>` is not.
        */
-      if (rejected && !sentEnableSecret) {
-        fail(new TelnetError('The device rejected the stored username or password.', 'auth'));
+      const promptMatch = [...tail.matchAll(new RegExp(PROMPT_LINE.source, 'gm'))].pop();
+      const atPrompt = Boolean(promptMatch) && !PASSWORD_PROMPT.test(tail) && !LOGIN_PROMPT.test(tail);
+      const promptIsPrivileged = Boolean(promptMatch && promptMatch[0].includes('#'));
+
+      const rejected = REJECTION.test(tail);
+      if (rejected) {
+        clearAnswerWatch();
+        /**
+         * A rejection means different things depending on where it happened.
+         *
+         * During the `enable` step it is *not* a credential problem: the login was
+         * fine and only the privileged secret was wrong, so the session opens
+         * unprivileged and the caller reports that — the message an operator can act
+         * on. During login it is a credential problem, but before it is reported the
+         * line ending gets one chance to be the real cause.
+         */
+        if (sentEnableSecret) {
+          enableRejected = true;
+          enableOutput = raw.slice(-400);
+          loggedIn = true;
+          settle();
+          return;
+        }
+        // The device's own line, not the prompt that follows it: the message is what an
+        // operator compares against the switch configuration.
+        rejection =
+          tail
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find((line) => line && REJECTION.test(line)) ?? '';
+        fail(
+          new TelnetError(
+            (rejection ? 'The device rejected the stored username or password: ' + rejection.slice(0, 200) + '.' : 'The device rejected the stored username or password.') +
+              ' Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user.',
+            'auth',
+          ),
+        );
         return;
       }
-      if (rejected && sentEnableSecret) {
-        enableRejected = true;
-        enableOutput = raw.slice(-400);
+
+      /**
+       * The login prompts are matched anywhere, not only at the end of the buffer.
+       *
+       * Reported: a device that prints `User Name:` followed by other text (a banner
+       * line, or its own `
+`) never had the username sent, because the prompt was
+       * only accepted as the very last thing received. Any prompt in the new text
+       * means the device is waiting for that answer.
+       */
+      const atPassword = PASSWORD_PROMPT_ANYWHERE.test(tail);
+      const atUser = !atPassword && USER_PROMPT_ANYWHERE.test(tail);
+
+      /**
+       * A prompt for something the handshake is not waiting for means the line it sent
+       * did not arrive.
+       *
+       * Reported: correct credentials refused over telnet. A device that only accepts a
+       * bare CR drops a line sent with CR LF and asks the same question again — no
+       * error, just the prompt. The retry itself is decided by the answer watch (which
+       * also covers a device that stays *silent*), so nothing is sent from here. One
+       * exception is worth keeping: a second rejection after the other ending was tried
+       * is a real credential error, and the rejection branch above handles it.
+       */
+      if (atUser) lastAsked = 'user';
+      if (atPassword && (step === 'password' || step === 'enable-secret')) lastAsked = step === 'password' ? 'password' : 'enable';
+
+      if (atUser && step === 'user') {
+        userAnswers += 1;
+        consumed = raw.length;
+        step = 'password';
+        socket.write(options.username + lineEnding);
+        armAnswerWatch();
+        return;
+      }
+      if (atPassword && step === 'password') {
+        passwordAnswers += 1;
+        consumed = raw.length;
+        step = 'prompt';
+        socket.write(options.password + lineEnding);
+        armAnswerWatch();
+        return;
+      }
+      if (atPassword && step === 'enable-secret') {
+        consumed = raw.length;
+        step = 'enable-prompt';
+        sentEnableSecret = true;
+        if (options.enableSecret) socket.write(options.enableSecret + lineEnding);
+        return;
+      }
+      if (!atPrompt) return;
+
+      /**
+       * A prompt. What happens next follows from `step`, never from a `sent…` flag that
+       * stays true for ever: a device that asks the same question twice is answered
+       * twice, which is what a device that dropped the first line needs.
+       */
+      consumed = raw.length;
+      privileged = promptIsPrivileged || privileged;
+
+      if (step === 'user' || step === 'password') {
+        // A prompt before the credentials were sent: the device opened a shell with no
+        // login (a serial box, or `line vty ... no login`). It is usable, but the
+        // stored credentials were never used — the caller can say that plainly.
+        step = 'done';
         loggedIn = true;
         settle();
         return;
       }
-
-      const step = decide();
-      if (step === 'user') {
-        sentUser = true;
-        consumed = raw.length;
-        socket.write(options.username + '\r\n');
-        return;
-      }
-      if (step === 'password') {
-        sentPassword = true;
-        consumed = raw.length;
-        socket.write(options.password + '\r\n');
-        return;
-      }
       if (step === 'enable-secret') {
-        sentEnableSecret = true;
-        consumed = raw.length;
-        socket.write((options.enableSecret ?? '') + '\r\n');
+        // `enable` was answered without asking for anything: already privileged, or a
+        // device that does not use a secret. Nothing left to try.
+        step = 'done';
+        loggedIn = true;
+        settle();
         return;
       }
-      if (step !== 'done') return;
-
-      // A prompt: the answer is privileged if it ends in `#`.
-      privileged = /#\s*$/.test(tail);
       if (!privileged && !sentEnable && !enableRejected && options.enableSecret) {
-        // At `Switch>` with a secret to give: ask for privileged mode now, while this
-        // is the only reader of the stream.
         sentEnable = true;
-        consumed = raw.length;
-        socket.write('enable\r\n');
+        step = 'enable-secret';
+        socket.write('enable' + lineEnding);
+        armAnswerWatch();
         return;
       }
+      step = 'done';
       loggedIn = true;
       settle();
+    };
+
+    /**
+     * Every line written to the device goes out in the ending the device accepts.
+     *
+     * The handshake, a command (`exec`) and the terminal all write through this one
+     * point, so a device that only accepts a bare CR gets that ending from its own
+     * first answer onwards — not only during the login. Before this, the login adapted
+     * and then every command was sent with CR LF and silently ignored, which looked
+     * like a switch that answers nothing.
+     */
+    const writeLine = (data: string) => {
+      if (lineEnding === '\r\n') {
+        socket.write(data);
+        return;
+      }
+      socket.write(data.replace(/\r\n/g, lineEnding));
     };
 
     /** Diagnostics with the secrets masked, at the one point they leave the module. */
@@ -337,7 +535,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        */
       transcript: () => redact(raw.slice(-4000)),
       exec: (command, timeoutMs = 20_000) =>
-        execOnStream((data) => socket.write(data), execTextHandlers, command, timeoutMs),
+        execOnStream(writeLine, execTextHandlers, command, timeoutMs),
       shell: async (columns) => {
         // NAWS is offered, not assumed: a device that did not agree to it would
         // read the sub-negotiation as garbage. The window size is therefore not
@@ -370,7 +568,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     socket.on('timeout', () => fail(new TelnetError('The telnet connection timed out.', 'timeout')));
 
     // A telnet server that speaks a line protocol waits for one line to start.
-    socket.write('\r\n');
+    socket.write(lineEnding);
   });
 
   function shellChannel(

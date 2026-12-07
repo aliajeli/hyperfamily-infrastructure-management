@@ -56,6 +56,18 @@ function startTelnetSwitch(options = {}) {
 
     const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
 
+    /**
+     * A device that only accepts a bare CR.
+     *
+     * Reported: a password stored correctly is still refused over telnet. One cause is
+     * mechanical — an old image or a serial-to-Ethernet box treats `\r\n` as an empty
+     * line and never delivers the credential, then prints its prompt again, which a
+     * client reads as a rejection. `options.lineEndingOnly` reproduces that: anything
+     * but the ending it wants is dropped, exactly as the device drops it.
+     */
+    const requiredEnding = options.lineEndingOnly ?? '';
+    const endingHere = (index) => (pending[index] === '\r' && pending[index + 1] === '\n' ? '\r\n' : pending[index]);
+
     socket.on('data', (chunk) => {
       // Ignore negotiation replies from the client.
       let text = '';
@@ -68,6 +80,23 @@ function startTelnetSwitch(options = {}) {
         text += String.fromCharCode(byte);
       }
       pending += text;
+      if (requiredEnding) {
+        // Drop every line whose ending is not the one this device speaks.
+        for (;;) {
+          const terminator = pending.search(/\r\n|\n|\r/);
+          if (terminator === -1) break;
+          const ending = endingHere(terminator);
+          const length = ending === '\r\n' ? 2 : 1;
+          const candidate = pending.slice(0, terminator).trim();
+          pending = pending.slice(terminator + length);
+          if (ending !== requiredEnding) continue;
+          if (candidate) handle(candidate);
+          else if (!awaitingUser && !awaitingPassword && !awaitingEnable) {
+            socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
+          }
+        }
+        return;
+      }
       let newline = pending.search(/\r\n|\n|\r/);
       while (newline !== -1) {
         const line = pending.slice(0, newline).trim();

@@ -1381,6 +1381,41 @@ recursive copy for a delta base. `tests/update-download-parallel.test.cjs` (8 te
 Baseline after this round: `npm test` **325 tests, 324 pass, 0 fail, 1 skipped**; HTTP
 3/3; both type checks clean; `theme:build` succeeds.
 
+## 6t. Round of two reports (1.1.8, sixth review)
+
+**Telnet still refusing correct credentials** (`switch-manager/telnet.client.ts`) — three
+causes, each with its own trap:
+
+1. A device that only accepts a bare CR drops every CR LF line and reprints its prompt.
+   The handshake now treats "asked the same question again" as a dropped line, switches
+   ending once, resends, and remembers the ending in `lineEndingByHost` so later commands
+   use it. `exec` writes through `writeLine`, so the adaptation is not login-only.
+2. A device that stays *silent* produces no event at all (the prompt may have been
+   swallowed by the consumed cursor), so an **answer watch** fires 2.5 s after each write,
+   retries with the other ending, re-arms, and after that reports a silent device as a
+   timeout — never as a bad password.
+3. `PROMPT_LINE` is matched as a line and only the last one counts (`#` vs `>`), the login
+   prompts are matched anywhere in the new text, and `REJECTION` is classified before the
+   prompt so `% Login invalid` cannot be read as a prompt. State is `step`-based
+   (`user | password | prompt | enable-secret | enable-prompt | done`), so a repeated
+   prompt is answered instead of being mistaken for success.
+
+Tests: `tests/telnet-transport.test.cjs` is **9**; #8 is a hand-written silent bare-CR
+server, because that failure mode is silence.
+
+**IP per port is part of "Read device"** — `SwitchManagerService.probe` calls
+`SwitchIpBindingsService.resolveQuietly(deviceId)` after the port/MAC rows are stored (they
+are what tie an address to a port), returns `addresses: {method, observed, matched, message}`
+in the probe result, and never fails the read. `listInterfaces` joins `switch_ip_bindings`
+per interface, the port map prints the first address under the port number, and the port
+details list all of them. The separate card on the old ports page is removed; the method and
+subnet moved into the switch's **SNMP and FTP** card. `SwitchManagerService` now takes
+`SwitchIpBindingsService` in its constructor, so both unit-test fixtures construct it with
+`new SwitchIpBindingsService(db)`.
+
+Baseline: `npm test` **327 tests, 326 pass, 0 fail, 1 skipped**; HTTP 3/3; type checks and
+`theme:build` clean.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.
