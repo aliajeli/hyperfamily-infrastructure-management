@@ -418,44 +418,68 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       </div>
 
       {/* --------------------------------------------------------- selection bar */}
-      {selectedEntries.length > 0 && (
-        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-[11px] backdrop-blur">
-          <span className="flex items-center gap-1.5">
-            <IconCircleDot className="size-3.5 text-primary" />
-            <strong>{selectedEntries.length}</strong> port{selectedEntries.length === 1 ? '' : 's'} selected
-            <span className="text-muted-foreground">
-              ({selectedEntries.slice(0, 6).map((entry) => entry.interfaceName).join(', ')}
-              {selectedEntries.length > 6 ? ', …' : ''})
-            </span>
-          </span>
-          <div className="flex items-center gap-1">
-            <Button size="xs" variant="outline" onClick={() => setDialogAction('enable')} disabled={!capabilities.portEnable}>
-              Enable
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => setDialogAction('disable')} disabled={!capabilities.portDisable}>
-              Disable
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => setDialogAction('vlan')} disabled={!capabilities.vlans}>
-              VLAN
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => setSelection(clearSelection())}>
-              <IconX className="size-3.5" /> Clear
-            </Button>
+      {/*
+        The bar takes the width of the tab strip and everything under it, not the
+        width of the page: it appears inside the tabbed block so the tabs stay where
+        they are and only the content below them moves. It is reserved rather than
+        added when the first port is selected, so selecting a port does not jump the
+        tabs down the page.
+      */}
+      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabId)}>
+        <div className="flex items-start gap-2">
+          <TabsList className="flex-wrap">
+            {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
+              <TabsTrigger key={id} value={id}>
+                {TAB_LABELS[id]}
+                {id === 'activity' && activity.length > 0 && (
+                  <span className="ml-1 rounded bg-secondary px-1 text-[9px] text-muted-foreground">{activity.length}</span>
+                )}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+
+          <div
+            className={cn(
+              'flex min-h-8 flex-1 items-center justify-end gap-2 rounded-lg border px-2 py-0.5 text-[11px] transition-colors',
+              selectedEntries.length > 0
+                ? 'border-primary/40 bg-primary/10'
+                : 'border-transparent bg-transparent text-transparent',
+            )}
+            aria-live="polite"
+          >
+            {selectedEntries.length > 0 ? (
+              <>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <IconCircleDot className="size-3.5 shrink-0 text-primary" />
+                  <strong>{selectedEntries.length}</strong>
+                  <span className="whitespace-nowrap">port{selectedEntries.length === 1 ? '' : 's'} selected</span>
+                  <span className="truncate text-muted-foreground">
+                    ({selectedEntries.slice(0, 6).map((entry) => entry.interfaceName).join(', ')}
+                    {selectedEntries.length > 6 ? ', …' : ''})
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button size="xs" variant="outline" onClick={() => setDialogAction('enable')} disabled={!capabilities.portEnable}>
+                    Enable
+                  </Button>
+                  <Button size="xs" variant="outline" onClick={() => setDialogAction('disable')} disabled={!capabilities.portDisable}>
+                    Disable
+                  </Button>
+                  <Button size="xs" variant="outline" onClick={() => setDialogAction('vlan')} disabled={!capabilities.vlans}>
+                    VLAN
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setSelection(clearSelection())}>
+                    <IconX className="size-3.5" /> Clear
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <span aria-hidden className="whitespace-nowrap px-1">
+                no ports selected
+              </span>
+            )}
           </div>
         </div>
-      )}
-
-      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabId)}>
-        <TabsList className="flex-wrap">
-          {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
-            <TabsTrigger key={id} value={id}>
-              {TAB_LABELS[id]}
-              {id === 'activity' && activity.length > 0 && (
-                <span className="ml-1 rounded bg-secondary px-1 text-[9px] text-muted-foreground">{activity.length}</span>
-              )}
-            </TabsTrigger>
-          ))}
-        </TabsList>
 
         {/* --------------------------------------------------------- port map */}
         <TabsContent value="port-map" className="mt-2">

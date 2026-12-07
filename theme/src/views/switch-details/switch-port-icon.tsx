@@ -7,21 +7,30 @@ import { cn } from '@/lib/utils';
  * bottom detail line and the eight contact pins. Only the fills are data, and each
  * one carries a single fact:
  *
- *   - the **whole face** of the socket is the port's **VLAN** colour;
  *   - the **jack opening** is the **link state** — online, offline, disabled,
  *     unknown;
+ *   - the **socket face** is metal, or the selection blue when the port is
+ *     selected; the VLAN is **not** drawn here any more, it belongs to the number
+ *     the map prints outside the socket (see `port-map.tsx`);
  *   - the **number** is printed by the map above or below the socket, never inside
  *     the drawing, because it stays upright on the bottom row where the socket is
  *     upside down.
  *
  * `flipped` turns this socket 180°, which is how the operator's vector relates to
  * the intended orientation on both rows.
+ *
+ * The viewBox is cropped to the drawing itself (17 30 126 100) instead of the whole
+ * 160 × 160 canvas the vector arrived on: the empty margin around the socket was
+ * being paid for out of the column width, so cropping it makes every port bigger
+ * without asking the page for a single extra pixel of width. The drawing's own
+ * centre is still (80, 80), which is why the rotation centre did not move.
  */
 
 export type PortLinkState = 'up' | 'down' | 'disabled' | 'unknown';
 
 /**
- * The VLAN palette, in hex, because SVG fills need a colour and not a class.
+ * The VLAN palette, in hex, because SVG fills and inline text colours need a
+ * colour and not a class.
  *
  * Fixed and cyclical: a VLAN keeps its colour across reloads, and two VLANs on one
  * switch never share a slot until the palette runs out. The first entry is the
@@ -38,8 +47,11 @@ export const VLAN_COLORS = [
   '#84CC16', // lime
 ] as const;
 
-/** No VLAN reported: the vector's own body colour, greyed. */
+/** The socket's own metal when a port has no VLAN colour of its own. */
 export const NEUTRAL_RING = '#94A3B8';
+
+/** The socket face of a selected port: blue, because that is the selection colour. */
+export const SELECTED_FACE = '#2563EB';
 
 /**
  * The opening per link state.
@@ -57,8 +69,8 @@ const OPENING: Record<PortLinkState, { fill: string; pins: number }> = {
 
 type Props = {
   state: PortLinkState;
-  /** The port's VLAN colour, filling the whole face; neutral when it has none. */
-  vlanColor?: string | null;
+  /** Selected ports are filled blue, the operator's selection colour. */
+  selected?: boolean;
   /** Turned 180° — the operator's vector is upside down as supplied. */
   flipped?: boolean;
   size?: number | string;
@@ -74,12 +86,13 @@ const OPENING_PATH = 'M38 49H122V65H127V82H122V97H105V111H55V97H38V82H33V65H38V4
 const DETAIL = 'M45 89H61V103H99V89H115';
 const PINS = [49, 58, 67, 76, 85, 94, 103, 112];
 
-export function SwitchPortIcon({ state, vlanColor, flipped = false, size, className, title }: Props) {
-  const face = vlanColor || NEUTRAL_RING;
+export function SwitchPortIcon({ state, selected = false, flipped = false, size, className, title }: Props) {
+  const face = selected ? SELECTED_FACE : NEUTRAL_RING;
+  const bodyStroke = selected ? '#1E40AF' : '#414952';
   const opening = OPENING[state];
   return (
     <svg
-      viewBox="0 0 160 160"
+      viewBox="17 30 126 100"
       width={size ?? '100%'}
       height={size}
       className={cn('block', className)}
@@ -87,8 +100,8 @@ export function SwitchPortIcon({ state, vlanColor, flipped = false, size, classN
       aria-label={title ?? 'Switch port'}
     >
       <g transform={flipped ? 'rotate(180 80 80)' : undefined}>
-        {/* Body: the port's VLAN, filling the whole face. */}
-        <path d={BODY} fill={face} stroke="#414952" strokeWidth="3" />
+        {/* Body: the socket's metal, or the selection blue. */}
+        <path d={BODY} fill={face} stroke={bodyStroke} strokeWidth="3" />
         <path d={FACE} fill={face} stroke="#89949E" strokeWidth="2" />
         {/* Opening: the link state. */}
         <path d={OPENING_PATH} fill={opening.fill} stroke="#414952" strokeWidth="2" strokeLinejoin="round" />

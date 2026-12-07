@@ -17,6 +17,11 @@ import { NEUTRAL_RING, SwitchPortIcon, VLAN_COLORS, type PortLinkState } from '.
  * Every group is drawn with the same socket width, measured once from the widest
  * group, so opening a second group does not silently change the size of the ports in
  * the first one.
+ *
+ * Two colours are in play and they mean different things: the **number** carries the
+ * port's VLAN colour, and the **socket face** is metal until the port is selected,
+ * when it turns selection blue. The colour belongs to the VLAN — the socket belongs
+ * to the selection, which is the only thing the operator changes by clicking.
  */
 
 export type PortGroup = {
@@ -132,6 +137,7 @@ function PortSocket({
   onContextMenu,
 }: {
   entry: ManagedInterface;
+  /** The port's VLAN colour, painted on the number outside the socket. */
   vlanColor: string | null;
   selection: Selection;
   order: string[];
@@ -146,9 +152,12 @@ function PortSocket({
   const label = (
     <span
       className={cn(
-        'block w-full truncate text-center font-mono text-[10px] leading-none',
-        state === 'up' ? 'text-success' : 'text-muted-foreground',
+        'block w-full truncate text-center font-mono text-[11px] font-semibold leading-none',
+        // A port with no VLAN of its own keeps the muted text colour rather than
+        // borrowing a palette slot it does not have.
+        !vlanColor && (state === 'up' ? 'text-success' : 'text-muted-foreground'),
       )}
+      style={vlanColor ? { color: vlanColor } : undefined}
     >
       {portLabelOf(entry.interfaceName)}
     </span>
@@ -172,8 +181,10 @@ function PortSocket({
         'Right-click for actions and details',
       ].join(' · ')}
       className={cn(
-        'group flex min-w-0 flex-col items-center gap-0.5 rounded transition-colors',
-        isSelected && 'bg-primary/20 ring-1 ring-primary',
+        'group flex min-w-0 flex-col items-center gap-0.5 rounded-sm transition-colors',
+        // The selection is read off the socket itself, so the cell needs no frame
+        // of its own: a ring around the button only added a second outline.
+        isSelected && 'bg-primary/5',
       )}
       onClick={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
       onDoubleClick={() => undefined}
@@ -186,7 +197,7 @@ function PortSocket({
       {!labelBelow && label}
       <SwitchPortIcon
         state={state}
-        vlanColor={vlanColor}
+        selected={isSelected}
         flipped={flipped}
         title={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}`}
       />
@@ -237,7 +248,7 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
           {legend.map((entry) => (
             <span key={entry.state} className="flex items-center gap-1.5">
               <span className="size-4">
-                <SwitchPortIcon state={entry.state} vlanColor={NEUTRAL_RING} />
+                <SwitchPortIcon state={entry.state} />
               </span>
               {entry.label}
             </span>
@@ -248,8 +259,8 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
         </span>
       </div>
 
-      {/* The VLAN key: the colour is only useful if the number it stands for is
-          written next to it, and this is where an operator looks for it. */}
+      {/* The VLAN key: the colour stands in front of the number it is painted on,
+          so the two are read together. */}
       {vlanLegend.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 rounded border border-border bg-secondary/20 px-2 py-1">
           <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">VLAN</span>
@@ -339,9 +350,10 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
         );
       })}
       <p className="text-[10px] text-muted-foreground">
-        The socket is the port; its colour is the port&apos;s VLAN (see the key above) and its opening is whether the
-        port is online. The number is above the top row and below the bottom row. Click to select · Ctrl-click to add ·
-        Shift-click for a range · right-click for actions and <span className="text-foreground">View details</span>.
+        The number is the port and its colour is its VLAN (see the key above); the socket is drawn blue while the port is
+        selected, and its opening is whether the port is online. The number is above the top row and below the bottom
+        row. Click to select · Ctrl-click to add · Shift-click for a range · right-click for actions and{' '}
+        <span className="text-foreground">View details</span>.
       </p>
     </div>
   );
