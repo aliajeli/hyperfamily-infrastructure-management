@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -134,6 +134,17 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
   const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
+  /**
+   * The width the tab strip would have if nobody ever selected a port.
+   *
+   * The selection bar shares the strip's row, so a bar that grows takes width away
+   * from the tabs and wraps them onto a second line — the page would grow exactly
+   * when an operator selects a port, which is the one thing this round is about. The
+   * bar is therefore capped at the strip's own natural width and scrolls inside
+   * itself beyond that. Zero means "not measured yet" and leaves the bar free.
+   */
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const [barMaxWidth, setBarMaxWidth] = useState(0);
 
   const load = useCallback(async () => {
     setError('');
@@ -162,6 +173,16 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const element = tabStripRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setBarMaxWidth(element.offsetWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'mac-table') return;
@@ -427,7 +448,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       */}
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabId)}>
         <div className="flex items-stretch gap-2">
-          <TabsList className="flex-wrap">
+          <div ref={tabStripRef} className="shrink-0">
+            <TabsList className="flex-wrap">
             {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
               <TabsTrigger key={id} value={id}>
                 {TAB_LABELS[id]}
@@ -436,25 +458,27 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                 )}
               </TabsTrigger>
             ))}
-          </TabsList>
+            </TabsList>
+          </div>
 
           <div
             className={cn(
               // Same height as the tab strip (h-9), so the two pieces sit level and
               // the row is exactly one strip tall whether or not ports are selected.
-              'flex h-9 min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden rounded-md border px-2 text-[11px] transition-colors',
+              'flex h-9 min-w-0 flex-1 items-center justify-end gap-2 overflow-x-auto rounded-md border px-2 text-[11px] transition-colors',
               selectedEntries.length > 0
                 ? 'border-primary/40 bg-primary/10'
                 : 'border-transparent bg-transparent text-transparent',
             )}
+            style={barMaxWidth ? { maxWidth: barMaxWidth } : undefined}
             aria-live="polite"
           >
             {selectedEntries.length > 0 ? (
               <>
-                <span className="flex min-w-0 items-center gap-1.5">
+                <span className="flex min-w-0 shrink items-center gap-1.5">
                   <IconCircleDot className="size-3.5 shrink-0 text-primary" />
-                  <strong>{selectedEntries.length}</strong>
-                  <span className="whitespace-nowrap">port{selectedEntries.length === 1 ? '' : 's'} selected</span>
+                  <strong className="shrink-0">{selectedEntries.length}</strong>
+                  <span className="shrink-0 whitespace-nowrap">port{selectedEntries.length === 1 ? '' : 's'} selected</span>
                   <span className="truncate text-muted-foreground">
                     ({selectedEntries.slice(0, 6).map((entry) => entry.interfaceName).join(', ')}
                     {selectedEntries.length > 6 ? ', …' : ''})
@@ -1376,7 +1400,7 @@ function SettingsTab({
         </CardContent>
       </Card>
 
-      <Card className="lg:col-span-2">
+      <Card>
         <CardHeader>
           <div>
             <CardTitle className="text-sm">Capabilities</CardTitle>
@@ -1406,17 +1430,17 @@ function SettingsTab({
             </div>
           )}
           <div className="flex flex-wrap gap-1">
-          {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
-            <span
-              key={name}
-              className={cn(
-                'rounded-full border px-2 py-0.5 text-[10px]',
-                supported ? 'border-success/30 bg-success/10 text-success' : 'border-border text-muted-foreground',
-              )}
-            >
-              {name}
-            </span>
-          ))}
+            {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
+              <span
+                key={name}
+                className={cn(
+                  'rounded-full border px-2 py-0.5 text-[10px]',
+                  supported ? 'border-success/30 bg-success/10 text-success' : 'border-border text-muted-foreground',
+                )}
+              >
+                {name}
+              </span>
+            ))}
           </div>
           {detail.capabilities.detectedAt && (
             <span className="text-[10px] text-muted-foreground">

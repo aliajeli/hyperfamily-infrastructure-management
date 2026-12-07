@@ -11,7 +11,9 @@ import { cn } from '@/lib/utils';
  *     unknown;
  *   - the **socket face** is metal, or the selection blue when the port is
  *     selected; the VLAN is **not** drawn here any more, it belongs to the number
- *     the map prints outside the socket (see `port-map.tsx`);
+ *     the map prints outside the socket (see `port-map.tsx`). Both metals are
+ *     **theme tokens** (`--socket*` in `index.css`), not hex here: the socket is a
+ *     drawing, and a drawing has to be re-mixed for a light page as well;
  *   - the **number** is printed by the map above or below the socket, never inside
  *     the drawing, because it stays upright on the bottom row where the socket is
  *     upside down.
@@ -29,29 +31,25 @@ import { cn } from '@/lib/utils';
 export type PortLinkState = 'up' | 'down' | 'disabled' | 'unknown';
 
 /**
- * The VLAN palette, in hex, because SVG fills and inline text colours need a
- * colour and not a class.
+ * The VLAN palette as CSS variables, one per slot.
  *
- * Fixed and cyclical: a VLAN keeps its colour across reloads, and two VLANs on one
- * switch never share a slot until the palette runs out. The first entry is the
- * vector's own blue.
+ * The map paints the port **number** with these, and numbers are text: a fixed hex
+ * cannot be legible on both a white card and a navy one, so each slot has a dark-theme
+ * and a light-theme value in `index.css` and the same slot keeps its identity.
  */
-export const VLAN_COLORS = [
-  '#0EA5E9', // sky
-  '#A78BFA', // violet
-  '#F59E0B', // amber
-  '#10B981', // emerald
-  '#F43F5E', // rose
-  '#22D3EE', // cyan
-  '#E879F9', // fuchsia
-  '#84CC16', // lime
+export const VLAN_COLOR_VARS = [
+  'var(--vlan-1)',
+  'var(--vlan-2)',
+  'var(--vlan-3)',
+  'var(--vlan-4)',
+  'var(--vlan-5)',
+  'var(--vlan-6)',
+  'var(--vlan-7)',
+  'var(--vlan-8)',
 ] as const;
 
-/** The socket's own metal when a port has no VLAN colour of its own. */
-export const NEUTRAL_RING = '#94A3B8';
-
-/** The socket face of a selected port: blue, because that is the selection colour. */
-export const SELECTED_FACE = '#2563EB';
+/** No VLAN reported: neutral text, which is already a themed token. */
+export const NEUTRAL_RING = 'var(--muted-foreground)';
 
 /**
  * The opening per link state.
@@ -87,9 +85,10 @@ const DETAIL = 'M45 89H61V103H99V89H115';
 const PINS = [49, 58, 67, 76, 85, 94, 103, 112];
 
 export function SwitchPortIcon({ state, selected = false, flipped = false, size, className, title }: Props) {
-  const face = selected ? SELECTED_FACE : NEUTRAL_RING;
-  const bodyStroke = selected ? '#1E40AF' : '#414952';
   const opening = OPENING[state];
+  const body = selected ? 'var(--socket-selected)' : 'var(--socket)';
+  const face = selected ? 'var(--socket-selected-face)' : 'var(--socket-face)';
+  const edge = selected ? 'var(--socket-selected-edge)' : 'var(--socket-edge)';
   return (
     <svg
       viewBox="17 30 126 100"
@@ -100,9 +99,10 @@ export function SwitchPortIcon({ state, selected = false, flipped = false, size,
       aria-label={title ?? 'Switch port'}
     >
       <g transform={flipped ? 'rotate(180 80 80)' : undefined}>
-        {/* Body: the socket's metal, or the selection blue. */}
-        <path d={BODY} fill={face} stroke={bodyStroke} strokeWidth="3" />
-        <path d={FACE} fill={face} stroke="#89949E" strokeWidth="2" />
+        {/* Body and face: themed metal, or the selection blue. The face is a touch
+            lighter than the body so the socket keeps a rim on either theme. */}
+        <path d={BODY} fill={body} stroke={edge} strokeWidth="3" />
+        <path d={FACE} fill={face} stroke={edge} strokeWidth="2" />
         {/* Opening: the link state. */}
         <path d={OPENING_PATH} fill={opening.fill} stroke="#414952" strokeWidth="2" strokeLinejoin="round" />
         {/* The detail line under the jack. */}

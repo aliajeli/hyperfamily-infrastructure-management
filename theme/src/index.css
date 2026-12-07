@@ -45,6 +45,24 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  /* The port socket. It is a drawing, not a widget, so it needs its own three
+     tokens: the metal the socket is cut from, the highlight on its face, and the
+     blue it turns when the port is selected. All three follow the theme, because a
+     metal that reads as steel on a dark page reads as a hole on a white one. */
+  --color-socket: var(--socket);
+  --color-socket-face: var(--socket-face);
+  --color-socket-edge: var(--socket-edge);
+  --color-socket-selected: var(--socket-selected);
+  --color-socket-selected-face: var(--socket-selected-face);
+  --color-socket-selected-edge: var(--socket-selected-edge);
+  --color-vlan-1: var(--vlan-1);
+  --color-vlan-2: var(--vlan-2);
+  --color-vlan-3: var(--vlan-3);
+  --color-vlan-4: var(--vlan-4);
+  --color-vlan-5: var(--vlan-5);
+  --color-vlan-6: var(--vlan-6);
+  --color-vlan-7: var(--vlan-7);
+  --color-vlan-8: var(--vlan-8);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -85,6 +103,24 @@
   --chart-3: #34d399;
   --chart-4: #fbbf24;
   --chart-5: #f87171;
+  /* Dark theme: a steel socket, darker than the card it sits on. */
+  --socket: #64748b;
+  --socket-face: #7b8ba0;
+  --socket-edge: #3b4655;
+  --socket-selected: #3b82f6;
+  --socket-selected-face: #60a5fa;
+  --socket-selected-edge: #1d4ed8;
+  /* The VLAN palette the port numbers are printed in. On a navy page the hues have
+     to be bright to be read at 11px; the light theme repeats the same eight slots in
+     a deeper shade so the number stays legible on white. */
+  --vlan-1: #38bdf8;
+  --vlan-2: #a78bfa;
+  --vlan-3: #f59e0b;
+  --vlan-4: #34d399;
+  --vlan-5: #fb7185;
+  --vlan-6: #22d3ee;
+  --vlan-7: #e879f9;
+  --vlan-8: #a3e635;
 }
 
 .light {
@@ -111,6 +147,22 @@
   --sidebar-accent: #e8f6f9;
   --sidebar-accent-foreground: #0a7189;
   --sidebar-border: #e3eaf2;
+  /* Light theme: the same socket in a cooler, darker grey so it still reads as
+     metal on white, and a deeper selection blue so the highlight is not washed out. */
+  --socket: #7c8797;
+  --socket-face: #8e9aab;
+  --socket-edge: #4a5563;
+  --socket-selected: #2563eb;
+  --socket-selected-face: #3b82f6;
+  --socket-selected-edge: #1e40af;
+  --vlan-1: #0369a1;
+  --vlan-2: #6d28d9;
+  --vlan-3: #b45309;
+  --vlan-4: #047857;
+  --vlan-5: #be123c;
+  --vlan-6: #0e7490;
+  --vlan-7: #a21caf;
+  --vlan-8: #4d7c0f;
 }
 
 @layer base {

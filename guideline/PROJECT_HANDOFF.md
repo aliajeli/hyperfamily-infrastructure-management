@@ -1197,6 +1197,13 @@ Terminal; the terminal must not open on the switch page.
   it carries the port's **VLAN colour** (muted or success when the port has no VLAN).
 - The **selected** socket is filled blue (`SwitchPortIcon selected`), and the cell gets
   `bg-primary/5`; the old ring around the tile is gone — the socket itself says it.
+- **The socket is themed, not painted with a hex.** `--socket`, `--socket-face`,
+  `--socket-edge` and the selection triple `--socket-selected*` live in `index.css` for
+  both themes; the SVG fills them with `var(...)`. The VLAN palette is `--vlan-1…8`,
+  again per theme, and it colours the **number**, not the socket.
+- **The VLAN key is clickable** (`emphasis` state inside `PortMap`): pressing a VLAN dims
+  the ports outside it (`opacity-30`) instead of selecting them, and pressing it again
+  clears the highlight. It is deliberately local to the map; nothing outside reads it.
 - The `viewBox` is cropped to the drawing (`17 30 126 100`, not `0 0 160 160`), which
   makes every socket bigger **without** widening the grid: the margin the vector
   arrived with was being paid for out of the column width. The crop is symmetric about
@@ -1213,9 +1220,20 @@ Terminal; the terminal must not open on the switch page.
 **Selection bar** (`theme/src/views/switch-details-view.tsx`)
 - The bar is **inside** `<Tabs>`, rendered as a flex row with `<TabsList>`: it spans the
   width of the tab strip and the content below it, not the whole page.
-- Its height is **reserved** (`min-h-8`, transparent text "no ports selected") so
-  selecting the first port does not push the tabs and the map down. It used to be a
-  `sticky top-0` block above `<Tabs>`, which moved everything when it appeared.
+- Its height is **reserved** (`h-9`, the tab strip's own height, transparent text "no
+  ports selected") so selecting the first port does not push the tabs and the map down.
+  It used to be a `sticky top-0` block above `<Tabs>`, which moved everything when it
+  appeared.
+- Its width is capped at the **measured natural width of the tab strip**
+  (`ResizeObserver` on the strip wrapper, `barMaxWidth`): the bar scrolls inside itself
+  (`overflow-x-auto`) instead of growing, because a growing bar steals width from
+  `TabsList` and wraps the tabs onto a second line — the page grew exactly when a port
+  was selected.
+
+**Settings tab order** (`SettingsTab` in `switch-details-view.tsx`)
+- Card order is *Device and connection* → *Capabilities* → *SNMP and FTP* in the same
+  `lg:grid-cols-2` grid, so Capabilities sits beside *Device and connection* instead of
+  spanning the full width below SNMP and FTP.
 
 **Privileged mode** (`switch-manager.service.ts`)
 - `executePreview` and the new `applyVlanChange` both open the runner with
