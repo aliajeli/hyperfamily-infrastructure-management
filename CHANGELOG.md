@@ -5,6 +5,30 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Fourth review: telnet, a wider details pop-up, and the address behind a port
+
+- **Telnet is a transport now.** A switch can be stored as `ssh` or `telnet`; the port
+  follows the protocol (22 / 23) when it is switched, and the client answers the telnet
+  negotiation instead of choking on it. SSH and telnet are presented to the rest of the
+  application as the same session, so the probe, the changes and the terminal all work
+  unchanged. Telnet carries no host key, and the settings warn that it is in clear text.
+  The login password is masked on its way into any transcript, because a telnet device
+  with echo on prints back what was typed.
+- **`enable` still comes first.** Every change enters privileged mode with the stored
+  enable secret over *either* transport and refuses to send anything if it cannot — the
+  telnet fixture proves the order (`enable`, the secret, `terminal length 0`, then the
+  work) rather than assuming it.
+- **Port details are horizontal.** The pop-up is wide and short — identity and facts on
+  the left, counters and addresses on the right — so it fits the page instead of
+  running off the bottom.
+- **The address behind a port** is now one click away: *Devices on this port* reads the
+  forwarding table on demand and lists the MAC addresses learned there. A switch never
+  reports an IP, so the pop-up says so and points at the manual note / ARP as the way to
+  turn the MAC into an address.
+- **Settings order**: *Device and connection* → *Capabilities* → *SNMP and FTP*, all in
+  the same two-column grid, so Capabilities sits under SNMP and FTP with its left edge
+  aligned to Device and connection.
+
 ### Second review of the map: the colour now marks the number, the blue marks the selection
 
 Four more points from the operator:

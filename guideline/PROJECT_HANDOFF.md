@@ -1217,6 +1217,31 @@ Terminal; the terminal must not open on the switch page.
   details" used to show the first port of a Ctrl-built selection instead of the one
   right-clicked. It also opens at the real pointer position (it was `{x:0,y:0}`).
 
+**Transports** (`transport.ts`, `telnet.client.ts`, migration `0017_switch_telnet.sql`)
+- `device_credentials.protocol` is `ssh` or `telnet`. The 0011 check constraint only
+  allowed `ssh`; SQLite cannot alter a check in place, so 0017 rebuilds the table and
+  copies the rows. **Do not add `PRAGMA foreign_keys = OFF`** to that migration: the
+  runner executes each file inside a transaction, where the pragma is a no-op and the
+  DROP then fails with a foreign-key error. Renaming the new table into place is what
+  keeps the references intact.
+- `openTransport()` returns the same `{ exec, shell, close }` shape for both protocols,
+  so the probe, both change paths (`openStoredSession`) and the terminal never branch on
+  protocol. Telnet sessions expose `privilegedOnConnect` and a masked `transcript()`.
+- `telnet.client.ts` implements IAC negotiation (WILL/DO answered, unsupported options
+  refused), `Username:`/`Password:` login, command collection up to the CLI prompt (with
+  a 1.5 s echo fallback for a server with echo off), and masks the password in every
+  transcript. `enterEnableMode` is transport-agnostic and is used unchanged.
+- Tests: `tests/telnet-transport.test.cjs` against `tests/support/mock-telnet-server.cjs`
+  (4 tests: login + command, rejected password, enable step order, wrong secret).
+- SSH keeps host-key pinning; telnet has none, and the settings say so.
+
+**Port details and per-port addresses** (`switch-details/port-details.tsx`)
+- `PortDetailsDialog` is `max-w-3xl` with a two-column body (`md:grid-cols-2`): facts on
+  the left, counters + *Devices on this port* + actions on the right.
+- *Devices on this port* calls `macTable(deviceId, { interfaceName, limit: 5000 })` on
+  demand and lists MACs. There is no IP on a switch's forwarding table, so the pop-up
+  says so and points at the manual note / an ARP lease instead of inventing one.
+
 **Selection bar** (`theme/src/views/switch-details-view.tsx`)
 - The bar is **inside** `<Tabs>`, rendered as a flex row with `<TabsList>`: it spans the
   width of the tab strip and the content below it, not the whole page.
@@ -1231,9 +1256,9 @@ Terminal; the terminal must not open on the switch page.
   was selected.
 
 **Settings tab order** (`SettingsTab` in `switch-details-view.tsx`)
-- Card order is *Device and connection* → *Capabilities* → *SNMP and FTP* in the same
-  `lg:grid-cols-2` grid, so Capabilities sits beside *Device and connection* instead of
-  spanning the full width below SNMP and FTP.
+- Card order is *Device and connection* → *SNMP and FTP* → *Capabilities* in the same
+  `lg:grid-cols-2` grid: Capabilities is the third card, i.e. **under** SNMP and FTP, and
+  its left edge lines up with *Device and connection* (it used to span the full width).
 
 **Privileged mode** (`switch-manager.service.ts`)
 - `executePreview` and the new `applyVlanChange` both open the runner with

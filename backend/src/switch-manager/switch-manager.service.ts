@@ -26,6 +26,7 @@ import {
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type ExecResult, type SshSession, openSshSession } from './ssh.client';
 import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
+import { DEFAULT_PORTS, normaliseProtocol, openTransport, type CliSession } from './transport';
 
 type Input = Record<string, unknown>;
 
@@ -728,12 +729,25 @@ export class SwitchManagerService {
     const vendor = input.vendor === undefined ? existing?.vendor ?? 'auto' : String(input.vendor);
     if (!(SWITCH_VENDOR_IDS as readonly string[]).includes(vendor)) throw new BadRequestException('Unknown vendor.');
 
-    const protocol = input.protocol === undefined ? 'ssh' : String(input.protocol);
-    if (protocol !== 'ssh') {
-      throw new BadRequestException('Only SSH is supported for switch connections in this build.');
+    // SSH or telnet. Both are driven through the same session object, so the rest of
+    // this file does not care which one answered; see `transport.ts`.
+    const protocol = input.protocol === undefined ? existing?.protocol ?? 'ssh' : String(input.protocol).toLowerCase();
+    if (protocol !== 'ssh' && protocol !== 'telnet') {
+      throw new BadRequestException('protocol must be ssh or telnet.');
     }
 
-    const sshPort = input.sshPort === undefined ? existing?.ssh_port ?? 22 : Number(input.sshPort);
+    /**
+     * The stored port follows the protocol when the operator changed the protocol and
+     * did not name a port: keeping 22 for telnet would connect to the SSH listener or
+     * to nothing at all. An explicitly supplied port always wins.
+     */
+    const protocolChanged = Boolean(existing && existing.protocol !== protocol);
+    const sshPort =
+      input.sshPort === undefined
+        ? protocolChanged || !existing
+          ? DEFAULT_PORTS[protocol]
+          : existing.ssh_port
+        : Number(input.sshPort);
     if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
       throw new BadRequestException('sshPort must be between 1 and 65535.');
     }
@@ -844,7 +858,7 @@ export class SwitchManagerService {
   /* ---------------------------------------------------------------- probe */
 
   private credentialsFor(deviceId: string): {
-    target: { host: string; port: number; username: string; password: string };
+    target: { host: string; port: number; username: string; password: string; protocol: string };
     vendor: string;
     execMode: ExecMode;
     enableSecret: string;
@@ -863,7 +877,13 @@ export class SwitchManagerService {
     const storedMode = String((row as { exec_mode?: string }).exec_mode ?? 'auto');
     const execMode: ExecMode = storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
     return {
-      target: { host: device.management_ip, port: row.ssh_port, username: row.username, password },
+      target: {
+        host: device.management_ip,
+        port: row.ssh_port,
+        username: row.username,
+        password,
+        protocol: normaliseProtocol(row.protocol),
+      },
       // The privileged-mode secret, decrypted only for the duration of a session.
       enableSecret: enableSecretOf(row),
       vendor: row.vendor,
@@ -879,20 +899,23 @@ export class SwitchManagerService {
     run: (session: RunnerSession, adapter: Adapter) => Promise<T>,
   ): Promise<{ value: T; diagnostics: SessionDiagnostics }> {
     const credentials = this.credentialsFor(deviceId);
-    let session: SshSession;
+    let session: CliSession;
     try {
-      session = await openSshSession({
-        ...credentials.target,
-        hostKey: credentials.hostKey,
-        allowFirstUse,
-        readyTimeoutMs: 15_000,
-      });
+      session = (
+        await openTransport(
+          { ...credentials.target, hostKey: credentials.hostKey },
+          { allowFirstUse, readyTimeoutMs: 15_000 },
+        )
+      ).session;
     } catch (error) {
       this.recordConnectionFailure(deviceId, error);
       throw error;
     }
 
-    if (!credentials.hostKey && session.hostKey) {
+    // Telnet has no host key, so there is nothing to pin; the branch is skipped by
+    // the protocol itself rather than by a null check that would also hide an SSH
+    // device that presented no key.
+    if (credentials.target.protocol !== 'telnet' && !credentials.hostKey && session.hostKey) {
       // Trust on first use: the key is pinned now, and any other key is refused
       // from this point on.
       this.db.connection
@@ -1667,19 +1690,7 @@ export class SwitchManagerService {
     let verified = false;
 
     const run = async () => {
-      const rawSession = await openSshSession({
-        host: device.management_ip,
-        port: credentials.ssh_port,
-        username: credentials.username,
-        password: openSecret({
-          ciphertext: credentials.password_ciphertext,
-          iv: credentials.password_iv,
-          tag: credentials.password_tag,
-        }),
-        hostKey: credentials.host_key_base64 ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 } : null,
-        allowFirstUse: !credentials.host_key_base64,
-        readyTimeoutMs: 15_000,
-      });
+      const rawSession = await this.openStoredSession(deviceId, credentials, !credentials.host_key_base64);
       const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
       const runner = await openDeviceRunner(
         rawSession,
@@ -2025,6 +2036,44 @@ export class SwitchManagerService {
     }
   }
 
+  /**
+   * Open whichever transport this credential is stored for.
+   *
+   * Both change paths (ports and VLANs) used to build an SSH session inline, so
+   * adding telnet meant finding every copy. There is one copy now: the protocol is
+   * read from the row and the session comes back as the same object either way.
+   */
+  private async openStoredSession(
+    deviceId: string,
+    credentials: {
+      ssh_port: number; username: string; protocol?: string;
+      password_ciphertext: string; password_iv: string; password_tag: string;
+      host_key_base64: string; host_key_algorithm: string;
+    },
+    allowFirstUse: boolean,
+  ): Promise<CliSession> {
+    const device = this.requireSwitch(deviceId);
+    return (
+      await openTransport(
+        {
+          host: device.management_ip,
+          port: credentials.ssh_port,
+          username: credentials.username,
+          password: openSecret({
+            ciphertext: credentials.password_ciphertext,
+            iv: credentials.password_iv,
+            tag: credentials.password_tag,
+          }),
+          protocol: normaliseProtocol(credentials.protocol),
+          hostKey: credentials.host_key_base64
+            ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 }
+            : null,
+        },
+        { allowFirstUse },
+      )
+    ).session;
+  }
+
   async executePreview(previewId: string, actorId: string, clientIp: string) {
     const entry = this.previews.get(previewId);
     if (!entry) {
@@ -2050,19 +2099,7 @@ export class SwitchManagerService {
     const startedAt = new Date().toISOString();
 
     const run = async () => {
-      const rawSession = await openSshSession({
-        host: device.management_ip,
-        port: credentials.ssh_port,
-        username: credentials.username,
-        password: openSecret({
-          ciphertext: credentials.password_ciphertext,
-          iv: credentials.password_iv,
-          tag: credentials.password_tag,
-        }),
-        hostKey: credentials.host_key_base64 ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 } : null,
-        allowFirstUse: !credentials.host_key_base64,
-        readyTimeoutMs: 15_000,
-      });
+      const rawSession = await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
 
       // The same transport decision the probe made. A device without an exec
       // channel must be changeable too, so an operation never talks to the raw

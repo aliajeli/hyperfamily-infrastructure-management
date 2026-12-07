@@ -3,7 +3,7 @@ import { IconActivity, IconLoader2, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { api, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
+import { api, type MacEntry, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -61,7 +61,13 @@ export function PortDetailsDialog({
 }: Props & { open: boolean }) {
   return (
     <Dialog open={open && Boolean(entry)} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-w-lg">
+      {/*
+        Reported: the pop-up was a tall column that did not fit the page. It is laid
+        out across now — identity and facts on the left, counters on the right — so it
+        is wide and short instead of narrow and long, and the body scrolls instead of
+        the page growing behind it.
+      */}
+      <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle className="text-sm">Port details</DialogTitle>
           <DialogDescription className="text-[11px]">
@@ -80,6 +86,9 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
   const [live, setLive] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** Addresses the switch has learned on this port, read on demand from its MAC table. */
+  const [addresses, setAddresses] = useState<MacEntry[]>([]);
+  const [addressState, setAddressState] = useState<'idle' | 'loading' | 'done'>('idle');
 
   useEffect(() => {
     setCounters(null);
@@ -92,6 +101,28 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
       .then((rows) => setCounters(rows[0] ?? null))
       .catch(() => setCounters(null));
   }, [deviceId, entry]);
+
+  /**
+   * Which address is behind this port.
+   *
+   * This is the one question the map could not answer: the MAC table knows it, but
+   * only as `port → MAC`, and an operator thinks in IP addresses. The read is on
+   * demand because it costs a device round trip, and only the rows for this port are
+   * kept. An IP is shown only when it was learned some other way (a stored manual
+   * note); the switch itself never reports one, and inventing it would be a lie.
+   */
+  const readAddresses = async () => {
+    if (!entry) return;
+    setAddressState('loading');
+    try {
+      const rows = await api.switchManager.macTable(deviceId, { limit: 5000, interfaceName: entry.interfaceName });
+      setAddresses(rows);
+    } catch {
+      setAddresses([]);
+    } finally {
+      setAddressState('done');
+    }
+  };
 
   if (!entry) {
     return (
@@ -134,7 +165,7 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
   };
 
   return (
-    <aside className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+    <div className="flex flex-col gap-2">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="truncate font-mono text-sm font-semibold">{entry.interfaceName}</p>
@@ -145,6 +176,8 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         </button>
       </div>
 
+      <div className="grid gap-3 md:grid-cols-2">
+      <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-1">
         <Badge variant="outline" className={cn('text-[10px]', entry.operStatus === 'up' ? 'text-success' : 'text-muted-foreground')}>
           {entry.operStatus === 'up' ? 'link up' : entry.operStatus === 'down' ? 'link down' : 'link unknown'}
@@ -172,7 +205,9 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         {row('Port IP', entry.manual?.ip_address || '—')}
         {row('Read at', entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : '—')}
       </div>
+      </div>
 
+      <div className="flex flex-col gap-2">
       <div className="rounded border border-border bg-secondary/20 p-2">
         <div className="mb-1 flex items-center justify-between">
           <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Counters</p>
@@ -180,7 +215,7 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
             {counters?.capturedAt ? new Date(counters.capturedAt).toLocaleTimeString() : 'not read'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-x-2">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
           <div className="text-[10px] text-muted-foreground">RX</div>
           <div className="text-right text-[10px] font-medium">{formatBytes(counters?.rxBytes ?? null)}</div>
           <div className="text-[10px] text-muted-foreground">TX</div>
@@ -203,6 +238,45 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         )}
       </div>
 
+      {/* Which address is behind this port, read from the forwarding table. */}
+      <div className="rounded border border-border bg-secondary/20 p-2">
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Devices on this port</p>
+          <button
+            type="button"
+            className="text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            onClick={() => void readAddresses()}
+            disabled={addressState === 'loading'}
+          >
+            {addressState === 'loading' ? 'reading…' : addressState === 'done' ? 'read again' : 'read addresses'}
+          </button>
+        </div>
+        {addressState === 'done' && addresses.length === 0 && (
+          <p className="text-[10px] text-muted-foreground">
+            The switch has not learned any address on this port. An unplugged or powered-off device looks the same as an
+            empty port in a forwarding table.
+          </p>
+        )}
+        {addresses.length > 0 && (
+          <ul className="flex flex-col gap-0.5">
+            {addresses.map((address) => (
+              <li key={address.id} className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="font-mono">{address.mac}</span>
+                <span className="text-muted-foreground">
+                  VLAN {address.vlanId ?? '—'} · {address.entryType}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {addresses.length === 0 && addressState !== 'done' && (
+          <p className="text-[10px] text-muted-foreground">
+            MAC addresses only: a switch reports which MAC it has learned on a port, never the IP address behind it.
+            Read the addresses here, then match them against a DHCP lease or an ARP table for the IP.
+          </p>
+        )}
+      </div>
+
       <div className="flex gap-1">
         <Button size="sm" variant="outline" className="h-7 flex-1 text-[11px]" onClick={() => void readLive()} disabled={busy}>
           {busy ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconActivity className="size-3.5" />} Read counters
@@ -211,6 +285,8 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
           Actions
         </Button>
       </div>
-    </aside>
+      </div>
+      </div>
+    </div>
   );
 }

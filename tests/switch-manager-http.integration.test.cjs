@@ -153,10 +153,21 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.equal(early.status, 400);
   assert.match(early.body.message, /ports recorded|Detect this device|interface/i);
 
-  const rejectedProtocol = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+  // Telnet is a supported transport, so it is accepted — and the port follows the
+  // protocol when none is named, because 22 is where SSH listens.
+  const telnetAccepted = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
     method: 'PATCH',
     cookie: authCookie,
     body: { username: 'admin', password: 'x', protocol: 'telnet' },
+  });
+  assert.equal(telnetAccepted.status, 200);
+  assert.equal(telnetAccepted.body.protocol, 'telnet');
+  assert.equal(telnetAccepted.body.sshPort, 23);
+
+  const rejectedProtocol = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'x', protocol: 'rlogin' },
   });
   assert.equal(rejectedProtocol.status, 400);
 
@@ -191,7 +202,9 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   const saved = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
     method: 'PATCH',
     cookie: authCookie,
-    body: { username: 'admin', password: 'http-switch-pass', sshPort: device.port, vendor: 'cisco_ios' },
+    // The protocol is named explicitly: the telnet check above left the row on
+    // telnet, and a client that wants SSH has to say so.
+    body: { username: 'admin', password: 'http-switch-pass', protocol: 'ssh', sshPort: device.port, vendor: 'cisco_ios' },
   });
   assert.equal(saved.status, 200);
   // The response is a summary: no password, no ciphertext, no key material beyond

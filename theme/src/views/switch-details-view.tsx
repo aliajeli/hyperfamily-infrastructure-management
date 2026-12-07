@@ -14,6 +14,7 @@ import {
   IconSearch,
   IconServer,
   IconSettings,
+  IconShieldCheck,
   IconTerminal2,
   IconPencil,
   IconPlus,
@@ -1088,6 +1089,9 @@ function SettingsTab({
   const [username, setUsername] = useState(detail.connection.username);
   const [password, setPassword] = useState('');
   const [sshPort, setSshPort] = useState(String(detail.connection.sshPort));
+  // The transport the device is stored with. Telnet is offered because some switches
+  // answer on 23 and nothing else; the port follows the protocol when it is switched.
+  const [protocol, setProtocol] = useState(detail.connection.protocol === 'telnet' ? 'telnet' : 'ssh');
   const [vendor, setVendor] = useState(detail.connection.vendorChoice);
   const [execMode, setExecMode] = useState(detail.connection.execMode || 'auto');
   const [enableSecret, setEnableSecret] = useState('');
@@ -1143,7 +1147,7 @@ function SettingsTab({
       await api.switchManager.saveCredentials(deviceId, {
         username,
         ...(password ? { password } : {}),
-        protocol: 'ssh',
+        protocol,
         sshPort: Number(sshPort),
         vendor,
         execMode,
@@ -1272,7 +1276,38 @@ function SettingsTab({
               </p>
             </div>
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">SSH port</Label>
+              <Label className="text-[11px]">Protocol</Label>
+              <Select
+                value={protocol}
+                onValueChange={(value) => {
+                  setProtocol(value);
+                  // The port follows the protocol unless the operator typed one: 22
+                  // for SSH, 23 for telnet. Leaving 22 on a telnet device connects to
+                  // the wrong listener or to nothing.
+                  setSshPort(value === 'telnet' ? '23' : '22');
+                }}
+              >
+                <SelectTrigger className="h-8 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ssh">SSH</SelectItem>
+                  <SelectItem value="telnet">Telnet</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[10px] text-muted-foreground">
+                {protocol === 'telnet' ? (
+                  <span className="text-warning">
+                    Telnet is unencrypted: the password crosses the network in clear text. Use it only on a management
+                    network you control.
+                  </span>
+                ) : (
+                  <>SSH is encrypted and pins the device&apos;s host key on first use.</>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">{protocol === 'telnet' ? 'Telnet port' : 'SSH port'}</Label>
               <Input value={sshPort} onChange={(event) => setSshPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
             </div>
             <div className="flex flex-col gap-1">
@@ -1321,6 +1356,58 @@ function SettingsTab({
           <Button size="sm" onClick={() => void save()} disabled={busy === 'save'}>
             {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save settings
           </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-1.5">
+              <IconShieldCheck className="size-4 text-primary" /> Capabilities
+            </CardTitle>
+            <CardDescription>
+              {detail.lastRead.result === 'incomplete' || detail.lastRead.result === 'failed'
+                ? 'What this app supports on this vendor. The last read did not collect anything, so these are not evidence that the ports are unreadable.'
+                : 'Measured when the device was last read; an operation is only offered when its entry is true.'}
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className={detail.capabilities.vendorDetected ? undefined : 'border-warning/40 text-warning'}>
+            {detail.capabilities.adapterLabel}
+          </Badge>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 pt-0">
+          {!detail.capabilities.vendorDetected && detail.capabilities.detectedAt && (
+            <div className="rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
+              <p className="font-medium">The vendor was not recognised, so this device is read-only.</p>
+              <p className="mt-0.5 text-warning/90">
+                The device answered, but its banner matched no known adapter. Choose the vendor explicitly in
+                Settings — the text the detection ran on is shown there so the choice is not a guess.
+              </p>
+              {detail.capabilities.detectionBanner && (
+                <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all rounded bg-background/60 p-1 font-mono text-[9px] text-muted-foreground">
+                  {detail.capabilities.detectionBanner}
+                </pre>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1">
+            {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
+              <span
+                key={name}
+                className={cn(
+                  'rounded-full border px-2 py-0.5 text-[10px]',
+                  supported ? 'border-success/30 bg-success/10 text-success' : 'border-border text-muted-foreground',
+                )}
+              >
+                {name}
+              </span>
+            ))}
+          </div>
+          {detail.capabilities.detectedAt && (
+            <span className="text-[10px] text-muted-foreground">
+              read {new Date(detail.capabilities.detectedAt).toLocaleString()}
+            </span>
+          )}
         </CardContent>
       </Card>
 
@@ -1400,55 +1487,6 @@ function SettingsTab({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle className="text-sm">Capabilities</CardTitle>
-            <CardDescription>
-              {detail.lastRead.result === 'incomplete' || detail.lastRead.result === 'failed'
-                ? 'What this app supports on this vendor. The last read did not collect anything, so these are not evidence that the ports are unreadable.'
-                : 'Measured when the device was last read; an operation is only offered when its entry is true.'}
-            </CardDescription>
-          </div>
-          <Badge variant="outline" className={detail.capabilities.vendorDetected ? undefined : 'border-warning/40 text-warning'}>
-            {detail.capabilities.adapterLabel}
-          </Badge>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 pt-0">
-          {!detail.capabilities.vendorDetected && detail.capabilities.detectedAt && (
-            <div className="rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
-              <p className="font-medium">The vendor was not recognised, so this device is read-only.</p>
-              <p className="mt-0.5 text-warning/90">
-                The device answered, but its banner matched no known adapter. Choose the vendor explicitly in
-                Settings — the text the detection ran on is shown there so the choice is not a guess.
-              </p>
-              {detail.capabilities.detectionBanner && (
-                <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all rounded bg-background/60 p-1 font-mono text-[9px] text-muted-foreground">
-                  {detail.capabilities.detectionBanner}
-                </pre>
-              )}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-1">
-            {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
-              <span
-                key={name}
-                className={cn(
-                  'rounded-full border px-2 py-0.5 text-[10px]',
-                  supported ? 'border-success/30 bg-success/10 text-success' : 'border-border text-muted-foreground',
-                )}
-              >
-                {name}
-              </span>
-            ))}
-          </div>
-          {detail.capabilities.detectedAt && (
-            <span className="text-[10px] text-muted-foreground">
-              read {new Date(detail.capabilities.detectedAt).toLocaleString()}
-            </span>
-          )}
-        </CardContent>
-      </Card>
     </div>
   );
 }
