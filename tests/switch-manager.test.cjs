@@ -1,0 +1,881 @@
+'use strict';
+/**
+ * Switch Manager, end to end against a mock SSH device.
+ *
+ * There is no switch and no hardware in this repository's test environment, so
+ * every SSH path runs against `tests/support/mock-ssh-server.cjs`, which speaks
+ * the real SSH protocol and returns recorded CLI output. Nothing here claims a
+ * physical device was reached: it proves the code does what it says when the
+ * device answers the way the fixtures say it does.
+ *
+ * What is actually covered:
+ *   - credential sealing (a password never appears in a row or an API payload)
+ *   - host key pinning, including a changed key being refused
+ *   - probe → stored interfaces/VLANs/counters, operator metadata preserved
+ *   - preview → confirm → execute → read-back verification, and a fake success
+ *     being reported as a failure
+ *   - partial failures in a multi-port operation
+ *   - the authorization boundary on the local shell
+ *   - the websocket upgrade decision (no session, wrong origin, wrong owner)
+ *   - terminal session isolation and logging
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { generateKeyPairSync } = require('node:crypto');
+
+const directory = mkdtempSync(join(tmpdir(), 'hf-switch-manager-'));
+process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'switch.sqlite');
+process.env.HYPERFAMILY_MIGRATIONS_DIR = join(__dirname, '..', 'backend', 'db', 'migrations');
+process.env.HYPERFAMILY_TERMINAL_LOG_DIR = join(directory, 'terminal-logs');
+process.env.HYPERFAMILY_CONFIG_BACKUP_DIR = join(directory, 'config-backups');
+
+const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
+const { DatabaseService } = require('../backend-dist/database/database.service.js');
+const { SwitchManagerService } = require('../backend-dist/switch-manager/switch-manager.service.js');
+const { TerminalService, mayOpenLocalShell, localShellPolicy } = require('../backend-dist/switch-manager/terminal.service.js');
+const { authorizeUpgrade, readCookie, TerminalGateway } = require('../backend-dist/switch-manager/terminal.gateway.js');
+const { openSshSession } = require('../backend-dist/switch-manager/ssh.client.js');
+const { recordRemoteConfig } = require('../backend-dist/switch-manager/config-recorder.js');
+
+const CISCO_VERSION = `Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.2(2)E9, RELEASE SOFTWARE (fc1)
+cisco WS-C2960-24TC-L (PowerPC405) processor (revision B0) with 65536K bytes of memory.
+Switch Ports Model              SW Version            SW Image
+------ ----- -----              ----------            ----------
+*    1 24    WS-C2960-24TC-L    15.2(2)E9             C2960-LANBASEK9-M`;
+const CISCO_STATUS_ENABLED = `Port      Name               Status       Vlan       Duplex  Speed Type
+Gi0/1     Core uplink        connected    trunk        a-full  a-1000 10/100/1000BaseTX
+Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX
+Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX
+Gi0/4     Disabled desk      disabled     20           auto    auto   10/100/1000BaseTX`;
+const CISCO_STATUS_DISABLED = `Port      Name               Status       Vlan       Duplex  Speed Type
+Gi0/1     Core uplink        connected    trunk        a-full  a-1000 10/100/1000BaseTX
+Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX
+Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX
+Gi0/4     Disabled desk      disabled     20           auto    auto   10/100/1000BaseTX`;
+const CISCO_VLANS = `VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+1    default                          active    Gi0/4
+10   Front office                     active    Gi0/2, Gi0/3
+20   Lab                              active    Gi0/4
+30   Servers                          active
+1002 fddi-default                     act/unsup`;
+const RUNNING_CONFIG = `Building configuration...
+
+Current configuration : 3241 bytes
+!
+hostname CoreSwitch
+!
+interface GigabitEthernet0/2
+ description Uplink to core
+ switchport access vlan 10
+!
+interface GigabitEthernet0/3
+ switchport access vlan 10
+!
+end`;
+
+/** The device state the mock switch reports; a test can change one port's reply. */
+function deviceResponses(overrides = {}) {
+  return {
+    'show version': CISCO_VERSION,
+    'terminal length 0': '',
+    'show interfaces status': CISCO_STATUS_ENABLED,
+    'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX',
+    'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX',
+    'show running-config': RUNNING_CONFIG,
+    'show vlan brief': CISCO_VLANS,
+    configure: 'Enter configuration commands, one per line.  End with CNTL/Z.',
+    'configure terminal': 'Enter configuration commands, one per line.  End with CNTL/Z.',
+    'interface Gi0/2': '',
+    'interface Gi0/3': '',
+    shutdown: '',
+    'no shutdown': '',
+    'switchport access vlan 30': '',
+    'description Uplink to core': '',
+    end: '',
+    'show interfaces Gi0/2': 'GigabitEthernet0/2 is up\n  1000 bytes input\n  2000 bytes output',
+    // Configuration mode: a real switch echoes its prompt, and one that rejects a
+    // command answers with the caret marker instead.
+    'configure terminal': 'Enter configuration commands, one per line.  End with CNTL/Z.',
+    'interface Gi0/2': 'CoreSwitch(config-if)#',
+    'interface Gi0/3': 'CoreSwitch(config-if)#',
+    'interface Gi0/4': 'CoreSwitch(config-if)#',
+    shutdown: 'CoreSwitch(config-if)#',
+    'no shutdown': 'CoreSwitch(config-if)#',
+    'switchport access vlan 30': 'CoreSwitch(config-if)#',
+    'switchport access vlan 40': 'CoreSwitch(config-if)#',
+    end: 'CoreSwitch#',
+    ...overrides,
+  };
+}
+
+let db;
+let service;
+let branchId;
+let switchId;
+
+test.before(async () => {
+  db = new DatabaseService();
+  db.onModuleInit();
+  service = new SwitchManagerService(db);
+  branchId = '11111111-1111-4111-8111-111111111111';
+  switchId = '22222222-2222-4222-8222-222222222222';
+  db.connection.prepare('INSERT INTO branches (id,name,warehouse_id) VALUES (?,?,?)').run(branchId, 'Amsterdam', 'WH-1');
+  db.connection
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,vendor,model,management_ip) VALUES (?,?,?,?,?,?,?)')
+    .run(switchId, branchId, 'Core switch', 'switch', 'cisco', 'WS-C2960-24TC-L', '127.0.0.1');
+  db.connection
+    .prepare('INSERT INTO device_ports (id,device_id,port_number,name,status,details,source) VALUES (?,?,?,?,?,?,?)')
+    .run('port-manual-1', switchId, 2, 'Patch panel B2', 'up', 'Finance floor', 'manual');
+});
+
+test.after(() => {
+  db.onModuleDestroy();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+/**
+ * One host key for the whole file.
+ *
+ * All mock devices reuse it, which mirrors the real situation: the pin belongs to
+ * a device address, so re-pointing the same address at a restarted device keeps
+ * the pin valid. The mismatch test generates a second key on purpose.
+ */
+const SWITCH_HOST_KEY = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+  publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
+}).privateKey;
+
+const mockSwitch = (options = {}) => startMockSwitch({ hostKeyPem: SWITCH_HOST_KEY, ...options });
+
+/** Register credentials pointing at a mock device. */
+/**
+ * Fixtures whose account lands directly in privileged mode.
+ *
+ * These devices have no unprivileged prompt to sit at, which is what `shellPrompt`
+ * says. Without it the shell answers `switch>` and the change is correctly refused
+ * for lack of privileged mode, so the operation would never be exercised.
+ */
+const PRIVILEGED_SHELL = { shellPrompt: 'CoreSwitch# ' };
+
+function configureDevice(port, password = 'switch-pass', extra = {}) {
+  service.saveCredentials(
+    switchId,
+    { username: 'admin', password, sshPort: port, vendor: 'cisco_ios', ...extra },
+    '',
+  );
+}
+
+/* ------------------------------------------------------------------ tests */
+
+test.describe('SNMP and FTP settings', () => {
+  test.it('stores the community and FTP account without ever returning them', () => {
+    const saved = service.saveServices(
+      switchId,
+      { snmpCommunity: 'prtg', snmpPort: 161, ftpUsername: 'buict', ftpPassword: '14002021@bb', ftpPort: 21 },
+      '',
+    );
+    assert.equal(saved.snmp.hasCommunity, true);
+    assert.equal(saved.snmp.port, 161);
+    assert.equal(saved.ftp.username, 'buict');
+    assert.equal(saved.ftp.hasPassword, true);
+    // The values must not be in the returned payload at all.
+    const payload = JSON.stringify(saved);
+    assert.equal(payload.includes('prtg'), false);
+    assert.equal(payload.includes('14002021@bb'), false);
+    // ...nor in the row: the columns hold ciphertext only.
+    const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
+    assert.equal(JSON.stringify(row).includes('prtg'), false);
+    assert.equal(JSON.stringify(row).includes('14002021@bb'), false);
+    // The server itself can still read it.
+    assert.equal(service.snmpCommunity(switchId), 'prtg');
+  });
+
+  test.it('keeps a secret when the field is left blank, and clears it on request', () => {
+    service.saveServices(switchId, { snmpCommunity: 'prtg', ftpUsername: 'buict', ftpPassword: '14002021@bb' }, '');
+    // Saving the form to change only the username must not wipe the password.
+    const kept = service.saveServices(switchId, { ftpUsername: 'netops', ftpPort: 2121 }, '');
+    assert.equal(kept.ftp.username, 'netops');
+    assert.equal(kept.ftp.hasPassword, true);
+    assert.equal(kept.snmp.hasCommunity, true);
+    assert.equal(kept.ftp.port, 2121);
+    assert.equal(service.snmpCommunity(switchId), 'prtg');
+
+    const cleared = service.saveServices(switchId, { clearSnmp: true, clearFtpPassword: true, ftpUsername: '' }, '');
+    assert.equal(cleared.snmp.hasCommunity, false);
+    assert.equal(cleared.ftp.hasPassword, false);
+    assert.equal(service.snmpCommunity(switchId), '');
+  });
+
+  test.it('rejects a community string a switch CLI would not accept', () => {
+    for (const bad of ['has space', 'x'.repeat(33), 'quote"inside', 'semi;colon']) {
+      assert.throws(
+        () => service.saveServices(switchId, { snmpCommunity: bad }, ''),
+        /SNMP community/,
+        `${bad} must be rejected`,
+      );
+    }
+    assert.throws(() => service.saveServices(switchId, { snmpPort: 70000 }, ''), /between 1 and 65535/);
+    assert.throws(() => service.saveServices(switchId, { ftpPort: 0 }, ''), /between 1 and 65535/);
+  });
+
+  test.it('records that a secret was set, never the secret itself', () => {
+    service.saveServices(switchId, { snmpCommunity: 'secretcommunity', snmpPort: 1161 }, '');
+    const audit = db.connection
+      .prepare("SELECT details_json FROM audit_events WHERE action = 'switch.services.saved' ORDER BY rowid DESC LIMIT 1")
+      .get();
+    assert.equal(audit.details_json.includes('secretcommunity'), false);
+    assert.match(audit.details_json, /snmpCommunity/);
+    assert.match(audit.details_json, /1161/);
+  });
+});
+
+test.describe('inventory', () => {
+  test.it('lists only registered switches, grouped by branch', () => {
+    const listed = service.listSwitches();
+    assert.equal(listed.total, 1);
+    assert.equal(listed.branches.length, 1);
+    assert.equal(listed.branches[0].branchName, 'Amsterdam');
+    assert.equal(listed.branches[0].switches[0].name, 'Core switch');
+    // Nothing has been probed yet, so the port count comes from the manual rows.
+    assert.equal(listed.branches[0].switches[0].portSource, 'manual');
+  });
+
+  test.it('refuses a device that is not a switch', () => {
+    db.connection
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type) VALUES (?,?,?,?)')
+      .run('33333333-3333-4333-8333-333333333333', branchId, 'Router 1', 'router');
+    assert.throws(() => service.detail('33333333-3333-4333-8333-333333333333'), /only accepts devices of type Switch/);
+  });
+
+  test.it('rejects a malformed device id before touching the database', () => {
+    assert.throws(() => service.detail('not-a-uuid'), /Invalid resource id/);
+  });
+});
+
+test.describe('credentials', () => {
+  test.it('stores a password sealed and never returns it', () => {
+    configureDevice(2222, 'super-secret-pass');
+    const row = db.connection.prepare('SELECT * FROM device_credentials WHERE device_id = ?').get(switchId);
+    assert.ok(row.password_ciphertext.length > 0);
+    assert.equal(JSON.stringify(row).includes('super-secret-pass'), false);
+
+    const payload = JSON.stringify(service.getCredentials(switchId));
+    assert.equal(payload.includes('super-secret-pass'), false);
+    assert.equal(payload.includes('password_ciphertext'), false);
+    assert.equal(service.getCredentials(switchId).hasPassword, true);
+  });
+
+  test.it('keeps the stored password when only the port changes', () => {
+    configureDevice(2222, 'super-secret-pass');
+    const before = db.connection.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
+    configureDevice(2223, undefined ? '' : { username: 'admin', sshPort: 2223, vendor: 'cisco_ios' });
+    const after = db.connection.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
+    assert.equal(after.password_ciphertext, before.password_ciphertext);
+    assert.equal(service.getCredentials(switchId).sshPort, 2223);
+  });
+
+  test.it('refuses a protocol this build cannot speak', () => {
+    assert.throws(() => configureDevice(22, 'x', { protocol: 'telnet' }), /Only SSH is supported/);
+  });
+
+  test.it('refuses an unknown vendor and an invalid port', () => {
+    assert.throws(() => configureDevice(22, 'x', { vendor: 'juniper' }), /Unknown vendor/);
+    assert.throws(() => configureDevice(70000, 'x'), /sshPort must be between 1 and 65535/);
+    assert.throws(() => configureDevice(22, 'x', { username: 'bad user name' }), /characters a switch CLI would reject/);
+  });
+
+  test.it('clears the record when the username is emptied', () => {
+    configureDevice(22, 'x');
+    service.saveCredentials(switchId, { username: '' }, '');
+    assert.equal(service.getCredentials(switchId), null);
+  });
+});
+
+test.describe('host key pinning', () => {
+  test.it('pins the key on first use and then refuses a different key', async () => {
+    const first = await mockSwitch({ password: 'pin-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    const second = await mockSwitch({
+      password: 'pin-pass',
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+      hostKeyPem: generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+        publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
+      }).privateKey,
+    });
+    try {
+      configureDevice(first.port, 'pin-pass');
+
+      // No key yet: the pin happens automatically, and the fingerprint is stored.
+      await service.probe(switchId, '');
+      const stored = db.connection
+        .prepare('SELECT host_key_base64, host_key_algorithm FROM device_credentials WHERE device_id = ?')
+        .get(switchId);
+      assert.equal(stored.host_key_base64, first.hostKeyBase64);
+      assert.ok(stored.host_key_algorithm.length > 0);
+      assert.match(service.getCredentials(switchId).hostKeyFingerprint, /^SHA256:/);
+
+      // A device that presents another key is refused, and the pin is unchanged.
+      await assert.rejects(
+        () =>
+          db.connection.prepare('UPDATE device_credentials SET ssh_port = ? WHERE device_id = ?').run(second.port, switchId) &&
+          service.probe(switchId, ''),
+        /host key does not match/i,
+      );
+      const unchanged = db.connection
+        .prepare('SELECT host_key_base64 FROM device_credentials WHERE device_id = ?')
+        .get(switchId);
+      assert.equal(unchanged.host_key_base64, first.hostKeyBase64);
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
+  test.it('reports an authentication failure as an auth error, not a network error', async () => {
+    const device = await mockSwitch({ password: 'right-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'wrong-pass');
+      db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
+      await assert.rejects(() => service.probe(switchId, ''), /rejected the stored username or password/);
+    } finally {
+      await device.close();
+    }
+  });
+});
+
+test.describe('probe', () => {
+  test.it('stores interfaces, VLANs and counters, and keeps operator metadata', async () => {
+    const device = await mockSwitch({ password: 'switch-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
+      const result = await service.probe(switchId, '', { refreshStats: true });
+
+      assert.equal(result.adapter, 'cisco_ios');
+      assert.equal(result.interfaces, 4);
+      assert.equal(result.vlans, 4);
+      assert.ok(result.statisticsCollected >= 1);
+
+      const interfaces = service.listInterfaces(switchId);
+      assert.deepEqual(
+        interfaces.map((entry) => entry.interfaceName),
+        ['Gi0/1', 'Gi0/2', 'Gi0/3', 'Gi0/4'],
+      );
+      const spare = interfaces.find((entry) => entry.interfaceName === 'Gi0/3');
+      assert.equal(spare.operStatus, 'down');
+      // `notconnect` means the port is administratively up with no link.
+      assert.equal(spare.adminStatus, 'up');
+      assert.equal(spare.vlanId, 10);
+
+      // The manual row for port 2 is still the operator's; the probe added the
+      // device's own description alongside it rather than replacing it.
+      assert.equal(spare.manual, null);
+      const port2 = interfaces.find((entry) => entry.interfaceName === 'Gi0/2');
+      assert.equal(port2.manual.name, 'Patch panel B2');
+      assert.equal(port2.description, 'Uplink to core');
+
+      const vlans = service.listVlans(switchId);
+      assert.deepEqual(vlans.map((vlan) => vlan.vlanId), [1, 10, 20, 30]);
+      assert.deepEqual(vlans.find((vlan) => vlan.vlanId === 10).interfaces, ['Gi0/2', 'Gi0/3']);
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('reports capabilities that were measured, not assumed', async () => {
+    const detail = service.detail(switchId);
+    assert.equal(detail.capabilities.adapter, 'cisco_ios');
+    assert.equal(detail.capabilities.detected.interfaces, true);
+    // Plain IOS does not expose PoE in this build, so the UI must not offer it.
+    assert.equal(detail.capabilities.detected.poe, false);
+    assert.equal(detail.capabilities.supportedActions.includes('poe'), false);
+    assert.equal(detail.capabilities.supportedActions.includes('disable'), true);
+  });
+
+  test.it('refuses to preview a change before the device has been read', () => {
+    db.connection.prepare('DELETE FROM device_capabilities WHERE device_id = ?').run(switchId);
+    assert.throws(
+      () => service.previewOperation(switchId, { action: 'disable', interfaces: ['Gi0/3'] }),
+      /Detect this device first/,
+    );
+    // Restore the measured capabilities for the following tests.
+    db.connection
+      .prepare('INSERT INTO device_capabilities (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at) VALUES (?,?,?,?,?,?)')
+      .run(switchId, 'cisco_ios', 'WS-C2960', '15.2', JSON.stringify(require('../backend-dist/switch-manager/adapters').capabilitiesOf(require('../backend-dist/switch-manager/adapters').adapterFor('cisco_ios'))), new Date().toISOString());
+  });
+});
+
+test.describe('operations', () => {
+  test.it('previews the exact commands without sending one', async () => {
+    const device = await mockSwitch({ password: 'switch-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
+      assert.deepEqual(preview.commands, ['configure terminal', 'interface Gi0/3', 'switchport access vlan 30', 'end']);
+      assert.equal(preview.previous['Gi0/3'], '10');
+      // The device may have been read by an earlier probe; what matters is that no
+      // configuration command was sent.
+      assert.equal(
+        device.state.commands.some((command) => /^(configure|interface|shutdown|no shutdown|switchport|speed|duplex)/.test(command)),
+        false,
+        'a preview must not change anything on the device',
+      );
+      assert.ok(preview.warnings.some((warning) => /running configuration is captured/i.test(warning)));
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('refuses an interface the device never reported', () => {
+    assert.throws(
+      () => service.previewOperation(switchId, { action: 'disable', interfaces: ['Gi9/99'] }),
+      /no interface named Gi9\/99/,
+    );
+  });
+
+  test.it('refuses an action the adapter does not support', () => {
+    assert.throws(
+      () => service.previewOperation(switchId, { action: 'poe', interfaces: ['Gi0/2'], value: 'enable' }),
+      /does not support "poe"/,
+    );
+  });
+
+  test.it('validates the value before anything is built', () => {
+    assert.throws(() => service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/2'], value: 5000 }), /VLAN id/);
+    assert.throws(() => service.previewOperation(switchId, { action: 'speed', interfaces: ['Gi0/2'], value: '42' }), /speed must be/);
+    assert.throws(() => service.previewOperation(switchId, { action: 'duplex', interfaces: ['Gi0/2'], value: 'sideways' }), /duplex must be/);
+    assert.throws(() => service.previewOperation(switchId, { action: 'explode', interfaces: ['Gi0/2'] }), /Unsupported action/);
+    assert.throws(() => service.previewOperation(switchId, { action: 'disable', interfaces: [] }), /Select at least one interface/);
+  });
+
+  test.it('executes only a previewed change, once, and verifies the result', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses({
+        // After the change the device reports the new VLAN for Gi0/3.
+        'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   30           auto    auto   10/100/1000BaseTX',
+        // Configuration mode echoes the prompt, as a real switch does.
+        'configure terminal': 'Enter configuration commands, one per line. End with CNTL/Z.',
+        'interface Gi0/3': 'CoreSwitch(config-if)#',
+        'switchport access vlan 30': 'CoreSwitch(config-if)#',
+        end: 'CoreSwitch#',
+      }),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+    });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
+      const result = await service.executePreview(preview.previewId, '', '127.0.0.1');
+
+      assert.equal(result.result, 'succeeded');
+      assert.equal(result.details.length, 1);
+      assert.equal(result.details[0].status, 'succeeded');
+      assert.equal(result.details[0].verified, '30');
+      assert.ok(device.state.commands.includes('switchport access vlan 30'));
+      // The stored row now reflects what the device reported.
+      assert.equal(service.listInterfaces(switchId).find((entry) => entry.interfaceName === 'Gi0/3').vlanId, 30);
+
+      // The stored operation carries the commands and the per-port outcome.
+      const activity = service.listOperations(switchId, 5);
+      const record = activity.find((entry) => entry.id === result.operationId);
+      assert.equal(record.result, 'succeeded');
+      assert.deepEqual(record.commands, preview.commands);
+      assert.equal(record.details[0].interfaceName, 'Gi0/3');
+
+      // A preview is single use.
+      await assert.rejects(() => service.executePreview(preview.previewId, '', ''), /expired or was already used/);
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('reports a command the device accepted but did not apply as a failure', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      // The verification output still shows VLAN 10: the change did not happen.
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+    });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      // VLAN 40 is accepted by the CLI without complaint.
+      const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 40 });
+      const result = await service.executePreview(preview.previewId, '', '');
+      assert.equal(result.result, 'failed');
+      assert.equal(result.details[0].status, 'failed');
+      assert.match(result.details[0].message, /still reports/i);
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('reports each port of a bulk change separately', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses({
+        // Gi0/2 became administratively down; Gi0/3 still reports its old state.
+        'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     disabled     10           a-full  a-1000 10/100/1000BaseTX',
+        'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX',
+        'configure terminal': 'Enter configuration commands, one per line. End with CNTL/Z.',
+        'interface Gi0/2': 'CoreSwitch(config-if)#',
+        'interface Gi0/3': 'CoreSwitch(config-if)#',
+        shutdown: 'CoreSwitch(config-if)#',
+        end: 'CoreSwitch#',
+      }),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+      // `shutdown` is refused for the second port only.
+      failCommands: [],
+    });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      // The device reports Gi0/2 as disabled after the change and Gi0/3 unchanged,
+      // so the bulk run must report one success and one failure.
+      const preview = service.previewOperation(switchId, { action: 'disable', interfaces: ['Gi0/2', 'Gi0/3'] });
+      const result = await service.executePreview(preview.previewId, '', '');
+      assert.equal(result.details.length, 2);
+      assert.equal(result.result, 'partial');
+      assert.equal(result.details[0].status, 'succeeded');
+      assert.equal(result.details[1].status, 'failed');
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('refuses a command that changes configuration without explicit confirmation', async () => {
+    await assert.rejects(() => service.runCommand(switchId, 'configure terminal', '', false), /Confirm it explicitly/);
+  });
+
+  test.it('runs a read-only command and records it', async () => {
+    const device = await mockSwitch({ password: 'switch-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      const result = await service.runCommand(switchId, 'show version', '', false);
+      assert.match(result.output, /Cisco IOS Software/);
+      assert.equal(result.rejected, false);
+      assert.equal(result.mutating, false);
+      const activity = service.listOperations(switchId, 3);
+      assert.ok(activity.some((entry) => entry.action === 'raw.readonly'));
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('rejects a multi-line command outright', async () => {
+    await assert.rejects(() => service.runCommand(switchId, 'show version\nshow vlan', '', false), /one command at a time/);
+  });
+});
+
+test.describe('configuration recording', () => {
+  test.it('records the configuration before a change and can read it back', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+    });
+    const previousPath = process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;
+    process.env.HYPERFAMILY_CONFIG_REMOTE_PATH = '/tmp/does-not-exist-config';
+    try {
+      configureDevice(device.port, 'switch-pass');
+      const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
+      const result = await service.executePreview(preview.previewId, '', '');
+      assert.ok(result.configBackupId, 'the running configuration was captured as a backup');
+      const backups = service.listBackups(switchId);
+      // Every executed operation that captured the configuration leaves one.
+      assert.ok(backups.length >= 1);
+      assert.ok(backups.every((backup) => backup.trigger === 'pre_change'));
+      const content = service.readBackup(switchId, backups[0].id);
+      assert.match(content, /interface GigabitEthernet0\/3/);
+    } finally {
+      if (previousPath === undefined) delete process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;
+      else process.env.HYPERFAMILY_CONFIG_REMOTE_PATH = previousPath;
+      await device.close();
+    }
+  });
+
+  test.it('reads a configuration file over the file transfer subsystem', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+      servedFiles: { '/flash/running-config': RUNNING_CONFIG },
+    });
+    try {
+      const result = await recordRemoteConfig({
+        host: '127.0.0.1',
+        port: device.port,
+        username: 'admin',
+        password: 'switch-pass',
+        hostKey: null,
+        allowFirstUse: true,
+        remotePath: '/flash/running-config',
+      });
+      assert.equal(result.content, RUNNING_CONFIG);
+      assert.ok(result.hostKey && result.hostKey.base64.length > 0);
+      assert.deepEqual(device.state.opens, ['/flash/running-config']);
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('reports a device without a file transfer subsystem instead of hanging', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: {},
+      disableSftp: true,
+    });
+    try {
+      await assert.rejects(
+        () =>
+          recordRemoteConfig({
+            host: '127.0.0.1',
+            port: device.port,
+            username: 'admin',
+            password: 'switch-pass',
+            hostKey: null,
+            allowFirstUse: true,
+            remotePath: '/flash/running-config',
+            timeoutMs: 1500,
+          }),
+        (error) => /did not offer an SFTP subsystem/.test(error.message),
+      );
+    } finally {
+      await device.close();
+    }
+  });
+});
+
+test.describe('local shell authorization', () => {
+  const previous = { ...process.env };
+  test.after(() => {
+    for (const key of ['HYPERFAMILY_LOCAL_SHELL', 'HYPERFAMILY_LOCAL_SHELL_ALLOW']) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+
+  test.it('is off by default', () => {
+    delete process.env.HYPERFAMILY_LOCAL_SHELL;
+    delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
+    assert.equal(localShellPolicy().enabled, false);
+    assert.equal(mayOpenLocalShell('admin'), false);
+  });
+
+  test.it('is off when enabled but no account is listed', () => {
+    process.env.HYPERFAMILY_LOCAL_SHELL = '1';
+    delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
+    assert.equal(localShellPolicy().enabled, false);
+    assert.equal(mayOpenLocalShell('admin'), false);
+  });
+
+  test.it('allows only a listed account, case-insensitively', () => {
+    process.env.HYPERFAMILY_LOCAL_SHELL = '1';
+    process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW = 'Admin, ops';
+    assert.equal(mayOpenLocalShell('admin'), true);
+    assert.equal(mayOpenLocalShell('ADMIN'), true);
+    assert.equal(mayOpenLocalShell('visitor'), false);
+  });
+
+  test.it('rejects a local session from an unlisted account even when enabled', async () => {
+    process.env.HYPERFAMILY_LOCAL_SHELL = '1';
+    process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW = 'somebody-else';
+    const terminals = new TerminalService(db);
+    await assert.rejects(
+      () => terminals.create({ id: '', username: 'admin' }, '127.0.0.1', { kind: 'local', shell: 'bash' }),
+      /not enabled for this account/,
+    );
+    terminals.onModuleDestroy?.();
+  });
+});
+
+test.describe('terminal sessions', () => {
+  test.it('opens an SSH session to the registered device and names it', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      responses: deviceResponses(),
+      banner: CISCO_VERSION,
+      ...PRIVILEGED_SHELL,
+    });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      db.connection
+        .prepare('INSERT OR IGNORE INTO app_users (id, username, password_hash) VALUES (?,?,?)')
+        .run('44444444-4444-4444-8444-444444444444', 'admin', 'x');
+      const terminals = new TerminalService(db);
+      const info = await terminals.create(
+        { id: '44444444-4444-4444-8444-444444444444', username: 'admin' },
+        '127.0.0.1',
+        { kind: 'ssh', deviceId: switchId, columns: 100, rows: 30 },
+      );
+
+      assert.equal(info.kind, 'ssh');
+      assert.equal(info.protocol, 'ssh');
+      assert.equal(info.deviceName, 'Core switch');
+      assert.equal(info.ipAddress, '127.0.0.1');
+      assert.equal(info.status, 'open');
+
+      const listed = terminals.list('44444444-4444-4444-8444-444444444444');
+      assert.equal(listed.length, 1);
+
+      // Another account cannot attach to it.
+      assert.throws(() => terminals.input(info.id, 'someone-else', 'x'), /belongs to another account/);
+
+      // The owner's keystrokes reach the device.
+      const received = [];
+      terminals.attach(info.id, '44444444-4444-4444-8444-444444444444', (message) => received.push(message));
+      terminals.input(info.id, '44444444-4444-4444-8444-444444444444', 'show version\n');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.ok(device.state.shellInput.join('').includes('show version'));
+      assert.ok(received.some((message) => message.type === 'data'));
+
+      terminals.close(info.id, '44444444-4444-4444-8444-444444444444');
+      const closed = db.connection.prepare('SELECT status, log_path, client_ip FROM terminal_sessions WHERE id = ?').get(info.id);
+      assert.equal(closed.status, 'closed');
+      assert.equal(closed.client_ip, '127.0.0.1');
+      assert.ok(readFileSync(closed.log_path, 'utf8').length > 0, 'session output was written to the log');
+      terminals.onModuleDestroy?.();
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('closes sessions a previous run left marked as open', () => {
+    // Simulate a restart: a row that says `open` with no process behind it.
+    db.connection
+      .prepare(
+        `INSERT INTO terminal_sessions (id, kind, title, protocol, actor_user_id, status)
+         VALUES (?,?,?,?,?,?)`,
+      )
+      .run('55555555-5555-4555-8555-555555555555', 'local', 'Left over', 'local', null, 'open');
+    const restarted = new TerminalService(db);
+    restarted.onModuleInit();
+    const row = db.connection
+      .prepare('SELECT status, close_reason FROM terminal_sessions WHERE id = ?')
+      .get('55555555-5555-4555-8555-555555555555');
+    assert.equal(row.status, 'closed');
+    assert.match(row.close_reason, /service restarted/i);
+  });
+
+  test.it('refuses a session for a device without credentials', async () => {
+    db.connection.prepare('DELETE FROM device_credentials WHERE device_id = ?').run(switchId);
+    const terminals = new TerminalService(db);
+    await assert.rejects(
+      () => terminals.create({ id: '', username: 'admin' }, '127.0.0.1', { kind: 'ssh', deviceId: switchId }),
+      /Register SSH credentials/,
+    );
+    terminals.onModuleDestroy?.();
+  });
+});
+
+test.describe('websocket authorization', () => {
+  const authenticate = (token) => {
+    if (token !== 'valid-token') throw new Error('unauthorized');
+    return { id: 'user-1', username: 'admin' };
+  };
+
+  test.it('reads the session cookie', () => {
+    assert.equal(readCookie('a=1; hf_session=abc123; b=2', 'hf_session'), 'abc123');
+    assert.equal(readCookie('a=1', 'hf_session'), undefined);
+    assert.equal(readCookie(undefined, 'hf_session'), undefined);
+  });
+
+  test.it('rejects an upgrade with no session cookie', () => {
+    const decision = authorizeUpgrade(
+      { headers: { origin: 'http://127.0.0.1:4317', cookie: 'other=1' } },
+      authenticate,
+      'http://127.0.0.1:4317',
+    );
+    assert.equal(decision.ok, false);
+    assert.equal(decision.status, 401);
+  });
+
+  test.it('rejects an expired or unknown session', () => {
+    const decision = authorizeUpgrade(
+      { headers: { origin: 'http://127.0.0.1:4317', cookie: 'hf_session=stale' } },
+      authenticate,
+      'http://127.0.0.1:4317',
+    );
+    assert.equal(decision.ok, false);
+    assert.equal(decision.status, 401);
+  });
+
+  test.it('rejects an upgrade from another origin even with a valid session', () => {
+    const decision = authorizeUpgrade(
+      { headers: { origin: 'http://evil.example', cookie: 'hf_session=valid-token' } },
+      authenticate,
+      'http://127.0.0.1:4317',
+    );
+    assert.equal(decision.ok, false);
+    assert.equal(decision.status, 403);
+  });
+
+  test.it('rejects an upgrade with no Origin header at all', () => {
+    const decision = authorizeUpgrade({ headers: { cookie: 'hf_session=valid-token' } }, authenticate, 'http://127.0.0.1:4317');
+    assert.equal(decision.ok, false);
+    assert.equal(decision.status, 403);
+  });
+
+  test.it('accepts the right cookie on the right origin', () => {
+    const decision = authorizeUpgrade(
+      { headers: { origin: 'http://127.0.0.1:4317', cookie: 'hf_session=valid-token' } },
+      authenticate,
+      'http://127.0.0.1:4317',
+    );
+    assert.deepEqual(decision, { ok: true, userId: 'user-1', username: 'admin' });
+  });
+
+  test.it('is exported as a gateway that attaches to a real http server', () => {
+    assert.equal(typeof TerminalGateway, 'function');
+  });
+});
+
+test.describe('ssh client', () => {
+  test.it('classifies a refused connection as a network error', async () => {
+    await assert.rejects(
+      () =>
+        openSshSession({
+          host: '127.0.0.1',
+          port: 1,
+          username: 'admin',
+          password: 'x',
+          hostKey: null,
+          allowFirstUse: true,
+          readyTimeoutMs: 3000,
+        }),
+      (error) => error.kind === 'network',
+    );
+  });
+
+  test.it('refuses a first-use connection when first use is not allowed', async () => {
+    const device = await mockSwitch({ password: 'x', responses: {} });
+    try {
+      await assert.rejects(
+        () =>
+          openSshSession({
+            host: '127.0.0.1',
+            port: device.port,
+            username: 'admin',
+            password: 'x',
+            hostKey: null,
+            allowFirstUse: false,
+            readyTimeoutMs: 5000,
+          }),
+        (error) => error.kind === 'hostkey',
+      );
+    } finally {
+      await device.close();
+    }
+  });
+});

@@ -9,6 +9,8 @@ export type Route =
   | { page: 'Devices' }
   | { page: 'DeviceEditor'; deviceId?: string }
   | { page: 'SwitchPorts'; deviceId: string }
+  | { page: 'SwitchManager' }
+  | { page: 'SwitchDetails'; deviceId: string; tab?: string }
   | { page: 'Monitoring' }
   | { page: 'Cameras' }
   | { page: 'Topology' }

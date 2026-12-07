@@ -1,5 +1,576 @@
 # Changelog
 
+## 1.1.8 — The port map looks like the switch, and the VLAN list is editable
+
+Thirteen changes reported from use, all about the screen standing between the
+operator and the hardware.
+
+### Second review of the map: the colour now marks the number, the blue marks the selection
+
+Four more points from the operator:
+
+- **The selection bar sits beside the tabs, not above them.** It shares the row with
+  the tab strip and ends where the strip ends, so it spans the tabbed content instead
+  of the whole page. Its height is **reserved** — with nothing selected the same row
+  and the same height are kept — so selecting the first port no longer pushes the
+  tabs and the map down the page.
+- **The VLAN colour is on the port number**, not on the socket: the number is painted
+  in its VLAN's palette colour, and the socket face is plain metal. The VLAN key at
+  the top keeps showing the same colour next to the VLAN id, so the two read together.
+- **A selected port turns its socket blue.** The selection is read off the socket
+  itself (`bg-primary/5` cell, selection-blue body and metal face), so nothing has to
+  be inferred from a ring around the tile.
+- **The sockets are bigger without leaving the card.** The vector's `viewBox` is
+  cropped from the 160 × 160 canvas it arrived on to the drawing itself
+  (`17 30 126 100`), so the empty margin is no longer paid for out of the column
+  width: the same grid tracks now hold a visibly larger socket, and the 48 ports still
+  fit the card's width without scrolling.
+
+### The port is the operator's own vector
+
+Each port is drawn from the vector the operator supplied (`switch-port-icon.tsx`),
+with only the fills driven by data:
+
+| Part | Means |
+| --- | --- |
+| **socket face** | metal — selection blue while the port is selected |
+| **jack opening** | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
+| **number** | the port's **VLAN**, in the palette colour of that VLAN, printed above the top row and below the bottom row — never inside the socket |
+
+Refinements from the operator's review of the first attempt:
+
+- both sockets are turned **180°** from the drawing as supplied — the top row carries
+  the rotation and the bottom row keeps the drawing's own orientation — which is the
+  orientation the operator confirmed in review; the number stays outside the rotation
+  so it is never upside down;
+- the socket carries **no text**, so the drawing stays the operator's drawing;
+- **speed is only in the details**, never on the map;
+- the **VLAN key at the top** lists every VLAN with its colour, its number and how many
+  ports are in it — a colour is only useful next to the number it stands for;
+- the sockets are spaced with a column gap, and the spacing belongs to the gap rather
+  than to each cell, so it does not double up between neighbours;
+- **one group open at a time**, the first one open by default, and every group drawn
+  with the same socket size: the column count is measured across all groups, so
+  opening a second group never changes the size of the ports in the first;
+- **View details is a pop-up**: it opens from the right-click menu (or a double-click)
+  and shows the same content as before in a modal, so the map keeps the full width it
+  needs for 48 ports. The menu now opens the details of the port it was raised on,
+  not of the first port in a Ctrl-built selection.
+
+### The port map is the front panel
+
+- **Odd ports on the top row, even ports on the bottom row**: `1 3 5 … 47` over
+  `2 4 6 … 48`, so a 48-port switch reads as two rows of 24 — the shape you see
+  standing in front of the rack. The rows are derived from the port numbers the
+  device reported, so an 8-port, a 24-port and a 48-port all lay out by the same
+  rule, and a stack with two chassis keeps its groups.
+- **Each tile is the operator's RJ45 vector**: body, metal face, jack opening, contact
+  pins and the bottom detail line, with the port number in the middle and the speed
+  underneath when the device reports one.
+- **VLANs are colour-coded**: every VLAN gets a stable palette slot (in VLAN-id order,
+  so the colour does not move between reloads) applied to the socket body. The VLAN id
+  is in the tooltip and in the port details panel — colour alone would be unreadable
+  for anyone who cannot tell two hues apart.
+- **A click selects, a right-click opens the menu**, and the details are a pop-up from
+  that menu. Ctrl-click still adds to the selection and Shift-click extends it.
+- **All 48 ports are on screen side by side**, two rows, scaled from the card's width
+  so the whole switch is visible without scrolling.
+
+### Changes now always go through privileged mode
+
+- A port change enters `en` with **the enable secret from the settings** and
+  confirms the `#` prompt before anything else; `terminal length 0` follows. If the
+  session cannot reach privileged mode, **nothing is sent** and the error quotes
+  the switch's own answer. Previously the connection could stay at `Switch>` and
+  the commands were sent anyway, which made every change fail as `% Invalid input`.
+- The preview warns when no enable secret is stored, before the change is run.
+- The same rule now governs a VLAN change.
+
+### Port list and MAC table sort like a person counts
+
+- **Port list**: sorted by port group first, then by port number, so `2` comes
+  before `10` instead of the device's own listing order.
+- **MAC table**: sorted by port number naturally (`1, 2, 3, 10, 19, 20`), and a
+  row with no port — the switch's own CPU address — goes last rather than first.
+
+### VLANs can be created, renamed and deleted
+
+- New / edit / delete on the VLAN tab. The commands are built by the vendor
+  adapter (Cisco: `vlan N` + `name`; Comware: `system-view` + `vlan N` + `name`),
+  sent in privileged mode, and then **the VLAN list is read back** — the answer is
+  what the device reports, never what the command echoed.
+- A delete is refused while ports still belong to the VLAN, and says which ports.
+- A name is validated before it can reach a command (letters, digits, dot, dash,
+  underscore, spaces; 32 characters).
+
+```text
+POST   /api/v1/switch-manager/switches/:id/vlans        { kind, vlanId, name }
+PATCH  /api/v1/switch-manager/switches/:id/vlans/:vlanId { name }
+DELETE /api/v1/switch-manager/switches/:id/vlans/:vlanId
+```
+
+### Statistics says what it is for, and can be filled
+
+- The tab now explains itself and offers **Collect counters now**, which reads
+  every port once and stores the counters. Reading the ports alone never collected
+  counters, which is why the tab was always empty.
+- Utilisation still needs two collections and a known port speed, and still shows
+  a dash rather than a guess when either is missing.
+
+### Settings and Terminal
+
+- **Run a command is gone from Settings.** It duplicated the Terminal with a
+  narrower view and its own confirmation path.
+- **Snippets are global and belong to the Terminal page**: save, copy and delete
+  them there, for every switch. They were per-vendor entries on a per-switch
+  settings tab, which meant retyping the same command per device.
+- **The terminal no longer opens on the switch page.** A session started from a
+  switch is created quietly and the operator is taken to the Terminal page, so the
+  port map stays readable.
+
+## 1.1.7 — The MAC address table is read, stored and shown
+
+Reported: the MAC table was the one capability that would not turn green, after
+four releases of fixing everything around it.
+
+### Why it never could
+
+It had not been implemented. `macTable` was listed as a capability so the UI could
+show it as *unsupported*, and the interface list was quietly reading the
+operator's own port notes (`device_ports`) and calling the result a MAC table. No
+connection fix could ever satisfy it, and no amount of green chips was evidence
+that it worked. That is now recorded as a real capability instead of a label.
+
+### What it does now
+
+- Reads the forwarding table from the switch in the same session as the ports:
+  `show mac address-table` (Cisco IOS/IOS-XE), `display mac-address` (HPE
+  Comware) and `show mac-address` (HP ProVision).
+- Stores it as a **snapshot** in `switch_mac_entries` (migration 0016), replaced on
+  every read: an address that ages out on the switch disappears here, and one that
+  moves port does not leave a stale row behind.
+- Normalises every address format to one key (`aa:bb:cc:dd:ee:ff`), so the Cisco
+  dotted form, the HPE dashed form and a bare hex blob all match each other.
+- Handles the shapes that break a naive reader: several ports on one row
+  (`Gi1/0/5, Gi1/0/6`), self/CPU entries with no port, port-channels (`Po1`) and
+  long names (`TenGigabitEthernet1/0/1`). The column order is read from the table's
+  own heading, because Comware prints VLAN before port and ProVision after.
+- Answers both questions the table exists for:
+  - **The MAC table tab** — every address with its port, VLAN and type, filterable
+    by port, VLAN, type, or a *fragment* of an address (`1b2f` finds
+    `00:1b:2f:3a:4c:5d`), because that is what is printed on a label.
+  - **The port map** — each port shows how many addresses are behind it, and the
+    port details panel says how many devices were learned on it.
+
+### API
+
+```text
+GET /api/v1/switch-manager/switches/:id/mac-table?interface=&mac=&vlan=&limit=
+GET /api/v1/switch-manager/switches/:id/mac-summary
+```
+
+The probe result gained `macEntries`, and Activity now reports the count with the
+rest of the read.
+
+Verified live against a 48-port switch: 48 interfaces and 5 MAC rows read in one
+session, the table returned by the API with a repeated address on two ports and a
+self entry, a lookup by fragment resolving to one port, and a second read replacing
+the snapshot.
+
+## 1.1.6 — 48 ports read where 0 were reported, and the read finally appears in Activity
+
+Reported on a **Cisco IOS-XE · WS-C3560-48PS**: *"Cisco IOS-XE · WS-C3560-48PS: 0
+interfaces, 10 VLANs read in 63573 ms over an interactive shell"* — the VLANs were
+found, the ports were not, and Activity still showed nothing.
+
+Three separate causes, all of which had to be fixed for that sentence to be true.
+
+### 1. The pager (why it took 63 seconds)
+
+`terminal length 0` was sent by the service **after** the adapter had already run
+its first command, so the port table was printed with the pager on: one screenful,
+then `--More--`, then silence. Nothing answered it, the wait expired at its
+timeout, and the table arrived truncated — a header and no rows. `show vlan brief`
+is short enough to fit one screen, which is exactly why the VLANs survived.
+
+- `terminal length 0` is now sent **inside the session**, before its first command.
+- Any `--More--` prompt is answered with a space, and its presence is reported.
+- A command whose wait expired without the prompt is returned as `failed: 'timeout'`
+  rather than as an empty success, so a cut-off read can never again look like a
+  switch with no ports.
+
+### 2. The table shape (why the ports were 0 even when they arrived)
+
+`show interfaces status` does not have one column layout. On a Catalyst 3560/3750
+the `Name` column sits between the port and its status, and a name longer than its
+pad (`TenGigabitEthernet1/0/1`) pushes the status into the same field. Either one
+made every row fail the row test silently.
+
+- The parser now finds the status by name anywhere in the row, handles a `Name`
+  column, keeps long interface names, and re-splits a status glued to the next
+  column.
+- When the table still yields no rows, `show ip interface brief` is asked instead
+  — a different command with a different shape, so one bad layout cannot hide
+  every port. Which command produced the ports is reported.
+
+### 3. Activity (why the tab was empty)
+
+A read only wrote an audit event, and the Activity tab lists operations — so
+"what happened when I pressed read" left no trace there. A failed read wrote
+nothing at all.
+
+- Every read is now an entry: outcome, reason, the command that produced the
+  ports, and the ports themselves.
+- A failed row shows its reason in the message column (colour-coded), instead of
+  appearing blank because the change view had priority.
+- A read that collected nothing says `(none read)` instead of looking empty.
+
+Verified live against a 48-port switch with the pager on and the 3560 column
+layout: **48 interfaces in 1.4 s**, `portSourceCommand: show interfaces status`,
+and the read visible in Activity, followed by a failed read recorded with its
+reason.
+
+## 1.1.5 — A read that fails now says why, and the exec channel stops lying
+
+Reported: every capability except the MAC table was green, the switch answered in
+the terminal, and reading it still failed — with **no message anywhere**, and an
+Activity tab that recorded nothing.
+
+### The cause: the transport was set to exec, which cannot be privileged
+
+A switch whose session needs `enable` cannot be driven over the SSH **exec**
+channel: exec has no way to answer `Password:`. The stored transport on the
+reported switch was `exec`, and in that mode the app did three wrong things:
+
+1. it reported `privileged: true` **without ever trying** to become privileged;
+2. it ignored the enable secret entirely;
+3. it treated an empty answer as a successful read.
+
+So every command returned nothing, the port table was empty, every capability
+stayed green from the earlier detection, and the failure was stored as a success.
+There was nothing for the UI to show, because nothing had been recorded as wrong.
+
+### What is fixed
+
+- **Exec mode is no longer trusted blindly.** It now enters privileged mode on a
+  short-lived shell first (the only place a password prompt can be answered),
+  and reports what it actually proved. An empty answer from an exec channel is a
+  reported failure, never a successful empty read.
+- **The reason is stored with the switch.** The last read's outcome, message and
+  the text the device printed are kept in `device_capabilities` (migration 0015)
+  instead of in a shared in-memory field, so the details page still explains a
+  failed read after a reload — and a connection failure is recorded too, not only
+  a change.
+- **The details page shows it.** A banner appears whenever the last read did not
+  collect ports, saying which of these happened: unprivileged session (with what
+  the switch answered), exec transport that returned nothing, vendor not
+  recognised, or a device that genuinely has no Ethernet ports. The capability
+  chips are labelled as vendor support rather than as evidence the ports are
+  unreadable.
+- **Settings warns before it bites.** Choosing “SSH exec channel” now states that
+  it cannot answer an enable prompt, shows the transport measured on the last
+  connection, and recommends automatic detection.
+- **The command box no longer stores silence as success.**
+
+### Why the exec choice matters on this switch
+
+Vendor detection only runs when it is not forced, so a wrong vendor cannot hide
+the problem; the transport, however, *is* stored per device, and a switch that
+accepts an empty exec channel keeps that choice forever. Setting Command
+transport to **Detect automatically** lets the app drive a shell whenever the
+switch needs one.
+
+Verified against a device in exactly the reported state (exec remembered, enable
+required): the read returns an actionable explanation instead of nothing, the
+same device reads 24 ports once the transport is automatic, and the explanation
+survives a page reload.
+
+## 1.1.4 — The enable secret, so the switch actually lets commands through
+
+Reported: it still fails. The switch has an admin account, and typing `enable`
+asks for a password before privileged mode.
+
+### The cause: the session never reached privileged mode
+
+Authenticating over SSH only gets you to `Switch>`. Reading ports, VLANs and
+statistics — and changing anything — needs `Switch#`, which on IOS means typing
+`enable` and answering `Password:`. The app never did that, so it was logged in,
+unprivileged, and the device refused **every** command. A refused command prints
+nothing useful, which is why it looked like "the switch returns no ports".
+
+### What is new
+
+- **Enable secret** in the switch connection settings, stored encrypted like the
+  SSH password and never returned by the API (`hasEnableSecret` only).
+- The session enters privileged mode once per connection, before anything else:
+  `enable` → the secret → `terminal length 0` → the real command. Then it stays
+  in that mode for reads, operations and the command box.
+- Privilege is decided by the **`#` prompt**, never by "the command printed no
+  error" — an unprivileged IOS refuses everything, so that check would lie.
+- The secret is sent **once**. A wrong secret is reported as a wrong secret
+  rather than retried, because three failures lock the account on many firmware
+  revisions.
+- With **no** secret stored, `enable` is not sent at all: the device would sit at
+  `Password:` and the session would hang. The app opens unprivileged and says so.
+- Reads that fail this way are now unmistakable: the probe returns
+  `privileged: false` with what the switch printed, and the UI says the session
+  never reached privileged mode and to add the enable secret — instead of
+  reporting "0 interfaces".
+
+### Also fixed
+
+- A shell channel that received its banner before the reader attached lost that
+  output, so the app could wait for a prompt that had already arrived. The
+  channel now keeps its recent output and replays it.
+- The switch list carries `hasEnableSecret`, so the warning can tell "no secret
+  stored" from "the stored secret was refused".
+
+Verified against a device that requires the enable step: the session reports
+`privileged: true`, reads 24 ports from `show interfaces status`, and a
+description change is applied, read back and verified on the device.
+
+## 1.1.3 — Devices without an SSH exec channel, and a readable `generic` adapter
+
+Reported: SSH works in the terminal and SNMP is fixed, but reading the switch
+still fails and the Capabilities card shows **Generic (read-only)**.
+
+### The cause: the terminal and the probe use different SSH channels
+
+The terminal opens an interactive **shell**. The probe, the operations and the
+command box used the SSH **exec** channel. Plenty of network firmware implements
+only a shell and refuses exec outright, so every read died with "Unable to exec"
+while the terminal on the same device worked — and the failure was reported as a
+vendor detection failure, which is why the UI said `generic`.
+
+The service now opens the connection once and decides how to drive it:
+
+1. try a real exec channel;
+2. if the device refuses it, open a shell and answer commands through it, waiting
+   for the device's own prompt instead of guessing where the output ends;
+3. **remember which one worked** per device, so the next read does not repeat the
+   probe. Settings shows the measured transport and lets it be forced to
+   `exec` or `shell`.
+
+Operations go through the same transport, so a device without exec can now be
+**changed**, not just read.
+
+### Vendor detection no longer gives up on a bare prompt
+
+The banner was used when it was non-empty, and `show version` only when it was
+blank. A device that greets with nothing but `switch>` therefore matched no
+adapter — the exact case reported. `show version` is now always read and both
+texts are used for detection.
+
+When the vendor genuinely is not recognised, the Capabilities card no longer only
+labels the device: it says the vendor was not recognised, shows **the text
+detection ran on**, and points at the vendor selector.
+
+### `generic` now reads the port table
+
+A read-only adapter that reads *nothing* was useless. The generic adapter now
+parses a port table from the three common shapes (Cisco-style, Comware-style, and
+ProCurve's numbered `Port Status` table) and still claims **no write capability**,
+so nothing unverified is offered. Once the vendor is chosen explicitly, the full
+adapter takes over.
+
+### Verified
+
+- 280 unit tests (279 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- Against a real SSH server that **rejects exec and only answers on a shell**:
+  adapter detected as `cisco_ios`, 24 ports read, mode remembered as `shell`, and a
+  disable operation returned `succeeded` with "Verified on the device."
+- **Still not verified on physical hardware.**
+
+## 1.1.2 — SNMP discovery actually reads a switch
+
+Reported after 1.1.1 fixed SSH: the terminal connects, but SNMP returns nothing.
+
+### The cause: discovery sent up to 144 datagrams, one at a time
+
+Reading a switch meant one GET per column per port — `ifDescr`, `ifAlias`,
+`ifOperStatus`, `ifType`, `dot1qPvid` and `ifHighSpeed`, six columns times
+`ifNumber` — as six serial chains. On a 24-port switch that is 144 round trips
+with a 3-second timeout each, so any device that answers slowly, rate-limits or
+filters SNMP between hosts timed out part-way and the whole discovery failed,
+while a single GET from the same machine answered fine.
+
+Discovery now **walks** each column with GETBULK. A 24-port switch is a handful of
+datagrams instead of 144, and the walk stops exactly at the end of the column
+instead of wandering the MIB.
+
+Two behaviours matter for real firmware and are both tested:
+
+- A device that refuses GETBULK outright (some old firmware answers `noSuchName`
+  for the PDU type) is walked with GETNEXT instead — slower, still correct.
+- A table indexed by a string rather than by ifIndex is no longer misread: the
+  walker records the instance suffix instead of assuming the last OID arc is the
+  port number.
+
+### The saved SNMP port was ignored
+
+Discovery always sent to port 161 regardless of the port saved on the switch's
+Settings page, so a device configured for another agent port could never be read.
+The stored port is now used (request → saved → default).
+
+### Also in this release
+
+- SNMPv2 exceptions (`noSuchObject`, `noSuchInstance`, `endOfMibView`) are decoded
+  as exceptions rather than as values, so a walk can no longer invent a port.
+- The discovery timeout is 4 seconds, and a real agent that answers with an empty
+  table now says so ("answered, but no Ethernet interfaces were found") instead of
+  reporting a timeout.
+
+### Verified
+
+- 274 unit tests (273 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- The walk is proven against a real `net-snmp` agent holding a 24-port IF-MIB
+  table: 72 varbinds across three columns in about 10 ms, and a full discovery
+  through the REST API returned 24 ports with the correct 20 up / 4 down.
+- **Still not verified against a physical switch**; the agent is a real SNMP
+  implementation, but the device is not.
+
+## 1.1.1 — SSH negotiation with older firmware, and stored SNMP/FTP settings
+
+Two fixes reported from a real installation.
+
+### "SSH negotiation failed; the device does not accept this client configuration"
+
+That message came from the transport dying **before the password was ever sent**,
+so it was not a credential problem. ssh2 only *offers* modern algorithms by
+default (curve25519, ECDH, group14-sha256, AES-GCM/CTR), while older Cisco IOS,
+Comware 5, ProCurve, ArubaOS-Switch and RouterOS 6 firmware offers only the legacy
+set (`diffie-hellman-group14-sha1`, `ssh-rsa`, `aes128-cbc`, 3DES). With no
+overlap the handshake failed with "no matching key exchange algorithm".
+
+The legacy suites are now offered **after** every modern one, so a device that
+supports both still negotiates the strong one, and a device that supports only the
+old one can connect. Only algorithms the installed ssh2 can actually execute are
+listed. The failure message also keeps the device's own reason in parentheses
+instead of flattening it into one sentence.
+
+This is pinned by `tests/ssh-algorithms.test.cjs`, which stands up a server that
+offers *nothing but* the legacy suite and completes a real exec through it. That
+test fails with the previous client configuration.
+
+### SNMP and FTP settings are now stored and editable
+
+Each switch's Settings page records the values the operator configures on the
+switch itself:
+
+- the SNMP read community (`snmp-server community <name> ro`) with its port, and
+- the FTP account (`ip ftp username` / `ip ftp password`) with its port.
+
+They are sealed with AES-256-GCM like every other credential and are never
+returned by the API — only "stored / not stored" is disclosed. A blank field keeps
+the stored value, and a separate control clears it. Port discovery now uses the
+saved community instead of requiring it to be typed on every run.
+
+Migration `0012_switch_device_services` adds the `device_services` table.
+
+### Verified
+
+- 264 unit tests (263 pass, 1 pre-existing Windows-only skip) and 3 HTTP
+  integration tests.
+- The legacy-only handshake is proven against a real SSH server on 127.0.0.1.
+  **Still not verified: a physical switch.** Vendor command syntax and parsers
+  remain tested against recorded output, not hardware.
+
+## 1.1.0 — Switch Manager and an integrated terminal
+
+`1.1.0` adds the two pieces 1.0.0 did not have: a Switch Manager that reads a
+registered switch over SSH and can change its ports, and a terminal that is a
+real session rather than a preview.
+
+### Switch Manager
+
+- **A switch list grouped by branch**, with search, branch filter and sorting.
+  Every row is a switch already registered in the inventory; nothing is
+  discovered or invented. Port counts come from the device once it has been read,
+  and from the operator's own port rows before that — the row says which.
+- **A details page per switch** with the header, the four stat cards (total,
+  connected, disconnected, PoE), and the six tabs: Port map, Port list, VLANs,
+  Statistics, Settings, Activity.
+- **The port map is generated** from the identifiers the device reported, grouped
+  by the module or stack they belong to, so an 8-port, 24-port or 48-port switch
+  with or without uplinks all read correctly. It is a logical grid, not a
+  photograph of a model.
+- **Selection works the way an operator expects**: click, Ctrl/Cmd-click,
+  Shift-click over the visible order, and a right-click that either acts on the
+  selection it landed in or replaces it. The same model drives the map and the
+  list, and the count is always shown with a way to clear it.
+- **Every change is previewed as its exact command list**, confirmed, executed,
+  and then **verified by reading the device again**. A command the CLI accepted
+  that did not change the state is reported as a failure, not a success. A bulk
+  change reports each port separately.
+- **Nothing unsupported is offered.** Capabilities are measured when the device is
+  read, and an action the adapter cannot build is shown as unavailable with the
+  reason instead of failing after a confirmation.
+
+### Vendor adapters
+
+`cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`, `aruba_os`,
+`mikrotik_routeros`, and a `generic` adapter that claims nothing beyond reading
+the running configuration. Detection uses the device's own banner, an explicit
+vendor choice never falls back silently, and a write command exists only where the
+adapter has a template for it. The output parsers are tested against captured
+output shapes, including the awkward ones: a description containing spaces, a
+port list where 10 must sort after 2, and a table with no separator line.
+
+### Integrated terminal
+
+- **SSH sessions to registered switches** using the stored credentials: the
+  browser never receives a password, and the session is opened by device id.
+- **A local shell** (PowerShell, Command Prompt, or a POSIX shell) through a real
+  pseudo-terminal — a real shell, not a simulation — but only when the
+  installation enables it *and* lists the account.
+- **Tabs, split view, resizable panes, search, copy, clear, scrollback, font size,
+  themes and full screen.** Sessions are a backend process, so navigating away
+  does not close one; a reconnect replays the scrollback the server kept.
+- **The websocket is authenticated during the upgrade**: the session cookie is
+  validated and the `Origin` header must match the request host before a terminal
+  object is reachable at all.
+
+### Credentials and security
+
+- Per-switch username, password, SSH port, protocol and vendor, stored with
+  AES-256-GCM (the same helper the camera credentials use) and never returned by
+  any endpoint, not even to an administrator.
+- **SSH host keys are pinned** on first use and a different key is refused. There
+  is no setting that skips the check; an operator can only clear the pin when the
+  device was replaced.
+- Every session is recorded to a server-side audit log under a file mode of 0600,
+  a session cannot be attached to by another account, and a session left open by a
+  restart is closed with that reason at the next start.
+
+### Database
+
+Migration `0011_switch_manager` adds `device_credentials`, `device_capabilities`,
+`switch_interfaces`, `switch_vlans`, `interface_snapshots`, `switch_operations`,
+`config_backups`, `command_library`, `command_snippets` and `terminal_sessions`,
+with indexes on device/time and interface/time. The operator's `device_ports` rows
+are never overwritten by a probe: the device's own view is stored next to them.
+
+### Host binding
+
+Loopback remains the default. A LAN address is now possible, but only as an
+explicit operator decision (`HYPERFAMILY_ALLOW_LAN=1` plus a named address, never
+a wildcard), because it changes who can reach the API. There is still no TLS in
+this build, which is why the default did not change.
+
+### Verified
+
+- 255 unit tests (one Windows-only scheduler test is skipped on other platforms)
+  and 3 HTTP integration tests, all passing.
+- The adapter, selection, SSH lifecycle, preview/confirm/verify, credential
+  sealing, host-key pinning, websocket authorization and local-shell authorization
+  paths are covered.
+- **No physical switch, Windows host or ConPTY was exercised here.** Every SSH path
+  is tested against a mock SSH server that speaks the real protocol and returns
+  recorded CLI output; the vendor syntax and parsers are therefore verified
+  against fixtures, not against hardware.
+
 ## 1.0.0 — First production release
 
 `1.0.0` is the first release promoted to `main`. It contains everything from

@@ -864,6 +864,417 @@ verification commands with real output, the risk and the rollback.
 `.github/CODEOWNERS` covers workflows, packaging, scripts, migrations, the
 updater and the inventory service.
 
+## 6q. Switch Manager and integrated terminal (1.1.0)
+
+
+Delivered on `arena/cc9f419d-hyperfamily-infrastructure-man` from `develop`
+@ `6a792b5`. Migration `0011_switch_manager`; new backend module
+`backend/src/switch-manager/`; new console pages `/switches`, `/switches/:id` and
+`/terminal`.
+
+### What exists now
+
+- **Inventory-driven switch list.** Every row is a device already registered with
+  type `Switch`. Branches, search, sorting and port counts; the count comes from
+  the device once read (`portSource: 'device'`), from the operator's `device_ports`
+  rows before that (`'manual'`), or is zero (`'none'`). A vendor chosen explicitly
+  for the connection wins; otherwise the free-text inventory vendor is mapped
+  (`vendorFromInventory`), and an unknown vendor stays `generic` rather than
+  guessing a command set.
+- **Details page.** Header, four stat cards, six tabs (Port map, Port list, VLANs,
+  Statistics, Settings, Activity). The port map is generated from the identifiers
+  the device reported and grouped by module, so it is a logical grid, not a model
+  drawing.
+- **One selection model** (`theme/src/lib/port-selection.ts`) for the map and the
+  list: click, Ctrl/Cmd-click, Shift-click over the visible order, right-click that
+  preserves an existing selection or replaces it. Count plus a clear control are
+  always visible.
+- **Change flow.** Preview returns the exact command list, execute runs it,
+  then the service **re-reads the device** and compares. A command the CLI accepted
+  that did not change state is a failure. A bulk change reports each port.
+- **Capability gating.** Capabilities are measured on read; an action the adapter
+  cannot build is disabled with the reason rather than failing after confirmation.
+- **Adapters.** `cisco_ios`, `cisco_iosxe`, `hp_comware`, `hp_procurve`,
+  `aruba_os`, `mikrotik_routeros`, `generic` (read-only). Detection uses the
+  banner; an explicit choice never silently falls back.
+- **Credentials.** AES-256-GCM at rest (shared helper with camera credentials),
+  never returned by an endpoint. SSH host keys are pinned on first use and a
+  changed key is refused; the pin can only be cleared deliberately.
+- **Terminal.** SSH sessions per registered switch by device id (the browser never
+  receives a password) and local PTY sessions gated by
+  `HYPERFAMILY_LOCAL_SHELL=1` **and** a non-empty
+  `HYPERFAMILY_LOCAL_SHELL_ALLOW`. Tabs, split, resize, search, copy, themes,
+  full screen. Server-side audit log at mode 0600; a session belongs to the account
+  that opened it; sessions left `open` by a restart are closed at start-up with
+  that reason, so the list never shows a process that does not exist.
+- **Websocket.** The session cookie and a matching `Origin` are validated **during
+  the upgrade**. `TerminalGateway` carries `@Injectable()` — without it Nest emitted
+  no `design:paramtypes`, built the gateway with zero arguments, and every upgrade
+  was denied with a generic 401.
+- **Host binding.** `backend/src/common/host-policy.ts`: loopback by default; a LAN
+  address requires that address plus `HYPERFAMILY_ALLOW_LAN=1` exactly (not
+  `'true'`); wildcards are refused with or without the flag. No TLS is added, so the
+  default remains loopback.
+
+### Tests
+
+`tests/switch-adapters.test.cjs` 24, `tests/switch-manager.test.cjs` 42,
+`tests/switch-selection.test.cjs` 14, `tests/switch-vendor-map.test.cjs` 3,
+`tests/host-policy.test.cjs` 6, plus `tests/switch-manager-http.integration.test.cjs`
+(real HTTP through the app plus a raw websocket upgrade). Root `npm test` runs
+`backend:build`, then unit, then integration.
+
+### Not verified here — do not claim otherwise
+
+- **No physical switch.** Every SSH path runs against
+  `tests/support/mock-ssh-server.cjs`, a real SSH server returning recorded CLI
+  output. Vendor syntax and parsers are verified against fixtures, not hardware.
+  A first acceptance run on real Cisco IOS/IOS-XE, Comware, ProCurve, ArubaOS-Switch
+  and RouterOS hardware is outstanding.
+- **No Windows host and no ConPTY.** The local shell is exercised on Linux only;
+  `node-pty` on Windows and the PowerShell/`cmd.exe` spawn paths are unverified in
+  this environment.
+- **No LAN acceptance.** A LAN bind and a second-machine browser were not tested;
+  plain HTTP over LAN is a deliberate, documented, opt-in limitation.
+- Enabling a firewall rule, TLS, and a durable rate limit remain P2 work.
+
+### 1.1.1 follow-up: the reported SSH negotiation failure
+
+An installed build answered every connection with "SSH negotiation failed; the
+device does not accept this client configuration." The transport died before
+authentication, so the password was never tried: ssh2 offers only modern suites by
+default and the device offered only legacy ones. `backend/src/switch-manager/
+ssh-algorithms.ts` now appends the legacy suites after the modern ones, filtered by
+what the installed ssh2 can execute, and `ssh.client.ts` passes them on every
+connection (probe, operations and terminal alike). `tests/ssh-algorithms.test.cjs`
+runs a server offering **only** `diffie-hellman-group14-sha1` / `ssh-rsa` /
+`aes128-cbc` and completes an exec through it; the same server fails with the
+previous client settings.
+
+If a device still refuses, the error now carries its own reason in parentheses
+(e.g. "(no matching host key format)"), which names the suite the firmware
+insists on. That is the value to report.
+
+SNMP and FTP settings are stored per switch in `device_services` (migration 0012),
+sealed with the camera credential helper, editable on the switch Settings page, and
+used by port discovery. Secrets are never returned by the API.
+
+### 1.1.2 follow-up: why SNMP read nothing while SSH worked
+
+Discovery sent one GET per column per port: six columns x `ifNumber`, as six serial
+chains. 144 round trips on a 24-port switch, 3 s timeout each, so a device that is
+slow or filters SNMP between hosts failed part-way while a single GET answered.
+`walkTable` in `snmp.client.ts` now walks each column with GETBULK (a `per-column`
+walk, because agents disagree about multi-column bulk layout), falls back to
+GETNEXT when GETBULK is refused, stops at the column's end, and records the
+instance suffix so a string-indexed table is not misread as port numbers. The saved
+SNMP port is honoured (it was ignored, always 161). `tests/snmp-walk.test.cjs`
+pins the walker; it was also run against a real `net-snmp` agent with a 24-port
+IF-MIB table, and a full discovery through the REST API returned 24 ports.
+
+If a real switch still returns nothing, the honest next step is a capture of what
+the device answers a GETBULK on `1.3.6.1.2.1.2.2.1.2`; some firmware only serves
+tables under a private MIB or requires SNMPv3.
+
+### 1.1.3 follow-up: "terminal works, reading does not" and a bare `generic`
+
+Two separate causes, one report.
+
+**The transport.** The terminal uses an interactive shell; the probe and every
+write used the SSH exec channel. Firmware that implements only a shell refuses
+exec, so reads failed on a device whose terminal was fine. `device-session.ts`
+opens the connection once, tries exec, falls back to driving a shell (waiting for
+the device's own prompt), and the measured mode is stored in
+`device_credentials.exec_mode` (migration 0013) so it is not re-probed. Operations
+use the same runner, so writes work too. Settings exposes the mode.
+
+**The detection.** The banner was preferred and `show version` was only read when
+the banner was empty. A device that greets with just `switch>` matched nothing and
+became `generic`. `show version` is now always read, and the banner text is stored
+in `device_capabilities.detection_banner` so the UI can show what detection saw
+instead of only its verdict.
+
+`generic` also reads the port table now (three common CLI shapes) while still
+claiming no write capability.
+
+Verified against a real SSH server that rejects exec: `cisco_ios` detected, 24
+ports read, `shell` remembered, and a disable operation verified on the device.
+
+### 1.1.4 follow-up: the switch has an `enable` password
+
+Reported a third time: still fails. The switch has an admin account and `enable`
+asks for a password. That was the missing piece: logging in over SSH only reaches
+`Switch>`, and an IOS in that mode refuses **every** command, so reads returned
+nothing and the app could only describe it as "no interfaces".
+
+`enterEnableMode()` in `ssh.client.ts` drives `enable`, waits for `Password:`
+(also `passwd:`/`secret:` and their full-width forms), sends the secret once and
+confirms privilege **only** by the `#` prompt. A wrong secret surfaces as
+`% Bad secrets`; with no secret stored `enable` is never sent, because the device
+would sit at `Password:` forever. The secret is sealed in
+`device_credentials.enable_ciphertext` (migration 0014) with the same AES-GCM
+helper as the SSH password, is settable via
+`PATCH …/switches/:id/credentials { enableSecret }`, and is exposed only as
+`hasEnableSecret` (both on the connection payload and on each switch summary).
+
+`device-session.ts` enters privileged mode once per connection, before
+`terminal length 0` and before the first command; the same `privileged` state
+covers reads, operations and the command box. The probe returns `privileged` and
+`enableOutput`, and `theme/src/lib/switch-privilege.ts` turns that into one
+sentence naming the actual cause, so "not privileged" can never be mistaken for
+"the device has no ports".
+
+A second, quieter bug was fixed on the way: an ssh2 shell channel emits its
+banner immediately, and a handler attached later saw nothing — the enable step
+silently no-op'd and the first command ran first. The channel now buffers (64 KB,
+replayed on subscribe).
+
+Verified against an SSH server that requires the enable step and refuses exec:
+`privileged: true`, 24 ports read, and a description change applied, read back
+and verified (`succeeded`, `verified: "prueba-enable"`).
+
+### 1.1.5 follow-up: "every capability is green, the read still fails, and nothing says why"
+
+Reported with screenshots: capabilities all green except `macTable`, the SSH
+terminal working, and the read failing with no message anywhere and an empty
+Activity tab. The settings showed Command transport = **SSH exec channel** — that
+was the whole problem.
+
+An exec channel cannot answer `Password:`, so a session that needs `enable` can
+never become privileged over it. `onlyExec` in `device-session.ts` hardcoded
+`privileged: true`, ignored the enable secret, and treated an empty answer as a
+successful read. The read therefore returned nothing, stored nothing, and looked
+like a switch with no ports while every chip stayed green from the earlier
+detection. Two secondary causes made it invisible: the probe's explanation lived
+in a mutable field on the singleton service (one shared box for every device and
+concurrent request), and a connection failure was recorded only as an activity
+row, which nothing on the details page reads.
+
+Fixes: `onlyExec` settles privilege on a short-lived shell and reports what it
+proved; a `DeviceRunner` now carries `verification` (`prompt` | `exec`), and an
+empty answer over exec is returned as a named failure. `withSession` returns
+`SessionDiagnostics` instead of writing shared fields. The outcome, message,
+detail and device output are stored in `device_capabilities`
+(`last_result/last_message/last_detail/last_output/last_probe_at`, migration
+0015) by the probe *and* by `recordConnectionFailure`. The details payload gained
+`lastRead` and `connection.execMode`; the page renders a banner naming the actual
+cause, and Settings warns that exec cannot answer an enable prompt.
+
+Ordering matters in `describeReadProblem`: **what the device answered is checked
+before the privilege flag**, because a switch with no enable step reports
+"unknown privilege" on exec while having read every port perfectly. A test caught
+that exact regression.
+
+Verified live: a device with exec remembered and enable required returns
+"The connection stayed unprivileged… the switch never asked for a password — it
+answered "switch>"", stored as `lastRead.result = incomplete` and still visible
+after a reload; the same device reads 4 (mock) ports with the transport set to
+shell, `lastRead.result = ok`.
+
+### 1.1.6 follow-up: "0 interfaces, 10 VLANs, 63 seconds, and Activity shows nothing"
+
+Reported on a WS-C3560-48PS. Three independent causes.
+
+**The pager.** `terminal length 0` was sent by the service *after* the adapter had
+run its first command, so `show interfaces status` was printed with the pager on:
+one screen, `--More--`, then silence until the wait expired. `show vlan brief` fits
+a screen, which is why the VLANs came back and the ports did not. The runner now
+sends `terminal length 0` itself before its first command (`prepareCommands` is
+passed by `withSession`), `runInShell` answers any pager token with a space and
+reports `paged: true`, and a wait that ends without the prompt returns
+`failed: 'timeout'` instead of an empty success.
+
+**The table shape.** `ciscoInterfaces` assumed port-then-status. A 3560/3750 puts
+`Name` between them, and a name longer than its pad glues the status to the next
+column. Both dropped every row silently. The parser now locates the status word
+anywhere in the row, ignores a `Name` heading cell, and re-splices a glued status.
+Because a single layout is a single point of failure, `commands.interfacesFallback`
+(`show ip interface brief`) and `parseInterfacesFallback` are tried when the
+primary table yields no rows; the probe reports `portSourceCommand` and a
+`portNote` describing what each command said.
+
+**Activity.** A read wrote only an audit event, and the tab lists
+`switch_operations`, so it looked like nothing had happened; a failed read wrote
+nothing. The probe now inserts a `probe` row with its outcome, reason, the command
+that produced the ports and the ports themselves; `recordConnectionFailure` uses
+the same action so both appear together. The UI shows a failed row's message in
+the message column (it was the last fallback, so failures looked blank) and prints
+`(none read)` for a read that collected nothing.
+
+`RunnerSession.exec` now returns `ExecResult` (with `failed`, `paged`,
+`durationMs`) rather than `{ output, exitCode }`, so a caller cannot confuse a
+truncated answer with an empty device.
+
+Verified live: 48 interfaces in 1.4 s with the pager on and the 3560 layout,
+`portSourceCommand: "show interfaces status"`; the read appears in Activity, and a
+failed read appears with its reason.
+
+### 1.1.7 follow-up: "the MAC table still does not work"
+
+It never had. `macTable` was in the capability set so the UI could grey it out, no
+adapter had a command for it, and `listInterfaces` was attaching rows from
+`device_ports` (the operator's port notes) under a `manual` key that looked like
+MAC data. No connection fix could satisfy it, which is why it survived four
+releases of repairs to everything else.
+
+Implemented in `adapters.ts`:
+- `ciscoMacTable` for `show mac address-table`, anchored on the address rather than
+  on a column position, handling multi-port rows, self/CPU rows with no port,
+  port-channels and long names.
+- `columnMacTable` for Comware (`display mac-address`) and ProVision
+  (`show mac-address`), which reads the column order from the table's own heading —
+  the two vendors disagree about whether VLAN or port comes first, and guessing
+  files every address under the wrong port.
+- `normalizeMac` reduces the dotted, dashed, colon and bare forms to one key.
+- `MAC_PORT_PATTERN` matches interface names by shape; a bare number is accepted as
+  a port only when the heading says the port column is numeric (ProVision prints
+  `Port 5`).
+
+Storage is `switch_mac_entries` (migration 0016), deleted and rewritten per device
+on each read: a forwarding table is a snapshot, and a merged one would keep
+addresses that aged out and claim both ports for an address that moved. The API is
+`GET .../mac-table` (filter by interface, VLAN, type-agnostic MAC fragment, limit)
+and `GET .../mac-summary` (counts per port for the map). A fragment search matches
+anywhere in the address, not only at the start.
+
+UI: a **MAC table** tab, per-port counts on the port map, and a device count in the
+port details panel.
+
+Verified live: 48 interfaces and 5 MAC rows in one session, repeated address on two
+ports preserved as two rows, self entry kept, fragment lookup `4c5f` resolving to
+`Gi1/0/3`, and a second read replacing the snapshot.
+
+### Known gaps
+
+- `terminal_sessions` list payload shape and activity/statistics field casing were
+  checked only through the UI/HTTP responses, not pinned by a contract test.
+- Running-config backup is implemented (`config-recorder.ts`) but no page surfaces
+  it yet.
+- MAC table is implemented for the Cisco, Comware and ProVision adapters;
+  RouterOS and the `generic` adapter still advertise none.
+
+---
+
+## 6r. Round of 13 reported UI/behaviour fixes (1.1.8)
+
+Operator report after 1.1.7, verbatim in substance: the port map does not look like
+the switch; ports must be odd-on-top/even-on-bottom, two rows, RJ45 shaped, VLAN
+coloured, one click; changes must always `en` with the stored enable password; the
+port list must sort by group then number; the MAC table must sort 1, 2, 3, 10…
+not 1, 10–19, 2; VLANs must be creatable/editable/deletable; Statistics shows
+nothing; remove "run a command" from Settings; snippets must be global for the
+Terminal; the terminal must not open on the switch page.
+
+**The port drawing** (`theme/src/views/switch-details/switch-port-icon.tsx`)
+- The operator pasted the vector itself (body, metal face, jack opening, detail line,
+  eight contact pins). The paths are used verbatim; **only fills are data**:
+  - the **socket face** is metal (`#94A3B8`); the VLAN colour is **not** on the socket
+    — see the second review below, where the operator moved it onto the number;
+  - a **selected** port fills body and face with selection blue (`#2563EB`);
+  - the **jack opening** is the link state: `#16A34A` online (the vector's green),
+    `#94A3B8` offline, `#D97706` disabled, `#64748B` unknown;
+  - **no text inside the SVG** — the operator wants the drawing untouched.
+- `flipped` rotates the drawing 180°. The operator reported that **both** vectors need
+  the flip relative to what was shown, so the correction is applied to the whole pair:
+  the **top row is rotated** (`flipped`) and the **bottom row keeps the drawing's own
+  orientation** — 180° + 180° = 0°. Swapping this is a two-word change in one call site
+  (`row(rows.top, true, …)` / `row(rows.bottom, false, …)`); it is driven by the
+  operator's eyes, not by anything guessable from the SVG.
+- Contact pins at full strength only when the link is up.
+- Figma (`figma.com/design/M0qpq…`) cannot be opened without a session; the pasted SVG
+  is the reference.
+
+**Port map** (`theme/src/views/switch-details/port-map.tsx`)
+- `splitRows()` puts odd numbers on the top row and even on the bottom, derived from
+  the port number in the identifier — no model is hard-coded.
+- Exactly **two rows per group**, one grid, `repeat(columns, minmax(0,1fr))`, with a
+  **column gap of 6px** for the spacing between sockets (the gap is not repeated per
+  cell, so neighbours do not get double spacing).
+- `columnCountOf()` measures the widest row **across all groups**, so every group draws
+  its sockets at the same size — opening a different group never resizes the ports.
+- **One group open at a time** (`openKey`), the first group open by default.
+- The **number is outside the socket**: above the top row, below the bottom row, and
+  it carries the port's **VLAN colour** (muted or success when the port has no VLAN).
+- The **selected** socket is filled blue (`SwitchPortIcon selected`), and the cell gets
+  `bg-primary/5`; the old ring around the tile is gone — the socket itself says it.
+- The `viewBox` is cropped to the drawing (`17 30 126 100`, not `0 0 160 160`), which
+  makes every socket bigger **without** widening the grid: the margin the vector
+  arrived with was being paid for out of the column width. The crop is symmetric about
+  (80, 80), so the 180° rotation centre did not move.
+- A **VLAN key** above the map lists every VLAN as colour + number + port count.
+- **Speed is only in the details**, not on the map.
+- **View details is a pop-up** (`PortDetailsDialog`, same body as the old side panel).
+  It is opened by the context menu's "View details" and by a double-click on a socket.
+  The side panel is gone so the map gets the full card width.
+- The context menu records **which port it was raised on** (`menuSelection`): "View
+  details" used to show the first port of a Ctrl-built selection instead of the one
+  right-clicked. It also opens at the real pointer position (it was `{x:0,y:0}`).
+
+**Selection bar** (`theme/src/views/switch-details-view.tsx`)
+- The bar is **inside** `<Tabs>`, rendered as a flex row with `<TabsList>`: it spans the
+  width of the tab strip and the content below it, not the whole page.
+- Its height is **reserved** (`min-h-8`, transparent text "no ports selected") so
+  selecting the first port does not push the tabs and the map down. It used to be a
+  `sticky top-0` block above `<Tabs>`, which moved everything when it appeared.
+
+**Privileged mode** (`switch-manager.service.ts`)
+- `executePreview` and the new `applyVlanChange` both open the runner with
+  `{ enableSecret, prepareCommands: ['terminal length 0'] }` and abort with a
+  400 quoting the switch's own answer when `!runner.privileged`. Nothing is sent.
+- The preview adds a warning (not a block) when no enable secret is stored.
+- Incident worth remembering: the abort was first written **without**
+  `runner.close()`, so a failed enable left the SSH client open and tests hung
+  instead of failing. Both abort paths close the session.
+
+**VLAN CRUD**
+- `VlanChange` + `buildVlanCommands?` on the adapter type; Cisco (`configure
+  terminal`, `vlan N`, `name X`, `exit`, `end` / `no vlan N`) and Comware
+  (`system-view`, `vlan N`, `name X`, `quit`, `quit` / `undo vlan N`).
+- `applyVlanChange()` validates the name against `^[A-Za-z0-9][A-Za-z0-9 ._-]*$`
+  before it can reach a command, refuses a duplicate create, a missing
+  rename/delete, and a delete while ports still belong to the VLAN (naming them),
+  then reads `show vlan brief` back and reports what the device says.
+- Routes: `POST /switches/:id/vlans`, `PATCH /switches/:id/vlans/:vlanId`,
+  `DELETE /switches/:id/vlans/:vlanId`. Client: `api.switchManager.createVlan /
+  renameVlan / deleteVlan`, UI in `switch-details/vlan-dialog.tsx`.
+
+**Ordering**
+- `compareInterfaceNames()` (exported from the service) compares digit runs as
+  numbers and empty interface names last; used for the MAC table and for a VLAN's
+  member port list. The port list sorts group-then-number in the view.
+
+**Statistics** — the tab now explains itself and has a **Collect counters now**
+button; the probe only writes snapshots when `refreshStats` is true, which is why
+the tab was permanently empty.
+
+**Settings / Terminal** — the "Run a command" card and the per-vendor snippets card
+are removed from Settings. Snippets live on the Terminal page (global list, copy to
+clipboard, delete). `openSwitchSession(deviceId, { silent: true })` opens the pane
+without revealing the panel; the switch page uses it and navigates to `Terminal`.
+
+**Tests** — `tests/switch-vlan-change.test.cjs` (7 tests: create/rename/delete
+against a mutable mock VLAN table, refusals, "nothing is sent without privileged
+mode", both ordering rules). `tests/support/mock-enable-switch.cjs` gained a
+mutable VLAN table, `exit`, `vlan N`, `no vlan N`, `name X` and a `show vlan brief`
+rendered from state. `tests/support/mock-ssh-server.cjs` gained `shellPrompt`, so a
+fixture can be a device whose account lands in privileged mode; every operation
+fixture in `switch-manager.test.cjs` and the HTTP integration fixture now sets
+`shellPrompt: '<host># '`, because a change against a `switch>`-only shell is
+correctly refused and would no longer exercise the operation.
+
+**Dev-server cookie fix** (`theme/src/lib/api.ts`) — every request now uses
+`credentials: 'include'`. The theme dev server proxies `/api` to another port, so the
+API origin differs from the page origin and `same-origin` sent no cookie: the preview
+always showed the sign-in card even with a valid session. Production serves the app
+from the backend's own origin, so nothing changes there.
+
+**Deep links** (`theme/src/state/console-provider.tsx`) — `?device=<id>` opens that
+switch's detail page and `?page=SwitchManager|Terminal` opens those pages, so a screen
+can be linked to directly (and reviewed without clicking through the console).
+
+Baseline: `npm test` **301 tests, 300 pass, 0 fail, 1 skipped**; HTTP 3/3; both
+type checks clean; `theme:build` succeeds.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

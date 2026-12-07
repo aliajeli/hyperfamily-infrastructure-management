@@ -205,4 +205,68 @@ Add --keep-recovered only when you intentionally want to retain the isolated val
 
 The Monitoring workspace can run one ICMP echo request against each registered device management IPv4 address (up to 25 targets per run). Results are persisted per device with timestamp, measured response time when available, and a clear no-reply/error distinction. Each check is audit logged. A no-reply result is not proof that the device is offline because ICMP may be filtered.
 
-This is an on-demand, read-only probe. It does not discover hosts, scan ports, poll SNMP, connect to routers/NVRs, or change device configuration. The backend remains bound to loopback; LAN monitoring is not enabled.
+This is an on-demand, read-only probe. It does not discover hosts, scan ports, poll SNMP, connect to routers/NVRs, or change device configuration. The backend is bound to loopback unless an operator deliberately enables a LAN bind (see *Binding* below).
+
+## Switch Manager and the integrated terminal
+
+Switch Manager manages switches that are **already registered** in the device
+inventory. It does not scan a network and it never invents a device.
+
+1. Register the switch under Devices with type `Switch` and its management
+   address, then open **Switch Manager**.
+2. In **Settings**, enter the SSH username and password, the SSH port and,
+   optionally, the vendor. Leaving the vendor on *detect automatically* reads the
+   device's own banner. Leaving the password blank keeps the stored one.
+3. **Refresh** reads the device: model and version, capabilities, interfaces,
+   VLANs, and (on request) interface counters.
+4. Select ports on the map or in the list — click, Ctrl-click, Shift-click, or
+   right-click for the action menu. Every change shows its exact command list
+   before it runs, and the result is verified by reading the device again.
+
+The adapter decides what is possible. `cisco_ios`, `cisco_iosxe`, `hp_comware`,
+`hp_procurve`, `aruba_os` and `mikrotik_routeros` each implement their own command
+syntax; anything else gets a read-only adapter, so an unsupported action is never
+offered. A capability is reported as supported only after the device was read.
+
+`device_ports` (the operator's own port rows from the Switch ports page) is a
+separate record from `switch_interfaces` (what the device reported). A probe never
+overwrites the operator's data, and a manual note stays attached to its port.
+
+### Credentials
+
+Switch passwords are sealed with AES-256-GCM using the same key derivation as the
+camera credentials, and no endpoint returns them — not even to an administrator.
+The SSH host key is pinned on first connection; a device that later presents a
+different key is refused. To replace a switch at the same address, clear the pin in
+Settings.
+
+### Terminal
+
+The terminal is a real session. An SSH session is opened for a registered switch
+by id, using its stored credentials, and the browser never receives a password. A
+local shell (PowerShell, Command Prompt, or a POSIX shell) runs through a real
+pseudo-terminal and is enabled only when both of these are set:
+
+```
+HYPERFAMILY_LOCAL_SHELL=1
+HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob
+```
+
+An empty allowlist denies everyone, and the flag alone does not grant access. Every
+session is written to a server-side log with mode 0600, a session belongs to the
+account that opened it, and the websocket that carries it is authenticated during
+the upgrade (session cookie plus a matching `Origin`).
+
+### Binding
+
+The backend stays on loopback by default. To listen on a LAN address, set the
+address **and** the explicit permission:
+
+```
+HYPERFAMILY_HOST=192.168.1.10
+HYPERFAMILY_ALLOW_LAN=1
+```
+
+A wildcard address is refused, and this build still serves plain HTTP, so only do
+this on a network the operator already trusts.
+

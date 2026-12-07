@@ -38,7 +38,15 @@ async function request<T>(path: string, options: RequestInitWithAuth = {}): Prom
   if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
   try {
-    response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' });
+    /*
+     * `include`, not `same-origin`: the theme dev server (5273-5276) proxies `/api`
+     * to the backend on another port, so the API origin differs from the page
+     * origin in development and `same-origin` sent no cookie at all — every page
+     * showed the sign-in card even with a valid session. In production the app is
+     * served from the backend's own origin, where the two are identical and no
+     * cookie is ever sent cross-site.
+     */
+    response = await fetch(path, { ...init, headers, credentials: 'include', cache: 'no-store' });
   } catch {
     throw new ApiError('The local service is unreachable. Confirm that it is running.', 0);
   }
@@ -348,6 +356,288 @@ export type BackupList = {
   schedule: { enabled: boolean; frequency: string; localTime: string; retentionCount: number; timeZone: string };
 };
 
+
+/* ------------------------------------------------- switch manager & terminal */
+
+export type SwitchPortCounts = { total: number; connected: number; disconnected: number; disabled: number; poe: number };
+
+export type ManagedSwitch = {
+  deviceId: string;
+  branchId: string;
+  branchName: string;
+  name: string;
+  vendor: string;
+  vendorLabel: string;
+  declaredVendor: string;
+  model: string;
+  ipAddress: string;
+  status: string;
+  protocol: string;
+  sshPort: number;
+  hasCredentials: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
+  hostKeyPinned: boolean;
+  adapter: string;
+  capabilitiesAvailable: boolean;
+  portSource: 'device' | 'manual' | 'none';
+  portCounts: SwitchPortCounts;
+  lastProbeAt: string;
+};
+
+export type SwitchCapabilities = {
+  adapter: string;
+  adapterLabel: string;
+  detected: Record<string, boolean>;
+  detectedAt: string;
+  detectedVersion: string;
+  /** False when the read worked but the banner matched no known adapter. */
+  vendorDetected: boolean;
+  /** The text detection ran on; empty when the vendor was chosen explicitly. */
+  detectionBanner: string;
+  supportedActions: string[];
+};
+
+export type ManagedInterface = {
+  id: string;
+  interfaceName: string;
+  portIndex: number;
+  description: string;
+  interfaceType: string;
+  adminStatus: 'up' | 'down' | 'unknown';
+  operStatus: 'up' | 'down' | 'unknown';
+  vlanId: number | null;
+  speedMbps: number | null;
+  duplex: string;
+  poeSupported: boolean;
+  poeEnabled: boolean;
+  poePowerMw: number | null;
+  lastStatusChange: string;
+  updatedAt: string;
+  manual: { port_number: number; name: string; ip_address: string; details: string } | null;
+};
+
+export type ManagedVlan = {
+  id: string;
+  vlanId: number;
+  name: string;
+  status: 'active' | 'suspended' | 'unknown';
+  updatedAt: string;
+  interfaces: string[];
+};
+
+export type VlanChangeResult = {
+  vlanId: number;
+  kind: 'create' | 'rename' | 'delete';
+  name: string;
+  result: 'succeeded' | 'failed' | 'partial';
+  message: string;
+  commands: string[];
+  output: string;
+  vlans: ManagedVlan[];
+};
+
+export type SwitchSnapshot = {
+  /** False when the session never reached privileged mode, so commands are refused. */
+  privileged?: boolean;
+  enableOutput?: string;
+  id: string;
+  interfaceName: string;
+  capturedAt: string;
+  rxBytes: number | null;
+  txBytes: number | null;
+  rxPackets: number | null;
+  txPackets: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDiscards: number | null;
+  txDiscards: number | null;
+  operStatus: string;
+};
+
+export type SwitchServices = {
+  snmp: { hasCommunity: boolean; port: number };
+  ftp: { username: string; hasPassword: boolean; port: number };
+  updatedAt: string;
+};
+
+export type SwitchConnection = {
+  protocol: string;
+  sshPort: number;
+  username: string;
+  hasPassword: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
+  /** auto = try exec then fall back to an interactive shell; exec / shell force one. */
+  execMode: string;
+  vendorChoice: string;
+  hostKeyPinned: boolean;
+  hostKeyAlgorithm: string;
+  hostKeyFingerprint: string;
+  credentialsUpdatedAt: string;
+};
+
+export type SwitchDetail = {
+  device: {
+    id: string;
+    name: string;
+    hostname: string;
+    vendor: string;
+    model: string;
+    ipAddress: string;
+    location: string;
+    status: string;
+    branchId: string;
+    branchName: string;
+  };
+  connection: SwitchConnection;
+  capabilities: SwitchCapabilities;
+  portCounts: SwitchPortCounts;
+  portSource: 'device' | 'manual';
+  /**
+   * How the last read of this switch went, kept with the device. An empty result
+   * means it has never been read; 'incomplete' means it answered but the ports
+   * could not be collected, and `message` says why.
+   */
+  lastRead: {
+    result: '' | 'ok' | 'incomplete' | 'failed';
+    message: string;
+    detail: string;
+    output: string;
+    at: string;
+  };
+};
+
+/** One row of the switch's forwarding table. */
+export type MacEntry = {
+  id: string;
+  /** Lowercase, colon-separated. */
+  mac: string;
+  vlanId: number | null;
+  /** The interface the address is learned on, as the device prints it. */
+  interfaceName: string;
+  entryType: 'static' | 'dynamic' | 'secure' | 'self' | 'other';
+  source: 'device' | 'manual';
+  capturedAt: string;
+};
+
+export type MacSummary = {
+  total: number;
+  /** When the table was read; empty when it never has been. */
+  capturedAt: string;
+  /** Addresses learned per interface name. */
+  byInterface: Record<string, number>;
+};
+
+export type SwitchProbeResult = {
+  deviceId: string;
+  /** False when the switch refused privileged mode, so commands were not read. */
+  privileged?: boolean;
+  /** What the switch printed while trying to enter privileged mode. Never includes the secret. */
+  enableOutput?: string;
+  /** The transport this read actually used, as measured on the device. */
+  mode?: 'exec' | 'shell';
+  /** The one sentence that says what went wrong; empty when the read worked. */
+  problem?: string;
+  adapter: string;
+  adapterLabel: string;
+  model: string;
+  version: string;
+  capabilities: Record<string, boolean>;
+  interfaces: number | null;
+  vlans: number | null;
+  /** Rows in the forwarding table; null when the vendor offers none. */
+  macEntries?: number | null;
+  /** Which command produced the port list, and what the other one said. */
+  portSourceCommand?: string;
+  portNote?: string;
+  statisticsCollected: number;
+  durationMs: number;
+  previouslyDetected: boolean;
+  hostKey: { pinned: boolean; fingerprint: string };
+};
+
+export type OperationPreview = {
+  previewId: string;
+  operationId: string;
+  deviceId: string;
+  action: string;
+  adapter: string;
+  interfaces: string[];
+  commands: string[];
+  previous: Record<string, string>;
+  warnings: string[];
+  blocked: string[];
+  expiresAt: string;
+};
+
+export type OperationDetail = {
+  interfaceName: string;
+  status: 'succeeded' | 'failed' | 'skipped';
+  message: string;
+  output: string;
+  verified: string;
+};
+
+export type OperationResult = {
+  operationId: string;
+  deviceId: string;
+  action: string;
+  result: 'succeeded' | 'failed' | 'partial';
+  details: OperationDetail[];
+  configBackupId: string;
+  finishedAt: string;
+};
+
+export type ActivityEntry = {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  action: string;
+  interfaces: string[];
+  previousValue: string;
+  newValue: string;
+  commands: string[];
+  result: string;
+  message: string;
+  details: OperationDetail[];
+  createdAt: string;
+  finishedAt: string;
+};
+
+export type CommandLibraryGroup = {
+  category: string;
+  commands: { id: string; title: string; command: string; description: string; mutating: boolean; vendor: string; source: string }[];
+};
+
+export type CommandSnippet = {
+  id: string;
+  name: string;
+  vendor: string;
+  commands: string;
+  description: string;
+  createdAt: string;
+};
+
+export type TerminalSession = {
+  id: string;
+  kind: 'local' | 'ssh';
+  title: string;
+  protocol: string;
+  host: string;
+  port: number | null;
+  shell: string;
+  status: 'starting' | 'open' | 'closed' | 'failed';
+  closeReason: string;
+  deviceId: string | null;
+  deviceName: string;
+  branchName: string;
+  ipAddress: string;
+  openedAt: string;
+  attached: boolean;
+  createdAtMs: number;
+};
+
 /* ------------------------------------------------------------------ mapping */
 
 type Row = Record<string, unknown>;
@@ -506,6 +796,140 @@ export const api = {
         `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/credentials`,
         json('DELETE'),
       ),
+  },
+  /**
+   * Switch Manager. Every mutating call is a two-step flow on purpose: the preview
+   * is what an operator approves, and only the previewed command list can run.
+   */
+  switchManager: {
+    list: () =>
+      request<{ branches: { branchId: string; branchName: string; switches: ManagedSwitch[] }[]; total: number }>(
+        '/api/v1/switch-manager/switches',
+      ),
+    detail: (deviceId: string) =>
+      request<SwitchDetail>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}`),
+    interfaces: (deviceId: string) =>
+      request<ManagedInterface[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/interfaces`),
+    vlans: (deviceId: string) =>
+      request<ManagedVlan[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans`),
+    /**
+     * Create, rename or delete a VLAN on the device.
+     *
+     * The answer is the device's own report after the commands were sent, not an
+     * acknowledgement: a VLAN the switch ignored comes back as a failure.
+     */
+    createVlan: (deviceId: string, input: { vlanId: number; name: string }) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans`,
+        json('POST', { ...input, kind: 'create' }),
+      ),
+    renameVlan: (deviceId: string, vlanId: number, name: string) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans/${vlanId}`,
+        json('PATCH', { name }),
+      ),
+    deleteVlan: (deviceId: string, vlanId: number) =>
+      request<VlanChangeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans/${vlanId}`,
+        { method: 'DELETE' },
+      ),
+    statistics: (deviceId: string, interfaceName?: string, limit?: number) => {
+      const query = new URLSearchParams();
+      if (interfaceName) query.set('interfaceName', interfaceName);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString();
+      return request<SwitchSnapshot[]>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/statistics${suffix ? `?${suffix}` : ''}`,
+      );
+    },
+    liveStatistics: (deviceId: string, interfaceName: string) =>
+      request<{ interfaceName: string; capturedAt: string; counters: Record<string, number | null> | null; raw: string }>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/interfaces/${encodeURIComponent(interfaceName)}/statistics`,
+      ),
+    credentials: (deviceId: string) =>
+      request<SwitchConnection | null>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/credentials`),
+    saveCredentials: (deviceId: string, input: Record<string, unknown>) =>
+      request<SwitchConnection | null>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/credentials`,
+        json('PATCH', input),
+      ),
+    services: (deviceId: string) =>
+      request<SwitchServices>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`),
+    saveServices: (deviceId: string, input: Record<string, unknown>) =>
+      request<SwitchServices>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`,
+        json('PATCH', input),
+      ),
+    probe: (deviceId: string, refreshStats = false) =>
+      request<SwitchProbeResult>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/probe`,
+        json('POST', { refreshStats }),
+      ),
+    preview: (deviceId: string, input: { action: string; interfaces: string[]; value?: string | number }) =>
+      request<OperationPreview>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/operations/preview`,
+        json('POST', input),
+      ),
+    execute: (previewId: string) =>
+      request<OperationResult>(
+        `/api/v1/switch-manager/operations/${encodeURIComponent(previewId)}/execute`,
+        json('POST', {}),
+      ),
+    runCommand: (deviceId: string, command: string, confirmed = false) =>
+      request<{ output: string; rejected: boolean; mutating: boolean; adapter: string }>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/commands`,
+        json('POST', { command, confirmed }),
+      ),
+    activity: (deviceId?: string, limit?: number) => {
+      const query = new URLSearchParams();
+      if (deviceId) query.set('deviceId', deviceId);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString();
+      return request<ActivityEntry[]>(`/api/v1/switch-manager/activity${suffix ? `?${suffix}` : ''}`);
+    },
+    macTable: (deviceId: string, filter: { interfaceName?: string; mac?: string; vlanId?: number; limit?: number } = {}) => {
+      const query = new URLSearchParams();
+      if (filter.interfaceName) query.set('interface', filter.interfaceName);
+      if (filter.mac) query.set('mac', filter.mac);
+      if (filter.vlanId !== undefined) query.set('vlan', String(filter.vlanId));
+      if (filter.limit) query.set('limit', String(filter.limit));
+      const suffix = query.toString();
+      return request<MacEntry[]>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/mac-table${suffix ? `?${suffix}` : ''}`,
+      );
+    },
+    macSummary: (deviceId: string) =>
+      request<MacSummary>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/mac-summary`),
+    library: (vendor?: string) =>
+      request<CommandLibraryGroup[]>(
+        `/api/v1/switch-manager/command-library${vendor ? `?vendor=${encodeURIComponent(vendor)}` : ''}`,
+      ),
+    complete: (vendor: string, prefix: string) =>
+      request<{ command: string; title: string }[]>(
+        `/api/v1/switch-manager/command-library/complete?vendor=${encodeURIComponent(vendor)}&prefix=${encodeURIComponent(prefix)}`,
+      ),
+    snippets: () => request<CommandSnippet[]>('/api/v1/switch-manager/snippets'),
+    createSnippet: (input: { name: string; vendor?: string; commands: string; description?: string }) =>
+      request<CommandSnippet>('/api/v1/switch-manager/snippets', json('POST', input)),
+    deleteSnippet: (id: string) =>
+      request<{ success: boolean }>(`/api/v1/switch-manager/snippets/${encodeURIComponent(id)}`, json('DELETE')),
+    backups: (deviceId: string) =>
+      request<{ id: string; trigger: string; bytes: number; createdAt: string }[]>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/backups`,
+      ),
+    backupUrl: (deviceId: string, backupId: string) =>
+      `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/backups/${encodeURIComponent(backupId)}`,
+  },
+  terminal: {
+    sessions: () => request<TerminalSession[]>('/api/v1/terminal/sessions'),
+    create: (input: { kind: 'local' | 'ssh'; deviceId?: string; shell?: string; columns?: number; rows?: number }) =>
+      request<TerminalSession>('/api/v1/terminal/sessions', json('POST', input)),
+    close: (id: string) => request<{ success: boolean }>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}`, json('DELETE')),
+    /** The websocket URL for a session; the session cookie travels with it. */
+    socketUrl: (id: string) => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${protocol}//${window.location.host}/api/v1/terminal/socket?sessionId=${encodeURIComponent(id)}`;
+    },
   },
   updates: {
     check: (channel: string) => request<UpdateCheck>(`/api/v1/updates/check?channel=${encodeURIComponent(channel)}`),

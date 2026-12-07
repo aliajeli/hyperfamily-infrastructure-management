@@ -1,0 +1,2556 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { openSecret, sealSecret } from '../cameras/camera-crypto';
+import { DatabaseService } from '../database/database.service';
+import {
+  type Adapter,
+  type ParsedMacEntry,
+  type Capability,
+  type InterfaceStats,
+  type ParsedInterface,
+  type PortSetting,
+  adapterFor,
+  capabilitiesOf,
+  commandFailed,
+  detectAdapter,
+} from './adapters';
+import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
+import { SshError, type ExecResult, type SshSession, openSshSession } from './ssh.client';
+import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
+
+type Input = Record<string, unknown>;
+
+/**
+ * Decrypt the privileged-mode secret of a stored credential row.
+ *
+ * Read in exactly one place, so the value cannot leak through a payload by
+ * accident: `getCredentials` reports only whether one exists.
+ */
+function enableSecretOf(row: unknown): string {
+  const stored = row as { enable_ciphertext?: string; enable_iv?: string; enable_tag?: string } | undefined;
+  if (!stored?.enable_ciphertext) return '';
+  try {
+    return openSecret({
+      ciphertext: stored.enable_ciphertext,
+      iv: stored.enable_iv ?? '',
+      tag: stored.enable_tag ?? '',
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Compare two port names the way an operator counts ports.
+ *
+ * `Gi1/0/2` comes before `Gi1/0/10`, and a chassis the device reports as `1/0/9`
+ * comes before `1/0/10`. Numbers inside the name are compared as numbers, and the
+ * text around them as text, so a switch with two stacks still sorts sensibly.
+ */
+export function compareInterfaceNames(left: string, right: string): number {
+  // A row with no interface (the switch's own CPU address) is not port 0: it goes
+  // last, where a reader looks for it, not first.
+  if (!left) return right ? 1 : 0;
+  if (!right) return -1;
+  const parts = (value: string) => value.match(/\d+|\D+/g) ?? [value];
+  const a = parts(left);
+  const b = parts(right);
+  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+    const one = a[index];
+    const other = b[index];
+    const numeric = /^\d+$/.test(one) && /^\d+$/.test(other);
+    const diff = numeric ? Number(one) - Number(other) : one.localeCompare(other, undefined, { numeric: false });
+    if (diff !== 0) return diff;
+  }
+  return a.length - b.length || left.localeCompare(right);
+}
+
+/**
+ * What a caller inside the service gets to use.
+ *
+ * Looks like an SSH session, but the exec behind it may be running through an
+ * interactive shell, so nothing that calls it has to know which one this device
+ * needed.
+ */
+export type RunnerSession = {
+  /**
+   * The device's answer plus what the transport can say about it: whether the wait
+   * expired, whether the switch paged, and how long it took. A caller that only
+   * looks at `output` cannot tell a truncated read from an empty device.
+   */
+  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
+  shell(columns: number, rows: number): ReturnType<SshSession['shell']>;
+  hostKey: SshSession['hostKey'];
+};
+
+const SWITCH_VENDOR_IDS = [
+  'auto', 'cisco_ios', 'cisco_iosxe', 'hp_comware', 'hp_procurve', 'aruba_os', 'mikrotik_routeros', 'generic',
+] as const;
+
+export const CREDENTIAL_FIELDS = [
+  'username', 'password', 'protocol', 'sshPort', 'vendor', 'execMode', 'clearHostKey',
+  'enableSecret', 'clearEnableSecret',
+] as const;
+
+export const OPERATION_FIELDS = ['action', 'interfaces', 'value', 'note'] as const;
+export const PREVIEW_FIELDS = ['action', 'interfaces', 'value'] as const;
+
+/**
+ * Map a vendor string written by an operator in the device inventory onto an
+ * adapter id. The inventory is free text ('HP', 'HPE Comware', 'MikroTik'), so an
+ * unrecognised value stays empty and the adapter falls back to `generic` rather
+ * than guessing a command set for a device nobody has read.
+ */
+export function vendorFromInventory(vendor: string): string {
+  const text = String(vendor ?? '').trim().toLowerCase();
+  if (!text) return '';
+  if (/^(cisco_ios|cisco ios)$/.test(text)) return 'cisco_ios';
+  if (/^(cisco_iosxe|cisco ios-?xe)$/.test(text)) return 'cisco_iosxe';
+  if (/comware|h3c|hpe/.test(text)) return 'hp_comware';
+  if (/procurve|provision/.test(text)) return 'hp_procurve';
+  if (/aruba/.test(text)) return 'aruba_os';
+  if (/mikrotik|routeros/.test(text)) return 'mikrotik_routeros';
+  if (/^cisco$/.test(text)) return 'cisco_ios';
+  return '';
+}
+
+export type SwitchSummary = {
+  deviceId: string;
+  branchId: string;
+  branchName: string;
+  name: string;
+  vendor: string;
+  vendorLabel: string;
+  /** The adapter the inventory implies, before the device was read. */
+  declaredVendor: string;
+  model: string;
+  ipAddress: string;
+  status: string;
+  protocol: string;
+  sshPort: number;
+  hasCredentials: boolean;
+  /** Whether a privileged-mode ("enable") secret is stored. Never the secret itself. */
+  hasEnableSecret: boolean;
+  hostKeyPinned: boolean;
+  adapter: string;
+  capabilitiesAvailable: boolean;
+  /** Where the port counts come from: the device itself, or operator-entered rows. */
+  portSource: 'device' | 'manual' | 'none';
+  portCounts: { total: number; connected: number; disconnected: number; disabled: number; poe: number };
+  lastProbeAt: string;
+};
+
+/**
+ * What one session learned about the device, carried back to the caller.
+ *
+ * The probe result, the stored read status and the "why is this switch not
+ * working" explanation are all built from this, so they cannot disagree with each
+ * other or with a concurrent read of another device.
+ */
+export type SessionDiagnostics = {
+  mode: 'exec' | 'shell';
+  /** 'prompt' when the device's own prompt proved privilege, 'exec' when nothing could. */
+  verification: 'prompt' | 'exec';
+  privileged: boolean;
+  enableOutput: string;
+  /** The text vendor detection ran on; empty when the vendor was chosen explicitly. */
+  banner: string;
+};
+
+export type OperationPreview = {
+  previewId: string;
+  operationId: string;
+  deviceId: string;
+  action: string;
+  adapter: string;
+  interfaces: string[];
+  commands: string[];
+  previous: Record<string, string>;
+  warnings: string[];
+  /** True when a capability or state means the operation must not run. */
+  blocked: string[];
+  expiresAt: string;
+};
+
+type PreviewEntry = OperationPreview & {
+  expiresAtMs: number;
+  /** The exact value the operator confirmed; replayed per interface on execution. */
+  setting: PortSetting;
+};
+
+export type OperationDetail = {
+  interfaceName: string;
+  status: 'succeeded' | 'failed' | 'skipped';
+  message: string;
+  output: string;
+  verified: string;
+};
+
+type DeviceRow = {
+  id: string;
+  branch_id: string;
+  name: string;
+  device_type: string;
+  vendor: string;
+  model: string;
+  management_ip: string;
+  status: string;
+  hostname: string;
+  location: string;
+  branch_name?: string;
+};
+
+type CredentialRow = {
+  device_id: string;
+  username: string;
+  password_ciphertext: string;
+  password_iv: string;
+  password_tag: string;
+  protocol: string;
+  ssh_port: number;
+  vendor: string;
+  host_key_base64: string;
+  host_key_algorithm: string;
+  updated_at: string;
+};
+
+type InterfaceRow = {
+  id: string;
+  device_id: string;
+  interface_name: string;
+  port_index: number;
+  description: string;
+  interface_type: string;
+  admin_status: string;
+  oper_status: string;
+  vlan_id: number | null;
+  speed_mbps: number | null;
+  duplex: string;
+  poe_supported: number;
+  poe_enabled: number;
+  poe_power_mw: number | null;
+  last_status_change: string;
+  updated_at: string;
+};
+
+/** Which stored setting each action needs, and the capability it depends on. */
+const ACTION_CAPABILITY: Record<string, Capability> = {
+  enable: 'portEnable',
+  disable: 'portDisable',
+  description: 'description',
+  vlan: 'vlans',
+  speed: 'speed',
+  duplex: 'duplex',
+  poe: 'poe',
+};
+
+const PREVIEW_TTL_MS = 5 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 30_000;
+
+const uuid = (id: string): string => {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new BadRequestException('Invalid resource id.');
+  return id;
+};
+
+const isIpv4 = (value: string): boolean => {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+};
+
+const groupPorts = (interfaces: { operStatus: string; adminStatus: string; poeSupported: boolean }[]) => {
+  const counts = { total: 0, connected: 0, disconnected: 0, disabled: 0, poe: 0 };
+  for (const entry of interfaces) {
+    counts.total += 1;
+    if (entry.adminStatus === 'down') counts.disabled += 1;
+    else if (entry.operStatus === 'up') counts.connected += 1;
+    else counts.disconnected += 1;
+    if (entry.poeSupported) counts.poe += 1;
+  }
+  return counts;
+};
+
+/**
+ * Switch Manager.
+ *
+ * The inventory stays in `devices`; this service adds the device's own view of
+ * its ports, and every configuration change goes through the same three steps:
+ * preview the exact commands, confirm them, then verify the resulting state by
+ * reading the device again. A command that was accepted by the CLI but did not
+ * change the state is reported as failed.
+ */
+@Injectable()
+export class SwitchManagerService {
+  private readonly logger = new Logger('SwitchManager');
+  /**
+   * What the last probe read from the device, kept so the outcome can be stored
+   * with the capabilities. Without it the UI can only say "generic" and an
+   * operator cannot tell a real unknown vendor from a device that never answered.
+   */
+  /**
+   * Why a read produced what it produced, carried by the session that performed it.
+   *
+   * This used to be four fields on the service instance. That is one shared box for
+   * every device and every concurrent request: the probe wrote it, the next request
+   * read it, and a read that never reached the device inherited the explanation of
+   * an older one — or nothing. The result was an operator staring at a failed read
+   * with no message, which is precisely the state this type exists to end.
+   */
+  private lastDetection: { detected: boolean; banner: string } = { detected: true, banner: '' };
+  /** Whether the last session reached privileged mode, and what enable printed. */
+  private lastPrivileged = true;
+  private lastEnableOutput = '';
+  private lastBanner = '';
+  private readonly previews = new Map<string, PreviewEntry>();
+  /** One configuration session per device at a time, so commands cannot interleave. */
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly db: DatabaseService) {}
+
+  /* ------------------------------------------------------------ inventory */
+
+  private requireSwitch(deviceId: string): DeviceRow {
+    const row = this.db.connection
+      .prepare(
+        `SELECT d.id, d.branch_id, d.name, d.device_type, d.vendor, d.model, d.management_ip,
+                d.status, d.hostname, d.location
+           FROM devices d WHERE d.id = ?`,
+      )
+      .get(uuid(deviceId)) as DeviceRow | undefined;
+    if (!row) throw new NotFoundException('Device not found.');
+    if (row.device_type !== 'switch') {
+      throw new BadRequestException('Switch Manager only accepts devices of type Switch.');
+    }
+    return row;
+  }
+
+  private credentialRow(deviceId: string): CredentialRow | undefined {
+    return this.db.connection.prepare('SELECT * FROM device_credentials WHERE device_id = ?').get(deviceId) as
+      | CredentialRow
+      | undefined;
+  }
+
+  private capabilityRow(deviceId: string) {
+    return this.db.connection
+      .prepare(
+        `SELECT adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
+                last_result, last_message, last_detail, last_output, last_probe_at
+           FROM device_capabilities WHERE device_id = ?`,
+      )
+      .get(deviceId) as
+      | {
+          adapter: string;
+          detected_model: string;
+          detected_version: string;
+          capabilities_json: string;
+          detected_at: string;
+          detection_banner: string;
+          last_result: string;
+          last_message: string;
+          last_detail: string;
+          last_output: string;
+          last_probe_at: string;
+        }
+      | undefined;
+  }
+
+  private interfaceRows(deviceId: string): InterfaceRow[] {
+    return this.db.connection
+      .prepare('SELECT * FROM switch_interfaces WHERE device_id = ? ORDER BY port_index, interface_name')
+      .all(deviceId) as InterfaceRow[];
+  }
+
+  private manualPortCount(deviceId: string): number {
+    return (
+      this.db.connection.prepare('SELECT COUNT(*) AS count FROM device_ports WHERE device_id = ?').get(deviceId) as {
+        count: number;
+      }
+    ).count;
+  }
+
+  /** All switches, in the shape the grouped list needs. Never invents a device. */
+  listSwitches(): { branches: { branchId: string; branchName: string; switches: SwitchSummary[] }[]; total: number } {
+    const devices = this.db.connection
+      .prepare(
+        `SELECT d.*, b.name AS branch_name FROM devices d
+           JOIN branches b ON b.id = d.branch_id
+          WHERE d.device_type = 'switch'
+          ORDER BY b.name COLLATE NOCASE, d.name COLLATE NOCASE`,
+      )
+      .all() as DeviceRow[];
+
+    const byBranch = new Map<string, { branchId: string; branchName: string; switches: SwitchSummary[] }>();
+    for (const device of devices) {
+      const interfaces = this.interfaceRows(device.id);
+      const credentials = this.credentialRow(device.id);
+      const capability = this.capabilityRow(device.id);
+      // What the device is, in order of evidence: what it reported when read,
+      // what the operator chose for the connection, then what the inventory says.
+      const declaredVendor =
+        credentials && credentials.vendor !== 'auto'
+          ? credentials.vendor
+          : vendorFromInventory(device.vendor) || 'generic';
+      const adapter = adapterFor(capability?.adapter ?? declaredVendor);
+      const manual = interfaces.length === 0 ? this.manualPortCount(device.id) : 0;
+      const counts =
+        interfaces.length > 0
+          ? groupPorts(
+              interfaces.map((entry) => ({
+                operStatus: entry.oper_status,
+                adminStatus: entry.admin_status,
+                poeSupported: entry.poe_supported === 1,
+              })),
+            )
+          : { total: manual, connected: 0, disconnected: 0, disabled: 0, poe: 0 };
+      const summary: SwitchSummary = {
+        deviceId: device.id,
+        branchId: device.branch_id,
+        branchName: device.branch_name ?? '',
+        name: device.name,
+        vendor: credentials && credentials.vendor !== 'auto' ? credentials.vendor : device.vendor,
+        vendorLabel: adapter.label,
+        declaredVendor,
+        model: device.model,
+        ipAddress: device.management_ip,
+        status: device.status,
+        protocol: credentials?.protocol ?? '',
+        sshPort: credentials?.ssh_port ?? 22,
+        hasCredentials: Boolean(credentials && credentials.username),
+        hasEnableSecret: Boolean((credentials as { enable_ciphertext?: string } | undefined)?.enable_ciphertext),
+        hostKeyPinned: Boolean(credentials?.host_key_base64),
+        adapter: capability?.adapter ?? adapter.id,
+        capabilitiesAvailable: Boolean(capability),
+        portSource: interfaces.length > 0 ? 'device' : manual > 0 ? 'manual' : 'none',
+        portCounts: counts,
+        lastProbeAt: capability?.detected_at ?? '',
+      };
+      const group = byBranch.get(device.branch_id) ?? {
+        branchId: device.branch_id,
+        branchName: device.branch_name ?? '',
+        switches: [],
+      };
+      group.switches.push(summary);
+      byBranch.set(device.branch_id, group);
+    }
+
+    const branches = [...byBranch.values()].sort((left, right) =>
+      left.branchName.localeCompare(right.branchName, undefined, { sensitivity: 'base' }),
+    );
+    return { branches, total: devices.length };
+  }
+
+  detail(deviceId: string) {
+    const device = this.requireSwitch(deviceId);
+    const branch = this.db.connection.prepare('SELECT name FROM branches WHERE id = ?').get(device.branch_id) as
+      | { name: string }
+      | undefined;
+    const credentials = this.credentialRow(device.id);
+    const capability = this.capabilityRow(device.id);
+    const adapter = capability?.adapter ? adapterFor(capability.adapter) : adapterFor(credentials?.vendor ?? 'auto');
+    const interfaces = this.interfaceRows(device.id);
+    const detected = capability ? (JSON.parse(capability.capabilities_json) as Record<string, boolean>) : capabilitiesOf(adapter);
+    return {
+      device: {
+        id: device.id,
+        name: device.name,
+        hostname: device.hostname,
+        vendor: credentials && credentials.vendor !== 'auto' ? credentials.vendor : device.vendor,
+        model: capability?.detected_model || device.model,
+        ipAddress: device.management_ip,
+        location: device.location,
+        status: device.status,
+        branchId: device.branch_id,
+        branchName: branch?.name ?? '',
+      },
+      connection: {
+        protocol: credentials?.protocol ?? 'ssh',
+        sshPort: credentials?.ssh_port ?? 22,
+        username: credentials?.username ?? '',
+        hasPassword: Boolean(credentials?.password_ciphertext),
+        /** Whether a privileged-mode secret is stored. Never the secret itself. */
+        hasEnableSecret: Boolean((credentials as { enable_ciphertext?: string } | undefined)?.enable_ciphertext),
+        /** The transport measured on the last read: auto until one has happened. */
+        execMode: (credentials as { exec_mode?: string } | undefined)?.exec_mode ?? 'auto',
+        vendorChoice: credentials?.vendor ?? 'auto',
+        hostKeyPinned: Boolean(credentials?.host_key_base64),
+        hostKeyAlgorithm: credentials?.host_key_algorithm ?? '',
+        hostKeyFingerprint: this.fingerprint(credentials?.host_key_base64 ?? ''),
+        credentialsUpdatedAt: credentials?.updated_at ?? '',
+      },
+      capabilities: {
+        adapter: capability?.adapter ?? adapter.id,
+        adapterLabel: adapterFor(capability?.adapter ?? adapter.id).label,
+        detected: detected as Record<Capability, boolean>,
+        detectedAt: capability?.detected_at ?? '',
+        detectedVersion: capability?.detected_version ?? '',
+        /**
+         * True when the device's own banner matched an adapter. False means the
+         * read succeeded but the vendor was not recognised, which is a different
+         * problem from an unreadable device and needs a different answer.
+         */
+        vendorDetected: Boolean(capability) && (capability?.adapter ?? '') !== 'generic',
+        /** The text the detection ran on, so "generic" can be explained. */
+        detectionBanner: capability?.detection_banner ?? '',
+        supportedActions: Object.entries(ACTION_CAPABILITY)
+          .filter(([, capabilityName]) => detected[capabilityName])
+          .map(([action]) => action),
+      },
+      portCounts:
+        interfaces.length > 0
+          ? groupPorts(
+              interfaces.map((entry) => ({
+                operStatus: entry.oper_status,
+                adminStatus: entry.admin_status,
+                poeSupported: entry.poe_supported === 1,
+              })),
+            )
+          : { total: 0, connected: 0, disconnected: 0, disabled: 0, poe: 0 },
+      portSource: interfaces.length > 0 ? 'device' : 'manual',
+      /**
+       * How the last read of this device went, kept with the device rather than in
+       * the response of the request that performed it. That is the difference
+       * between an operator being told why the switch is unreadable and being shown
+       * an empty port map with no explanation at all.
+       */
+      lastRead: {
+        result: (capability as { last_result?: string } | undefined)?.last_result ?? '',
+        message: (capability as { last_message?: string } | undefined)?.last_message ?? '',
+        detail: (capability as { last_detail?: string } | undefined)?.last_detail ?? '',
+        output: ((capability as { last_output?: string } | undefined)?.last_output ?? '').slice(0, 2000),
+        at: (capability as { last_probe_at?: string } | undefined)?.last_probe_at ?? '',
+      },
+    };
+  }
+
+  /* ------------------------------------------------ SNMP and FTP services */
+
+  private serviceRow(deviceId: string):
+    | {
+        snmp_community_ciphertext: string;
+        snmp_community_iv: string;
+        snmp_community_tag: string;
+        snmp_port: number;
+        ftp_username: string;
+        ftp_password_ciphertext: string;
+        ftp_password_iv: string;
+        ftp_password_tag: string;
+        ftp_port: number;
+        updated_at: string;
+      }
+    | undefined {
+    return this.db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(deviceId) as
+      | ReturnType<SwitchManagerService['serviceRow']>
+      | undefined;
+  }
+
+  /** The SNMP community, decrypted, for a server-side read. Never returned by the API. */
+  snmpCommunity(deviceId: string): string {
+    const row = this.serviceRow(deviceId);
+    if (!row || !row.snmp_community_ciphertext) return '';
+    return openSecret({
+      ciphertext: row.snmp_community_ciphertext,
+      iv: row.snmp_community_iv,
+      tag: row.snmp_community_tag,
+    });
+  }
+
+  getServices(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const row = this.serviceRow(deviceId);
+    return {
+      snmp: {
+        // The community is a credential: only whether one exists is disclosed.
+        hasCommunity: Boolean(row?.snmp_community_ciphertext),
+        port: row?.snmp_port ?? 161,
+      },
+      ftp: {
+        username: row?.ftp_username ?? '',
+        hasPassword: Boolean(row?.ftp_password_ciphertext),
+        port: row?.ftp_port ?? 21,
+      },
+      updatedAt: row?.updated_at ?? '',
+    };
+  }
+
+  /**
+   * Save the SNMP community and FTP account.
+   *
+   * A blank secret means "keep the stored one" so the form can be saved without
+   * retyping a password, and an explicit empty string with `clearSnmp`/`clearFtp`
+   * removes it. Both values are validated against what a switch CLI accepts
+   * before they are sealed, because a community string with a space would be
+   * rejected by the device and would only surface as an SNMP timeout.
+   */
+  saveServices(deviceId: string, input: Input, actorId: string) {
+    this.requireSwitch(deviceId);
+    const existing = this.serviceRow(deviceId);
+
+    const readPort = (value: unknown, fallback: number, field: string): number => {
+      if (value === undefined || value === null || value === '') return fallback;
+      const port = Number(value);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new BadRequestException(`${field} must be between 1 and 65535.`);
+      }
+      return port;
+    };
+
+    const snmpPort = readPort(input.snmpPort, existing?.snmp_port ?? 161, 'snmpPort');
+    const ftpPort = readPort(input.ftpPort, existing?.ftp_port ?? 21, 'ftpPort');
+
+    const community = typeof input.snmpCommunity === 'string' ? input.snmpCommunity.trim() : '';
+    if (community && !/^[A-Za-z0-9._@-]{1,32}$/.test(community)) {
+      throw new BadRequestException(
+        'The SNMP community must be 1-32 characters of letters, digits, dot, dash, underscore or @.',
+      );
+    }
+    const clearSnmp = input.clearSnmp === true;
+
+    const ftpUsername = input.ftpUsername === undefined ? existing?.ftp_username ?? '' : String(input.ftpUsername).trim();
+    if (ftpUsername.length > 120) throw new BadRequestException('ftpUsername is longer than 120 characters.');
+    if (ftpUsername && !/^[A-Za-z0-9._@\\-]+$/.test(ftpUsername)) {
+      throw new BadRequestException('ftpUsername contains characters a switch CLI would reject.');
+    }
+    const ftpPassword = typeof input.ftpPassword === 'string' ? input.ftpPassword : '';
+    if (ftpPassword.length > 256) throw new BadRequestException('ftpPassword is longer than 256 characters.');
+    const clearFtpPassword = input.clearFtpPassword === true;
+
+    const sealedSnmp = community ? sealSecret(community) : null;
+    const sealedFtp = ftpPassword ? sealSecret(ftpPassword) : null;
+    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_services
+           (device_id, snmp_community_ciphertext, snmp_community_iv, snmp_community_tag, snmp_port,
+            ftp_username, ftp_password_ciphertext, ftp_password_iv, ftp_password_tag, ftp_port, updated_at)
+         VALUES (@deviceId, @snmpCiphertext, @snmpIv, @snmpTag, @snmpPort,
+                 @ftpUsername, @ftpCiphertext, @ftpIv, @ftpTag, @ftpPort, ${now})
+         ON CONFLICT(device_id) DO UPDATE SET
+           snmp_community_ciphertext = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_ciphertext
+             ELSE snmp_community_ciphertext END,
+           snmp_community_iv = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_iv
+             ELSE snmp_community_iv END,
+           snmp_community_tag = CASE
+             WHEN @clearSnmp = 1 THEN ''
+             WHEN @snmpProvided = 1 THEN excluded.snmp_community_tag
+             ELSE snmp_community_tag END,
+           snmp_port = excluded.snmp_port,
+           ftp_username = excluded.ftp_username,
+           ftp_password_ciphertext = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_ciphertext
+             ELSE ftp_password_ciphertext END,
+           ftp_password_iv = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_iv
+             ELSE ftp_password_iv END,
+           ftp_password_tag = CASE
+             WHEN @clearFtpPassword = 1 THEN ''
+             WHEN @ftpProvided = 1 THEN excluded.ftp_password_tag
+             ELSE ftp_password_tag END,
+           ftp_port = excluded.ftp_port,
+           updated_at = ${now}`,
+      )
+      .run({
+        deviceId,
+        snmpCiphertext: sealedSnmp?.ciphertext ?? '',
+        snmpIv: sealedSnmp?.iv ?? '',
+        snmpTag: sealedSnmp?.tag ?? '',
+        snmpPort,
+        snmpProvided: sealedSnmp ? 1 : 0,
+        clearSnmp: clearSnmp ? 1 : 0,
+        ftpUsername,
+        ftpCiphertext: sealedFtp?.ciphertext ?? '',
+        ftpIv: sealedFtp?.iv ?? '',
+        ftpTag: sealedFtp?.tag ?? '',
+        ftpPort,
+        ftpProvided: sealedFtp ? 1 : 0,
+        clearFtpPassword: clearFtpPassword ? 1 : 0,
+      });
+
+    // Which fields changed is recorded; the values never are.
+    this.audit(actorId, 'switch.services.saved', deviceId, {
+      snmpCommunity: clearSnmp ? 'cleared' : Boolean(sealedSnmp),
+      ftpUsername,
+      ftpPassword: clearFtpPassword ? 'cleared' : Boolean(sealedFtp),
+      snmpPort,
+      ftpPort,
+    });
+    return this.getServices(deviceId);
+  }
+
+  /* ---------------------------------------------------------- credentials */
+
+  getCredentials(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const row = this.credentialRow(deviceId);
+    if (!row) return null;
+    // The password is not part of this payload, at all, for any caller.
+    return {
+      username: row.username,
+      protocol: row.protocol,
+      sshPort: row.ssh_port,
+      vendor: row.vendor,
+      hostKeyPinned: Boolean(row.host_key_base64),
+      hostKeyAlgorithm: row.host_key_algorithm,
+      hostKeyFingerprint: this.fingerprint(row.host_key_base64),
+      hasPassword: Boolean(row.password_ciphertext),
+      /** Whether a privileged-mode secret is stored. The secret itself never leaves. */
+      hasEnableSecret: Boolean((row as { enable_ciphertext?: string }).enable_ciphertext),
+      // How commands are driven on this device, as measured last time.
+      execMode: (row as { exec_mode?: string }).exec_mode ?? 'auto',
+      updatedAt: row.updated_at,
+    };
+  }
+
+  saveCredentials(deviceId: string, input: Input, actorId: string) {
+    const device = this.requireSwitch(deviceId);
+    const existing = this.credentialRow(deviceId);
+
+    const username = input.username === undefined ? existing?.username ?? '' : String(input.username).trim();
+    if (username.length > 120) throw new BadRequestException('username is longer than 120 characters.');
+    if (username && !/^[A-Za-z0-9._@\\-]+$/.test(username)) {
+      throw new BadRequestException('username contains characters a switch CLI would reject.');
+    }
+
+    const vendor = input.vendor === undefined ? existing?.vendor ?? 'auto' : String(input.vendor);
+    if (!(SWITCH_VENDOR_IDS as readonly string[]).includes(vendor)) throw new BadRequestException('Unknown vendor.');
+
+    const protocol = input.protocol === undefined ? 'ssh' : String(input.protocol);
+    if (protocol !== 'ssh') {
+      throw new BadRequestException('Only SSH is supported for switch connections in this build.');
+    }
+
+    const sshPort = input.sshPort === undefined ? existing?.ssh_port ?? 22 : Number(input.sshPort);
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+      throw new BadRequestException('sshPort must be between 1 and 65535.');
+    }
+
+    if (device.management_ip && !isIpv4(device.management_ip) && device.management_ip.includes(':') === false) {
+      // The terminal connects to this exact value; an unbracketed host:port form
+      // would be ambiguous, so it is rejected before it is stored.
+      throw new BadRequestException('The device address must be an IPv4 address or a hostname.');
+    }
+
+    const execModeInput = input.execMode === undefined ? existing ? (existing as { exec_mode?: string }).exec_mode ?? 'auto' : 'auto' : String(input.execMode);
+    if (!['auto', 'exec', 'shell'].includes(execModeInput)) {
+      throw new BadRequestException('execMode must be auto, exec or shell.');
+    }
+
+    const enableSecret = typeof input.enableSecret === 'string' ? input.enableSecret : '';
+    if (enableSecret.length > 256) {
+      throw new BadRequestException('enableSecret is longer than 256 characters.');
+    }
+    const clearEnableSecret = input.clearEnableSecret === true;
+
+    const clearHostKey = input.clearHostKey === true;
+    const passwordProvided = typeof input.password === 'string' && input.password.length > 0;
+    if (passwordProvided && String(input.password).length > 512) {
+      throw new BadRequestException('password is longer than 512 characters.');
+    }
+    if (!username) {
+      // Without a username the credentials are removed rather than stored empty.
+      this.db.connection.prepare('DELETE FROM device_credentials WHERE device_id = ?').run(deviceId);
+      this.audit(actorId, 'switch.credentials.cleared', deviceId);
+      return null;
+    }
+    if (!passwordProvided && !existing?.password_ciphertext) {
+      throw new BadRequestException('A password is required when no password is stored yet.');
+    }
+
+    const sealed = passwordProvided ? sealSecret(String(input.password)) : null;
+    const sealedEnable = enableSecret ? sealSecret(enableSecret) : null;
+    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_credentials
+           (device_id, username, password_ciphertext, password_iv, password_tag, protocol, ssh_port, vendor,
+            host_key_base64, host_key_algorithm, exec_mode,
+            enable_ciphertext, enable_iv, enable_tag, created_at, updated_at)
+         VALUES (@deviceId, @username, @ciphertext, @iv, @tag, @protocol, @sshPort, @vendor, @hostKey, @hostKeyAlgorithm,
+                 @execMode, @enableCiphertext, @enableIv, @enableTag, ${now}, ${now})
+         ON CONFLICT(device_id) DO UPDATE SET
+           username = excluded.username,
+           password_ciphertext = CASE WHEN @passwordProvided = 1 THEN excluded.password_ciphertext ELSE password_ciphertext END,
+           password_iv = CASE WHEN @passwordProvided = 1 THEN excluded.password_iv ELSE password_iv END,
+           password_tag = CASE WHEN @passwordProvided = 1 THEN excluded.password_tag ELSE password_tag END,
+           protocol = excluded.protocol,
+           ssh_port = excluded.ssh_port,
+           vendor = excluded.vendor,
+           host_key_base64 = excluded.host_key_base64,
+           host_key_algorithm = excluded.host_key_algorithm,
+           exec_mode = excluded.exec_mode,
+           enable_ciphertext = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_ciphertext
+             ELSE enable_ciphertext END,
+           enable_iv = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_iv
+             ELSE enable_iv END,
+           enable_tag = CASE
+             WHEN @clearEnableSecret = 1 THEN ''
+             WHEN @enableProvided = 1 THEN excluded.enable_tag
+             ELSE enable_tag END,
+           updated_at = ${now}`,
+      )
+      .run({
+        deviceId,
+        username,
+        ciphertext: sealed?.ciphertext ?? existing?.password_ciphertext ?? '',
+        iv: sealed?.iv ?? existing?.password_iv ?? '',
+        tag: sealed?.tag ?? existing?.password_tag ?? '',
+        protocol,
+        sshPort,
+        vendor,
+        hostKey: clearHostKey ? '' : existing?.host_key_base64 ?? '',
+        hostKeyAlgorithm: clearHostKey ? '' : existing?.host_key_algorithm ?? '',
+        execMode: execModeInput,
+        enableCiphertext: sealedEnable?.ciphertext ?? (existing as { enable_ciphertext?: string })?.enable_ciphertext ?? '',
+        enableIv: sealedEnable?.iv ?? (existing as { enable_iv?: string })?.enable_iv ?? '',
+        enableTag: sealedEnable?.tag ?? (existing as { enable_tag?: string })?.enable_tag ?? '',
+        enableProvided: sealedEnable ? 1 : 0,
+        clearEnableSecret: clearEnableSecret ? 1 : 0,
+        passwordProvided: passwordProvided ? 1 : 0,
+      });
+
+    // A different vendor choice invalidates the detected capabilities: they were
+    // measured with the previous adapter and must not be reused.
+    if (existing && existing.vendor !== vendor) {
+      this.db.connection.prepare('DELETE FROM device_capabilities WHERE device_id = ?').run(deviceId);
+    }
+    this.audit(actorId, 'switch.credentials.saved', deviceId, {
+      vendor,
+      protocol,
+      sshPort,
+      execMode: execModeInput,
+      enableSecret: clearEnableSecret ? 'cleared' : Boolean(sealedEnable),
+    });
+    return this.getCredentials(deviceId);
+  }
+
+  /* ---------------------------------------------------------------- probe */
+
+  private credentialsFor(deviceId: string): {
+    target: { host: string; port: number; username: string; password: string };
+    vendor: string;
+    execMode: ExecMode;
+    enableSecret: string;
+    hostKey: { algorithm: string; base64: string } | null;
+  } {
+    const device = this.requireSwitch(deviceId);
+    const row = this.credentialRow(deviceId);
+    if (!row || !row.username) {
+      throw new BadRequestException('Register SSH credentials for this switch before connecting to it.');
+    }
+    if (!device.management_ip) {
+      throw new BadRequestException('The switch has no management address in the inventory.');
+    }
+    const password = openSecret({ ciphertext: row.password_ciphertext, iv: row.password_iv, tag: row.password_tag });
+    if (!password) throw new BadRequestException('The stored password could not be read; re-enter it.');
+    const storedMode = String((row as { exec_mode?: string }).exec_mode ?? 'auto');
+    const execMode: ExecMode = storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
+    return {
+      target: { host: device.management_ip, port: row.ssh_port, username: row.username, password },
+      // The privileged-mode secret, decrypted only for the duration of a session.
+      enableSecret: enableSecretOf(row),
+      vendor: row.vendor,
+      execMode,
+      hostKey: row.host_key_base64 ? { algorithm: row.host_key_algorithm, base64: row.host_key_base64 } : null,
+    };
+  }
+
+  /** Open a session and pin the host key on first use. Used by probe and operations. */
+  private async withSession<T>(
+    deviceId: string,
+    allowFirstUse: boolean,
+    run: (session: RunnerSession, adapter: Adapter) => Promise<T>,
+  ): Promise<{ value: T; diagnostics: SessionDiagnostics }> {
+    const credentials = this.credentialsFor(deviceId);
+    let session: SshSession;
+    try {
+      session = await openSshSession({
+        ...credentials.target,
+        hostKey: credentials.hostKey,
+        allowFirstUse,
+        readyTimeoutMs: 15_000,
+      });
+    } catch (error) {
+      this.recordConnectionFailure(deviceId, error);
+      throw error;
+    }
+
+    if (!credentials.hostKey && session.hostKey) {
+      // Trust on first use: the key is pinned now, and any other key is refused
+      // from this point on.
+      this.db.connection
+        .prepare('UPDATE device_credentials SET host_key_base64 = ?, host_key_algorithm = ? WHERE device_id = ?')
+        .run(session.hostKey.base64, session.hostKey.algorithm, deviceId);
+    }
+
+    // A device with no exec channel still has an interactive shell, which is what
+    // the terminal has been using all along. The runner picks whichever works and
+    // reports which one did, so it can be remembered below.
+    let runner: Awaited<ReturnType<typeof openDeviceRunner>>;
+    try {
+      runner = await openDeviceRunner(session, credentials.execMode, undefined, {
+        enableSecret: credentials.enableSecret,
+        /**
+         * Paging is disabled *inside* the runner, before its first command, not
+         * after the adapter is known.
+         *
+         * Reported: `show interfaces status` on a 48-port switch took 63 seconds and
+         * returned 0 interfaces while `show vlan brief` worked — a pager waiting for
+         * a keypress. `terminal length 0` was sent later, by the service, after the
+         * adapter had already run `show version`; on a session that was slow to
+         * become ready that left the pager on, and the second wait timed out with a
+         * half-printed table. The runner now sends `terminal length 0` itself (the
+         * commands are harmless and rejected quietly elsewhere) and answers any
+         * `--More--` prompt with a space, so no read can ever wait on a pager.
+         */
+        prepareCommands: ['terminal length 0'],
+      });
+    } catch (error) {
+      session.close();
+      this.recordConnectionFailure(deviceId, error);
+      throw error;
+    }
+    if (credentials.execMode === 'auto') {
+      // Remember the measurement so the next read does not repeat the probe. This
+      // is a fact about the device, not a preference, so it is written back.
+      this.db.connection
+        .prepare('UPDATE device_credentials SET exec_mode = ? WHERE device_id = ? AND exec_mode = ?')
+        .run(runner.mode, deviceId, 'auto');
+    }
+    // Carried back to the caller with this session's own result. A device that never
+    // reached privileged mode is why it answers "invalid input" to every command.
+    const diagnostics: SessionDiagnostics = {
+      mode: runner.mode,
+      verification: runner.verification,
+      privileged: runner.privileged,
+      enableOutput: runner.enableOutput,
+      banner: '',
+    };
+
+    const adapted: RunnerSession = {
+      exec: async (command, timeoutMs) => {
+        const result = await runner.exec(command, timeoutMs);
+        // A shell echoes the command back; an exec channel does not. Stripping the
+        // echo here means every caller (probe, operations, verification, the
+        // command box) sees the same text either way.
+        return runner.mode === 'shell' && command
+          ? { ...result, output: stripCommandEcho(result.output, command) }
+          : result;
+      },
+      shell: (columns, rows) => session.shell(columns, rows),
+      hostKey: session.hostKey,
+    };
+
+    try {
+      let adapter: Adapter;
+      if (credentials.vendor === 'auto') {
+        const banner = await adapted.exec('', 8_000).catch(() => ({ output: '', exitCode: null }));
+        // `show version` is read always, not only when the banner is empty. A
+        // device can greet with nothing but its prompt (`switch>`), which contains
+        // no vendor at all, and the previous "banner first, show version only if
+        // blank" order therefore classified a plain Cisco IOS switch as `generic`.
+        const version = (await adapted.exec('show version', 12_000).catch(() => ({ output: '', exitCode: null }))).output;
+        const text = [version, banner.output].filter((part) => part.trim()).join('\n');
+        adapter = detectAdapter(text);
+        if (adapter.id === 'generic') {
+          const resources = await adapted.exec('/system resource print', 8_000).catch(() => ({ output: '', exitCode: null }));
+          if (/RouterOS|board-name/i.test(resources.output)) adapter = detectAdapter(resources.output);
+        }
+        // Remember what was actually seen. Without it the UI can only say
+        // "generic", and nobody can tell a wrong vendor from an unreadable one.
+        diagnostics.banner = text.slice(0, 2000);
+      } else {
+        adapter = adapterFor(credentials.vendor);
+      }
+      for (const command of adapter.prepareCommands) {
+        await adapted.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
+      }
+      return { value: await run(adapted, adapter), diagnostics };
+    } finally {
+      runner.close();
+    }
+  }
+
+  /**
+   * A device whose key is pinned must present exactly that key. A device that has
+   * never been seen may present a key once, which is then pinned; from then on a
+   * different key is refused. There is no setting that skips a mismatch.
+   */
+  private firstUsePending(deviceId: string): boolean {
+    return !this.credentialRow(deviceId)?.host_key_base64;
+  }
+
+  /** The SHA256 fingerprint an operator can compare with `ssh-keyscan`. */
+  private fingerprint(base64: string): string {
+    if (!base64) return '';
+    return 'SHA256:' + createHash('sha256').update(Buffer.from(base64, 'base64')).digest('base64').replace(/=+$/, '');
+  }
+
+  /**
+   * Turn a session's own account of itself into one sentence, or nothing.
+   *
+   * Reported bug this exists for: every capability green, the switch answering in
+   * the terminal, and the read still failed with no message shown anywhere. The
+   * read *had* collected nothing, but nothing said so. A read that reached the
+   * device and learned nothing is an incomplete read, and it has to be named:
+   * unprivileged, silent transport, unrecognised vendor, or no ports parsed.
+   */
+  private describeReadProblem(
+    read: {
+      adapter: Adapter;
+      interfaces: ParsedInterface[] | null;
+      vlans: { vlanId: number }[] | null;
+      portNote?: string;
+    },
+    diagnostics: SessionDiagnostics,
+  ): string {
+    const note = read.portNote ? ` ${read.portNote}` : '';
+    /**
+     * What the device actually answered decides first. A switch that needs no
+     * enable step never reaches a `#` prompt on an exec channel, so a session can
+     * report "unknown privilege" and still have read every port — saying
+     * "unprivileged" there would be a new lie in place of the old silence.
+     */
+    const readSomething = (read.interfaces?.length ?? 0) > 0;
+    if (readSomething) return '';
+    if (!diagnostics.privileged) {
+      const lines = diagnostics.enableOutput.trim().split(/\r?\n/).filter(Boolean);
+      const said = (lines[lines.length - 1] ?? '').slice(-120);
+      const transcript = diagnostics.enableOutput;
+      /**
+       * Three different things look the same from here, and telling them apart is
+       * the whole point of reporting this at all:
+       *
+       *  - the switch asked for a password and refused what was sent;
+       *  - the switch never asked, so it has no enable step (or refuses `enable`);
+       *  - there is no secret stored, so `enable` was never sent.
+       */
+      const asked = /(password|passwd|secret)\s*[:：]/i.test(transcript);
+      const refused = /bad secrets|access denied|incorrect password|authentication failed/i.test(transcript);
+      const reason = refused
+        ? `The switch asked for a password and refused the one stored${said ? ` (last line: "${said}")` : ''}.`
+        : !asked
+          ? `The switch never asked for a password — it answered${said ? ` "${said}"` : ' nothing'} — so it is refusing the session for another reason.`
+          : 'The switch asked for a password but the session never reached the privileged prompt.';
+      return (
+        'The connection stayed unprivileged, so the switch refused every command. ' +
+        `${reason} Set the enable secret in the connection settings, or set Command transport to ` +
+        '“Detect automatically” so the app can answer the prompt over a shell.'
+      );
+    }
+    if (diagnostics.verification === 'exec' && read.interfaces === null) {
+      return (
+        'The commands ran over the SSH exec channel and the switch returned nothing, which cannot be ' +
+        'verified from here. Set Command transport to "Detect automatically" so the app can drive an ' +
+        'interactive shell instead, then read again.'
+      );
+    }
+    if (read.adapter.id === 'generic') {
+      return (
+        'The device answered but its banner matched no known vendor, so ports cannot be parsed. ' +
+        'Choose the vendor explicitly in the connection settings if you know it, then read again.'
+      );
+    }
+    if (read.interfaces && read.interfaces.length === 0) {
+      return (
+        `The switch answered, but no interfaces could be read from its port table.${note}` +
+        ' This is reported as a device answer, not as a connection problem.'
+      );
+    }
+    return '';
+  }
+
+  private recordConnectionFailure(deviceId: string, error: unknown): void {
+    const kind = error instanceof SshError ? error.kind : 'network';
+    const message = error instanceof Error ? error.message : 'Connection failed.';
+    /**
+     * Stored on the device as well as in the activity log. A connection failure
+     * used to exist only as a row in a tab the operator had no reason to open, so
+     * the details page looked exactly as it had before the attempt: no ports, no
+     * error, nothing to read. Now the next page load can say what happened.
+     */
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_capabilities (device_id, last_result, last_message, last_detail, last_output, last_probe_at)
+         VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(device_id) DO UPDATE SET last_result=excluded.last_result, last_message=excluded.last_message,
+           last_detail=excluded.last_detail, last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
+      )
+      .run(deviceId, 'failed', message, kind, '');
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations (id, device_id, action, interfaces_json, commands_json, result, message, finished_at)
+         VALUES (?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run(randomUUID(), deviceId, 'probe', '[]', '[]', 'failed', `[${kind}] ${message}`);
+  }
+
+  /**
+   * Read the device and store what it reported. Interface rows are merged, not
+   * replaced, so a port that vanished from the listing keeps its history until
+   * an operator removes it, and operator-entered `device_ports` data is never
+   * overwritten by the probe.
+   */
+  async probe(deviceId: string, actorId: string, options: { refreshStats?: boolean } = {}) {
+    const device = this.requireSwitch(deviceId);
+    const startedAt = Date.now();
+    const capabilitiesRow = this.capabilityRow(deviceId);
+    const allowFirstUse = this.firstUsePending(deviceId);
+
+    const sessionResult = await this.withSession(deviceId, allowFirstUse, async (session, adapter) => {
+      const parse = <T>(output: string, parser: ((text: string) => T) | undefined): T | null => {
+        if (!parser || !output.trim()) return null;
+        try {
+          return parser(output);
+        } catch (error) {
+          this.logger.warn(`Adapter ${adapter.id} could not parse output: ${(error as Error).message}`);
+          return null;
+        }
+      };
+
+      let identify: { model: string; version: string } = { model: '', version: '' };
+      if (adapter.commands.identify) {
+        const { output } = await session.exec(adapter.commands.identify, PROBE_TIMEOUT_MS);
+        identify = parse(output, adapter.parseIdentify) ?? identify;
+        if (commandFailed(output, adapter)) identify = { model: '', version: '' };
+      }
+
+      /**
+       * The port table, with a second command behind it.
+       *
+       * Reported: `show vlan brief` parsed 10 VLANs while `show interfaces status`
+       * produced 0 interfaces in the same session, after 63 s. Either the table
+       * shape was not the one this build uses, or the pager cut it short. Rather
+       * than conclude "no ports", a different command with a different shape is
+       * asked. What each command actually returned is recorded, because the next
+       * question is always "which one failed, and why".
+       */
+      let interfaces: ParsedInterface[] | null = null;
+      let portSourceCommand = '';
+      let portNote = '';
+      if (adapter.commands.interfaces) {
+        const primary = await session.exec(adapter.commands.interfaces, PROBE_TIMEOUT_MS);
+        const rejected = commandFailed(primary.output, adapter);
+        const parsed = rejected ? null : parse(primary.output, adapter.parseInterfaces);
+        if (parsed && parsed.length > 0) {
+          interfaces = parsed;
+          portSourceCommand = adapter.commands.interfaces;
+        } else {
+          portNote =
+            `${adapter.commands.interfaces} returned ${rejected ? 'an error' : `${primary.output.trim() ? 'text with no parsable rows' : 'nothing'}`}` +
+            `${primary.durationMs ? ` after ${primary.durationMs} ms` : ''}` +
+            `${primary.paged ? ' (the switch paged its output)' : ''}` +
+            `${primary.failed === 'timeout' ? ' and the wait expired before the prompt came back' : ''}.`;
+        }
+        if ((!interfaces || interfaces.length === 0) && adapter.commands.interfacesFallback && adapter.parseInterfacesFallback) {
+          const fallback = await session.exec(adapter.commands.interfacesFallback, PROBE_TIMEOUT_MS);
+          const fallbackParsed = commandFailed(fallback.output, adapter)
+            ? null
+            : parse(fallback.output, adapter.parseInterfacesFallback);
+          if (fallbackParsed && fallbackParsed.length > 0) {
+            interfaces = fallbackParsed;
+            portSourceCommand = adapter.commands.interfacesFallback;
+            portNote += ` ${adapter.commands.interfacesFallback} did return ${fallbackParsed.length} interfaces, so those were used.`;
+          } else {
+            portNote += ` ${adapter.commands.interfacesFallback} returned nothing usable either.`;
+          }
+        }
+      }
+
+      /**
+       * The forwarding table, read in the same session as the ports.
+       *
+       * Reported: this was the one capability that stayed grey. It had never been
+       * implemented — `macTable` existed in the capability list only so the UI could
+       * show it as unsupported — so no amount of fixing the connection could turn it
+       * green. It is read here, next to the port table, and stored as a snapshot.
+       */
+      let macEntries: ParsedMacEntry[] | null = null;
+      if (adapter.commands.macTable && adapter.parseMacTable && adapter.capabilities.has('macTable')) {
+        const { output } = await session.exec(adapter.commands.macTable, PROBE_TIMEOUT_MS);
+        if (!commandFailed(output, adapter)) {
+          const parsed = parse(output, adapter.parseMacTable);
+          if (parsed) macEntries = parsed;
+        }
+      }
+
+      let vlans = null as { vlanId: number; name: string; status: string }[] | null;
+      if (adapter.commands.vlans) {
+        const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
+        if (!commandFailed(output, adapter)) vlans = parse(output, adapter.parseVlans);
+      }
+
+      const stats: Record<string, InterfaceStats> = {};
+      if (options.refreshStats && adapter.commands.stats && interfaces && adapter.capabilities.has('statistics')) {
+        // Statistics are read for the interfaces that exist, in batches, so a
+        // 48-port switch does not open 48 channels at once.
+        for (const entry of interfaces.slice(0, 96)) {
+          try {
+            const { output } = await session.exec(adapter.commands.stats(entry.name), PROBE_TIMEOUT_MS);
+            if (commandFailed(output, adapter)) continue;
+            const parsed = adapter.parseStats ? adapter.parseStats(output) : null;
+            if (parsed) stats[entry.name] = parsed;
+          } catch {
+            // A single unreadable counter must not fail the whole probe.
+          }
+        }
+      }
+      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries };
+    });
+
+    // Unwrapped here rather than at every use below: the read half is what gets
+    // stored, the diagnostics half is what explains it.
+    const { value: read, diagnostics } = sessionResult;
+    const result = read;
+    /** Why this read produced what it produced; empty when everything worked. */
+    const problem = this.describeReadProblem(read, diagnostics);
+
+    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+    this.db.connection.transaction(() => {
+      const capabilities = capabilitiesOf(result.adapter);
+      this.db.connection
+        .prepare(
+          `INSERT INTO device_capabilities
+             (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
+              last_result, last_message, last_detail, last_output, last_probe_at)
+           VALUES (?,?,?,?,?,${now},?,?,?,?,?,${now})
+           ON CONFLICT(device_id) DO UPDATE SET adapter=excluded.adapter, detected_model=excluded.detected_model,
+             detected_version=excluded.detected_version, capabilities_json=excluded.capabilities_json,
+             detected_at=excluded.detected_at, detection_banner=excluded.detection_banner,
+             last_result=excluded.last_result, last_message=excluded.last_message, last_detail=excluded.last_detail,
+             last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
+        )
+        .run(
+          deviceId,
+          result.adapter.id,
+          result.identify.model || device.model,
+          result.identify.version,
+          JSON.stringify(capabilities),
+          // Kept for every adapter, not only `generic`: a wrong vendor is easier to
+          // recognise from what the device actually printed than from its name.
+          diagnostics.banner ? diagnostics.banner.slice(0, 2000) : '',
+          problem ? 'incomplete' : 'ok',
+          problem,
+          // The privileged-mode explanation is the one an operator can act on.
+          diagnostics.privileged ? '' : 'privilege',
+          diagnostics.enableOutput.slice(0, 2000),
+        );
+
+      if (result.interfaces) {
+        const upsert = this.db.connection.prepare(
+          `INSERT INTO switch_interfaces
+             (id, device_id, interface_name, port_index, description, interface_type, admin_status, oper_status,
+              vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change, updated_at)
+           VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,${now})
+           ON CONFLICT(device_id, interface_name) DO UPDATE SET
+             port_index=excluded.port_index,
+             description=excluded.description,
+             interface_type=excluded.interface_type,
+             admin_status=excluded.admin_status,
+             oper_status=excluded.oper_status,
+             vlan_id=excluded.vlan_id,
+             speed_mbps=excluded.speed_mbps,
+             duplex=excluded.duplex,
+             poe_supported=excluded.poe_supported,
+             poe_enabled=excluded.poe_enabled,
+             poe_power_mw=excluded.poe_power_mw,
+             last_status_change=excluded.last_status_change,
+             updated_at=${now}`,
+        );
+        const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
+        for (const entry of result.interfaces) {
+          const previous = existing.get(entry.name);
+          upsert.run({
+            id: previous?.id ?? randomUUID(),
+            deviceId,
+            name: entry.name,
+            portIndex: Number.isFinite(entry.portIndex) ? entry.portIndex : 0,
+            description: entry.description.slice(0, 240),
+            type: entry.name.replace(/[\d/.:]+$/g, '').toLowerCase().includes('po') || /po\d/i.test(entry.name)
+              ? 'poe'
+              : /sfp|te|uplink/i.test(entry.name)
+                ? 'uplink'
+                : 'ethernet',
+            admin: entry.adminStatus,
+            oper: entry.operStatus,
+            vlan: entry.vlanId,
+            speed: entry.speedMbps,
+            duplex: entry.duplex,
+            poeSupported: entry.poeSupported ? 1 : 0,
+            poeEnabled: entry.poeEnabled ? 1 : 0,
+            poePower: entry.poePowerMw,
+            lastChange: entry.lastStatusChange.slice(0, 64),
+          });
+        }
+      }
+
+      /**
+       * The forwarding table is a snapshot, so it is replaced rather than merged:
+       * an entry that aged out on the switch must disappear here, and a MAC that
+       * moved to another port must not leave a stale row claiming the old one.
+       */
+      if (result.macEntries) {
+        this.db.connection.prepare('DELETE FROM switch_mac_entries WHERE device_id = ? AND source = ?').run(deviceId, 'device');
+        const macInsert = this.db.connection.prepare(
+          `INSERT OR REPLACE INTO switch_mac_entries
+             (id, device_id, mac, vlan_id, interface_name, entry_type, source, captured_at)
+           VALUES (?,?,?,?,?,?, 'device', ${now})`,
+        );
+        const seen = new Set<string>();
+        for (const entry of result.macEntries) {
+          const key = `${entry.mac}|${entry.vlanId ?? ''}|${entry.interfaceName}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          macInsert.run(
+            randomUUID(),
+            deviceId,
+            entry.mac.slice(0, 32),
+            entry.vlanId,
+            entry.interfaceName.slice(0, 120),
+            entry.entryType,
+          );
+        }
+      }
+
+      if (result.vlans) {
+        const vlanUpsert = this.db.connection.prepare(
+          `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
+           VALUES (?,?,?,?,?,${now})
+           ON CONFLICT(device_id, vlan_id) DO UPDATE SET name=excluded.name, status=excluded.status, updated_at=${now}`,
+        );
+        const seen = new Set<number>();
+        for (const vlan of result.vlans) {
+          vlanUpsert.run(randomUUID(), deviceId, vlan.vlanId, vlan.name.slice(0, 120), vlan.status);
+          seen.add(vlan.vlanId);
+        }
+        // A VLAN that is gone from the device is removed, unless an interface still
+        // references it (the interface row is the stronger evidence).
+        const referenced = new Set(
+          (this.db.connection.prepare('SELECT DISTINCT vlan_id FROM switch_interfaces WHERE device_id = ? AND vlan_id IS NOT NULL').all(deviceId) as { vlan_id: number }[])
+            .map((row) => row.vlan_id),
+        );
+        for (const row of this.db.connection.prepare('SELECT vlan_id FROM switch_vlans WHERE device_id = ?').all(deviceId) as { vlan_id: number }[]) {
+          if (!seen.has(row.vlan_id) && !referenced.has(row.vlan_id)) {
+            this.db.connection.prepare('DELETE FROM switch_vlans WHERE device_id = ? AND vlan_id = ?').run(deviceId, row.vlan_id);
+          }
+        }
+      }
+
+      for (const [name, stats] of Object.entries(result.stats)) {
+        this.db.connection
+          .prepare(
+            `INSERT INTO interface_snapshots
+               (id, device_id, interface_name, rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors, rx_discards, tx_discards, oper_status)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          )
+          .run(
+            randomUUID(), deviceId, name, stats.rxBytes, stats.txBytes, stats.rxPackets, stats.txPackets,
+            stats.rxErrors, stats.txErrors, stats.rxDiscards, stats.txDiscards,
+            this.interfaceRows(deviceId).find((row) => row.interface_name === name)?.oper_status ?? 'unknown',
+          );
+      }
+
+      /**
+       * The read appears in Activity.
+       *
+       * Reported: the Activity tab showed nothing at all after a read that failed.
+       * A probe only wrote an audit event, and the Activity tab lists operations —
+       * so the one place an operator looks for "what happened when I pressed read"
+       * was empty, and a failed read left no trace anyone could look at later. The
+       * outcome, the reason and the command that produced the ports are recorded
+       * with the read itself.
+       */
+      this.db.connection
+        .prepare(
+          `INSERT INTO switch_operations
+             (id, device_id, actor_user_id, action, interfaces_json, commands_json, result, message, details_json, finished_at)
+           VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+        )
+        .run(
+          randomUUID(),
+          deviceId,
+          actorId || null,
+          'probe',
+          JSON.stringify((result.interfaces ?? []).map((entry) => entry.name).slice(0, 200)),
+          // Only the command that produced the ports is worth recording; the rest is
+          // noise in a row an operator reads in a table cell.
+          JSON.stringify([result.portSourceCommand].filter(Boolean)),
+          problem ? 'failed' : 'succeeded',
+          (problem ||
+            `${result.interfaces?.length ?? 0} interfaces and ${result.vlans?.length ?? 0} VLANs read` +
+              `${result.macEntries ? `, ${result.macEntries.length} MAC entries` : ''}` +
+              `${result.portSourceCommand ? ` via ${result.portSourceCommand}` : ''}`).slice(0, 2000),
+          JSON.stringify(
+            (result.interfaces ?? []).slice(0, 200).map((entry) => ({
+              interfaceName: entry.name,
+              status: problem ? 'failed' : 'succeeded',
+              message: '',
+              output: '',
+              verified: '',
+            })),
+          ),
+        );
+
+      this.audit(actorId, 'switch.probed', deviceId, {
+        adapter: result.adapter.id,
+        interfaces: result.interfaces?.length ?? 0,
+        vlans: result.vlans?.length ?? 0,
+        stats: Object.keys(result.stats).length,
+      });
+    })();
+
+    // A successful probe is evidence the device is reachable; the monitoring
+    // probe owns the device status, so it is left alone here.
+
+    return {
+      deviceId,
+      /**
+       * False when the session stayed at the unprivileged prompt. Every command
+       * is refused there, and the operator needs to be told to add the enable
+       * secret rather than left with a device that "returns nothing".
+       */
+      privileged: diagnostics.privileged,
+      enableOutput: diagnostics.enableOutput.slice(0, 600),
+      /** The transport this read actually used, so Settings shows the measurement. */
+      mode: diagnostics.mode,
+      /**
+       * Empty when the read worked. Otherwise the sentence that says what went
+       * wrong — a silent failure was the reported bug, so it is part of the
+       * result rather than something the UI has to infer.
+       */
+      problem,
+      adapter: result.adapter.id,
+      adapterLabel: result.adapter.label,
+      model: result.identify.model,
+      version: result.identify.version,
+      capabilities: capabilitiesOf(result.adapter),
+      interfaces: result.interfaces?.length ?? null,
+      vlans: result.vlans?.length ?? null,
+      /** Rows in the forwarding table, null when the vendor does not offer one. */
+      macEntries: result.macEntries?.length ?? null,
+      statisticsCollected: Object.keys(result.stats).length,
+      /** Which command produced the port list, and what the other one said. */
+      portSourceCommand: result.portSourceCommand,
+      portNote: result.portNote,
+      durationMs: Date.now() - startedAt,
+      previouslyDetected: Boolean(capabilitiesRow),
+      hostKey: {
+        pinned: Boolean(this.credentialRow(deviceId)?.host_key_base64),
+        fingerprint: this.fingerprint(this.credentialRow(deviceId)?.host_key_base64 ?? ''),
+      },
+    };
+  }
+
+  /* ----------------------------------------------------------- interfaces */
+
+  listInterfaces(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const rows = this.interfaceRows(deviceId);
+    const macs = this.db.connection
+      .prepare('SELECT port_number, name, ip_address, details FROM device_ports WHERE device_id = ?')
+      .all(deviceId) as { port_number: number; name: string; ip_address: string; details: string }[];
+    return rows.map((row) => ({
+      id: row.id,
+      interfaceName: row.interface_name,
+      portIndex: row.port_index,
+      description: row.description,
+      interfaceType: row.interface_type,
+      adminStatus: row.admin_status,
+      operStatus: row.oper_status,
+      vlanId: row.vlan_id,
+      speedMbps: row.speed_mbps,
+      duplex: row.duplex,
+      poeSupported: row.poe_supported === 1,
+      poeEnabled: row.poe_enabled === 1,
+      poePowerMw: row.poe_power_mw,
+      lastStatusChange: row.last_status_change,
+      updatedAt: row.updated_at,
+      /** Operator-entered metadata for the matching port number, when present. */
+      manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,
+    }));
+  }
+
+  /**
+   * The forwarding table as of the last read, optionally filtered.
+   *
+   * Two questions are asked of this data and both are answered here: "what is on
+   * this port" (by interface) and "where is this machine" (by address or a partial
+   * address, which is how an operator usually has one — a label on a device, not
+   * the full 48 bits).
+   */
+  listMacEntries(deviceId: string, filter: { interfaceName?: string; mac?: string; vlanId?: number; limit?: number } = {}) {
+    this.requireSwitch(deviceId);
+    const where = ['device_id = ?'];
+    const params: (string | number)[] = [deviceId];
+    if (filter.interfaceName) {
+      where.push('interface_name = ?');
+      params.push(filter.interfaceName);
+    }
+    if (filter.vlanId !== undefined && Number.isFinite(filter.vlanId)) {
+      where.push('vlan_id = ?');
+      params.push(filter.vlanId);
+    }
+    if (filter.mac) {
+      /**
+       * A partial address is matched with its separators removed, so `1b2f` finds
+       * `00:1b:2f:3a:4c:5d` regardless of the format the operator typed.
+       */
+      const needle = filter.mac.toLowerCase().replace(/[^0-9a-z]/g, '');
+      where.push("replace(replace(mac, ':', ''), '.', '') LIKE ?");
+      // Matched anywhere, not only at the start: `1b2f` is a fragment of
+      // `00:1b:2f:3a:4c:5d`, and that is how an operator reads a label.
+      params.push(`%${needle}%`);
+    }
+    const bounded = Math.min(Math.max(filter.limit ?? 500, 1), 5000);
+    const rows = this.db.connection
+      .prepare(
+        `SELECT * FROM switch_mac_entries WHERE ${where.join(' AND ')}
+          ORDER BY interface_name, mac LIMIT ?`,
+      )
+      .all(...params, bounded) as {
+      id: string;
+      mac: string;
+      vlan_id: number | null;
+      interface_name: string;
+      entry_type: string;
+      source: string;
+      captured_at: string;
+    }[];
+    /**
+     * Sorted here rather than in SQL: port names are text, so `ORDER BY
+     * interface_name` produced 1, 10, 11, …, 19, 2, 20. The operator reads a
+     * MAC table as a list of ports, so it is ordered like one.
+     */
+    return rows
+      .map((row) => ({
+        id: row.id,
+        mac: row.mac,
+        vlanId: row.vlan_id,
+        interfaceName: row.interface_name,
+        entryType: row.entry_type,
+        source: row.source,
+        capturedAt: row.captured_at,
+      }))
+      .sort(
+        (left, right) =>
+          compareInterfaceNames(left.interfaceName, right.interfaceName) ||
+          left.mac.localeCompare(right.mac),
+      );
+  }
+
+  /**
+   * How many addresses are learned per port, and when the table was read.
+   *
+   * The port map asks this so a port can show "3 devices" without loading the
+   * whole table, which is the difference between a useful page and a slow one on
+   * a switch with thousands of entries.
+   */
+  macSummary(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const rows = this.db.connection
+      .prepare(
+        `SELECT interface_name, COUNT(*) AS total, MAX(captured_at) AS captured_at
+           FROM switch_mac_entries WHERE device_id = ? AND source = 'device'
+          GROUP BY interface_name ORDER BY interface_name`,
+      )
+      .all(deviceId) as { interface_name: string; total: number; captured_at: string }[];
+    const total = rows.reduce((sum, row) => sum + row.total, 0);
+    return {
+      total,
+      capturedAt: rows[0]?.captured_at ?? this.capabilityRow(deviceId)?.last_probe_at ?? '',
+      byInterface: Object.fromEntries(rows.filter((row) => row.interface_name).map((row) => [row.interface_name, row.total])),
+    };
+  }
+
+  listVlans(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const vlans = this.db.connection
+      .prepare('SELECT * FROM switch_vlans WHERE device_id = ? ORDER BY vlan_id')
+      .all(deviceId) as { id: string; vlan_id: number; name: string; status: string; updated_at: string }[];
+    const interfaces = this.interfaceRows(deviceId);
+    return vlans.map((vlan) => ({
+      id: vlan.id,
+      vlanId: vlan.vlan_id,
+      name: vlan.name,
+      status: vlan.status,
+      updatedAt: vlan.updated_at,
+      interfaces: interfaces
+        .filter((entry) => entry.vlan_id === vlan.vlan_id)
+        .map((entry) => entry.interface_name)
+        .sort(compareInterfaceNames),
+    }));
+  }
+
+  /**
+   * Create, rename or delete a VLAN on the device.
+   *
+   * The VLAN list used to be read-only, so a VLAN with a typo in its name, or a
+   * VLAN that should not exist, could only be fixed in a terminal. This is the
+   * same shape as a port change: privileged mode first, the adapter's commands,
+   * then the device is read again and the answer is what the device reports,
+   * never what the command printed.
+   */
+  async applyVlanChange(deviceId: string, input: Input, actorId: string, clientIp: string) {
+    const device = this.requireSwitch(deviceId);
+    const capability = this.capabilityRow(deviceId);
+    if (!capability) {
+      throw new BadRequestException('Detect this device first: capabilities are unknown, so no VLAN can be changed.');
+    }
+    const adapter = adapterFor(capability.adapter);
+    if (!adapter.buildVlanCommands) {
+      throw new BadRequestException(`The ${adapter.label} adapter cannot change VLANs.`);
+    }
+
+    const vlanId = Number(input.vlanId);
+    if (!Number.isInteger(vlanId) || vlanId < 1 || vlanId > 4094) {
+      throw new BadRequestException('A VLAN id must be an integer between 1 and 4094.');
+    }
+    const kind = String(input.kind ?? 'create');
+    if (kind !== 'create' && kind !== 'rename' && kind !== 'delete') {
+      throw new BadRequestException('kind must be create, rename or delete.');
+    }
+    const rawName = String(input.name ?? '').trim();
+    if (kind !== 'delete') {
+      if (!rawName) throw new BadRequestException('A VLAN name is required.');
+      if (rawName.length > 32) throw new BadRequestException('A VLAN name is limited to 32 characters.');
+      // The name goes into a command, so it may only contain what every vendor
+      // accepts unquoted: letters, digits, dot, dash, underscore and space.
+      if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(rawName)) {
+        throw new BadRequestException('A VLAN name may only contain letters, digits, dot, dash, underscore and spaces.');
+      }
+    }
+
+    const existing = this.db.connection
+      .prepare('SELECT vlan_id, name FROM switch_vlans WHERE device_id = ? AND vlan_id = ?')
+      .get(deviceId, vlanId) as { vlan_id: number; name: string } | undefined;
+    if (kind === 'create' && existing) {
+      throw new ConflictException(`VLAN ${vlanId} already exists on this switch (${existing.name}). Use rename to change its name.`);
+    }
+    if (kind !== 'create' && !existing) {
+      throw new NotFoundException(`This switch has no VLAN ${vlanId}.`);
+    }
+    if (kind === 'delete') {
+      const ports = this.db.connection
+        .prepare('SELECT interface_name FROM switch_interfaces WHERE device_id = ? AND vlan_id = ? LIMIT 5')
+        .all(deviceId, vlanId) as { interface_name: string }[];
+      if (ports.length) {
+        throw new BadRequestException(
+          `VLAN ${vlanId} still carries ${ports.map((row) => row.interface_name).join(', ')}. Move those ports to another VLAN first.`,
+        );
+      }
+    }
+
+    const commands = adapter.buildVlanCommands({ kind, vlanId, name: rawName } as never);
+    const credentials = this.credentialRow(deviceId);
+    if (!credentials) throw new BadRequestException('Register SSH credentials for this switch first.');
+
+    const startedAt = new Date().toISOString();
+    let transcript = '';
+    let failure = '';
+    let verified = false;
+
+    const run = async () => {
+      const rawSession = await openSshSession({
+        host: device.management_ip,
+        port: credentials.ssh_port,
+        username: credentials.username,
+        password: openSecret({
+          ciphertext: credentials.password_ciphertext,
+          iv: credentials.password_iv,
+          tag: credentials.password_tag,
+        }),
+        hostKey: credentials.host_key_base64 ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 } : null,
+        allowFirstUse: !credentials.host_key_base64,
+        readyTimeoutMs: 15_000,
+      });
+      const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
+      const runner = await openDeviceRunner(
+        rawSession,
+        storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
+        undefined,
+        { enableSecret: enableSecretOf(credentials), prepareCommands: ['terminal length 0'] },
+      );
+      if (!runner.privileged) {
+        const said = runner.enableOutput.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+        runner.close();
+        throw new BadRequestException(
+          'The connection to this switch could not reach privileged mode, so the VLAN was not changed. ' +
+            (said ? `The switch answered "${said.slice(-120)}". ` : '') +
+            'Set the enable secret in the connection settings, then try again.',
+        );
+      }
+      try {
+        for (const command of commands) {
+          const { output } = await runner.exec(command, 20_000);
+          transcript += output + '\n';
+          if (commandFailed(output, adapter)) {
+            failure = output.trim() || 'The device rejected the command.';
+            throw new BadRequestException(failure);
+          }
+        }
+        // Read the VLAN list back: a rename that the device ignored looks like a
+        // success until someone checks.
+        const vlanCommand = adapter.commands.vlans ?? 'show vlan brief';
+        const { output } = await runner.exec(vlanCommand, PROBE_TIMEOUT_MS);
+        const parsed = adapter.parseVlans ? adapter.parseVlans(output) : [];
+        const row = parsed.find((candidate) => candidate.vlanId === vlanId);
+        if (kind === 'delete') {
+          verified = !row;
+          if (row) failure = `The device still lists VLAN ${vlanId}.`;
+        } else {
+          verified = Boolean(row) && row!.name.trim() === rawName;
+          if (!verified) failure = `The device reports VLAN ${vlanId} as "${row?.name ?? 'missing'}".`;
+        }
+        if (verified) this.storeVlan(deviceId, vlanId, kind === 'delete' ? '' : rawName, row?.status ?? 'active');
+        if (kind === 'delete') {
+          this.db.connection.prepare('DELETE FROM switch_vlans WHERE device_id = ? AND vlan_id = ?').run(deviceId, vlanId);
+        }
+      } finally {
+        runner.close();
+      }
+    };
+
+    let throwable: unknown = null;
+    try {
+      await this.serialize(deviceId, run);
+    } catch (error) {
+      throwable = error;
+    }
+
+    const result = throwable ? 'failed' : verified ? 'succeeded' : 'failed';
+    const message =
+      throwable instanceof Error
+        ? throwable.message
+        : verified
+          ? kind === 'delete'
+            ? `VLAN ${vlanId} is gone from the device.`
+            : `VLAN ${vlanId} verified on the device as "${rawName}".`
+          : failure;
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations
+           (id, device_id, actor_user_id, action, interfaces_json, previous_value, new_value, commands_json, result, message, details_json, created_at, finished_at)
+         VALUES (@id,@deviceId,@actorId,@action,@interfaces,@previous,@newValue,@commands,@result,@message,@details,@startedAt, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run({
+        id: randomUUID(),
+        deviceId,
+        actorId: actorId || null,
+        action: 'vlan-' + kind,
+        interfaces: JSON.stringify([]),
+        previous: existing ? `vlan ${vlanId}=${existing.name}` : `vlan ${vlanId} did not exist`,
+        newValue: kind === 'delete' ? `vlan ${vlanId} removed` : `vlan ${vlanId}=${rawName}`,
+        commands: JSON.stringify(commands),
+        result,
+        message: message.slice(0, 2000),
+        details: JSON.stringify([{ interfaceName: `VLAN ${vlanId}`, status: result === 'succeeded' ? 'succeeded' : 'failed', message, output: transcript.trim().slice(0, 4000), verified: verified ? 'yes' : 'no' }]),
+        startedAt,
+      });
+
+    this.audit(actorId, 'switch.vlan', deviceId, { kind, vlanId, name: rawName, result, clientIp });
+    if (throwable) throw throwable;
+    if (!verified) throw new BadRequestException(message || 'The device did not confirm the change.');
+    return {
+      vlanId,
+      kind,
+      name: rawName,
+      result,
+      message,
+      commands,
+      output: transcript.trim().slice(0, 4000),
+      vlans: this.listVlans(deviceId),
+    };
+  }
+
+  /** One VLAN row, from a device read, without deleting anything else. */
+  private storeVlan(deviceId: string, vlanId: number, name: string, status: string): void {
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
+         VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(device_id, vlan_id) DO UPDATE SET name=excluded.name, status=excluded.status, updated_at=excluded.updated_at`,
+      )
+      .run(randomUUID(), deviceId, vlanId, name.slice(0, 120), status || 'active');
+  }
+
+  /** Stored counters, newest first. Nothing is interpolated. */
+  statistics(deviceId: string, interfaceName: string | undefined, limit = 120) {
+    this.requireSwitch(deviceId);
+    const bounded = Math.min(Math.max(limit, 1), 500);
+    const rows = interfaceName
+      ? this.db.connection
+          .prepare(
+            `SELECT * FROM interface_snapshots WHERE device_id = ? AND interface_name = ?
+              ORDER BY captured_at DESC LIMIT ?`,
+          )
+          .all(deviceId, interfaceName, bounded)
+      : this.db.connection
+          .prepare('SELECT * FROM interface_snapshots WHERE device_id = ? ORDER BY captured_at DESC LIMIT ?')
+          .all(deviceId, bounded);
+    return (rows as {
+      id: string; interface_name: string; captured_at: string; rx_bytes: number | null; tx_bytes: number | null;
+      rx_packets: number | null; tx_packets: number | null; rx_errors: number | null; tx_errors: number | null;
+      rx_discards: number | null; tx_discards: number | null; oper_status: string;
+    }[]).map((row) => ({
+      id: row.id,
+      interfaceName: row.interface_name,
+      capturedAt: row.captured_at,
+      rxBytes: row.rx_bytes,
+      txBytes: row.tx_bytes,
+      rxPackets: row.rx_packets,
+      txPackets: row.tx_packets,
+      rxErrors: row.rx_errors,
+      txErrors: row.tx_errors,
+      rxDiscards: row.rx_discards,
+      txDiscards: row.tx_discards,
+      operStatus: row.oper_status,
+    }));
+  }
+
+  /** Read one interface's counters live, for the port details panel. */
+  async statFor(deviceId: string, interfaceName: string) {
+    const device = this.requireSwitch(deviceId);
+    const name = this.validateInterfaceName(deviceId, interfaceName);
+    return this.withSession(deviceId, this.firstUsePending(deviceId), async (session, adapter) => {
+      if (!adapter.commands.stats || !adapter.capabilities.has('statistics')) {
+        throw new BadRequestException(`The ${adapter.label} adapter cannot read interface counters for this device.`);
+      }
+      const { output } = await session.exec(adapter.commands.stats(name), PROBE_TIMEOUT_MS);
+      if (commandFailed(output, adapter)) {
+        throw new BadRequestException('The device did not accept the counter query.');
+      }
+      return {
+        deviceId: device.id,
+        interfaceName: name,
+        capturedAt: new Date().toISOString(),
+        counters: adapter.parseStats ? adapter.parseStats(output) : null,
+        raw: output.slice(0, 4000),
+      };
+    });
+  }
+
+  private validateInterfaceName(deviceId: string, interfaceName: string): string {
+    const name = String(interfaceName ?? '').trim();
+    if (!name || name.length > 64) throw new BadRequestException('interfaceName is required.');
+    // Only an interface the device actually reported can be addressed: a command
+    // is never built from an arbitrary string.
+    const known = this.db.connection
+      .prepare('SELECT interface_name FROM switch_interfaces WHERE device_id = ? AND interface_name = ?')
+      .get(deviceId, name) as { interface_name: string } | undefined;
+    if (!known) throw new BadRequestException(`This switch has no interface named ${name}.`);
+    return known.interface_name;
+  }
+
+  /* ------------------------------------------------------------- previews */
+
+  private buildSetting(action: string, value: unknown): PortSetting {
+    switch (action) {
+      case 'enable':
+        return { kind: 'enable' };
+      case 'disable':
+        return { kind: 'disable' };
+      case 'description': {
+        const text = String(value ?? '').trim();
+        if (text.length > 200) throw new BadRequestException('A description is limited to 200 characters.');
+        return { kind: 'description', value: text };
+      }
+      case 'vlan': {
+        const vlan = Number(value);
+        if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) {
+          throw new BadRequestException('A VLAN id must be an integer between 1 and 4094.');
+        }
+        return { kind: 'vlan', value: vlan };
+      }
+      case 'speed': {
+        const speed = String(value ?? '').trim();
+        if (!/^(10|100|1000|2500|5000|10000|auto)$/.test(speed)) {
+          throw new BadRequestException('speed must be 10, 100, 1000, 2500, 5000, 10000 or auto.');
+        }
+        return { kind: 'speed', value: speed };
+      }
+      case 'duplex': {
+        const duplex = String(value ?? '').trim();
+        if (duplex !== 'full' && duplex !== 'half' && duplex !== 'auto') {
+          throw new BadRequestException('duplex must be full, half or auto.');
+        }
+        return { kind: 'duplex', value: duplex };
+      }
+      case 'poe': {
+        const poe = String(value ?? '').trim();
+        if (poe !== 'enable' && poe !== 'disable') throw new BadRequestException('poe must be enable or disable.');
+        return { kind: 'poe', value: poe };
+      }
+      default:
+        throw new BadRequestException('Unsupported action: ' + action + '.');
+    }
+  }
+
+  /**
+   * Step one of a change: validate against the detected adapter, build the exact
+   * commands, and store the preview. Nothing is sent to the device.
+   */
+  previewOperation(deviceId: string, input: Input): OperationPreview {
+    this.requireSwitch(deviceId);
+    const action = String(input.action ?? '');
+    const required = ACTION_CAPABILITY[action];
+    if (!required) throw new BadRequestException('Unsupported action: ' + action + '.');
+
+    const capability = this.capabilityRow(deviceId);
+    if (!capability) {
+      throw new BadRequestException('Detect this device first: capabilities are unknown, so no command can be offered.');
+    }
+    const detected = JSON.parse(capability.capabilities_json) as Record<string, boolean>;
+    if (!detected[required]) {
+      throw new BadRequestException(`The ${capability.adapter} adapter does not support "${action}" on this device.`);
+    }
+
+    const adapter = adapterFor(capability.adapter);
+    if (!adapter.buildPortCommands || !adapter.capabilities.has(required)) {
+      throw new BadRequestException('This adapter cannot build that command.');
+    }
+
+    const rawInterfaces = Array.isArray(input.interfaces) ? input.interfaces : [];
+    if (!rawInterfaces.length) throw new BadRequestException('Select at least one interface.');
+    if (rawInterfaces.length > 96) throw new BadRequestException('At most 96 interfaces can be changed at once.');
+    const interfaces = [...new Set(rawInterfaces.map((name) => this.validateInterfaceName(deviceId, String(name))))];
+
+    const setting = this.buildSetting(action, input.value);
+    const blocked: string[] = [];
+    const warnings: string[] = [];
+    const commands: string[] = [];
+    const previous: Record<string, string> = {};
+
+    for (const name of interfaces) {
+      const row = this.db.connection
+        .prepare('SELECT * FROM switch_interfaces WHERE device_id = ? AND interface_name = ?')
+        .get(deviceId, name) as InterfaceRow;
+      previous[name] = this.describeValue(row, action);
+      if (action === 'poe' && row.poe_supported !== 1) {
+        blocked.push(`${name} does not report Power over Ethernet.`);
+        continue;
+      }
+      if (action === 'enable' && row.admin_status === 'up' && row.oper_status === 'up') {
+        warnings.push(`${name} is already enabled; the command will be sent anyway.`);
+      }
+      if (action === 'disable' && row.admin_status === 'down') {
+        warnings.push(`${name} is already disabled.`);
+      }
+      const built = adapter.buildPortCommands(name, setting);
+      if (!built.length) blocked.push(`No command template exists for ${action} on ${adapter.label}.`);
+      commands.push(...built);
+    }
+
+    /*
+     * Privileged mode is the first thing the change needs, and it is the one
+     * requirement the operator can still fix before anything is sent. Saying so in
+     * the preview is cheaper than a change that fails with `% Invalid input` on
+     * every command.
+     */
+    const storedCredentials = this.credentialRow(deviceId);
+    if (storedCredentials && !(storedCredentials as { enable_ciphertext?: string }).enable_ciphertext) {
+      /*
+       * A warning, not a block: a device that lands directly in privileged mode
+       * needs no secret, and refusing the change would be wrong. The runtime check
+       * still refuses to send anything if the prompt says otherwise, and names the
+       * missing secret then.
+       */
+      warnings.push(
+        'No enable secret is stored. If this switch asks for one, the change cannot enter privileged mode; add the secret in Settings.',
+      );
+    }
+
+    if (adapter.capabilities.has('runningConfig')) {
+      warnings.push('The running configuration is captured before the change and stored with the operation.');
+    }
+
+    const operationId = randomUUID();
+    const previewId = randomUUID();
+    const expiresAtMs = Date.now() + PREVIEW_TTL_MS;
+    const entry: PreviewEntry = {
+      previewId,
+      operationId,
+      deviceId,
+      action,
+      adapter: adapter.id,
+      interfaces,
+      commands,
+      previous,
+      warnings,
+      blocked,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAtMs,
+      setting,
+    };
+    this.previews.set(previewId, entry);
+    // Drop anything already expired so the map cannot grow without bound.
+    for (const [key, value] of this.previews) if (value.expiresAtMs < Date.now()) this.previews.delete(key);
+    return entry;
+  }
+
+  private describeValue(row: InterfaceRow, action: string): string {
+    switch (action) {
+      case 'enable':
+      case 'disable':
+        return row.admin_status;
+      case 'description':
+        return row.description;
+      case 'vlan':
+        return row.vlan_id === null ? '' : String(row.vlan_id);
+      case 'speed':
+        return row.speed_mbps === null ? '' : String(row.speed_mbps);
+      case 'duplex':
+        return row.duplex;
+      case 'poe':
+        return row.poe_enabled === 1 ? 'enabled' : 'disabled';
+      default:
+        return '';
+    }
+  }
+
+  async executePreview(previewId: string, actorId: string, clientIp: string) {
+    const entry = this.previews.get(previewId);
+    if (!entry) {
+      throw new BadRequestException('This preview has expired or was already used. Preview the change again.');
+    }
+    if (entry.expiresAtMs < Date.now()) {
+      this.previews.delete(previewId);
+      throw new BadRequestException('This preview has expired. Preview the change again.');
+    }
+    if (entry.blocked.length) {
+      throw new BadRequestException('The preview reported blocking problems: ' + entry.blocked.join(' '));
+    }
+    // A preview is single use: the exact commands approved by the operator are
+    // the ones that run, and they can only run once.
+    this.previews.delete(previewId);
+
+    const device = this.requireSwitch(entry.deviceId);
+    const credentials = this.credentialRow(entry.deviceId);
+    if (!credentials) throw new BadRequestException('Register SSH credentials for this switch first.');
+
+    const details: OperationDetail[] = [];
+    let configBackupId = '';
+    const startedAt = new Date().toISOString();
+
+    const run = async () => {
+      const rawSession = await openSshSession({
+        host: device.management_ip,
+        port: credentials.ssh_port,
+        username: credentials.username,
+        password: openSecret({
+          ciphertext: credentials.password_ciphertext,
+          iv: credentials.password_iv,
+          tag: credentials.password_tag,
+        }),
+        hostKey: credentials.host_key_base64 ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 } : null,
+        allowFirstUse: !credentials.host_key_base64,
+        readyTimeoutMs: 15_000,
+      });
+
+      // The same transport decision the probe made. A device without an exec
+      // channel must be changeable too, so an operation never talks to the raw
+      // session and always goes through the runner.
+      const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
+      const runner = await openDeviceRunner(
+        rawSession,
+        storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
+        undefined,
+        {
+          enableSecret: enableSecretOf(credentials),
+          /**
+           * `enable` before the first change, as the reported requirement says:
+           * a switch that needs privileged mode needs it for `configure terminal`
+           * too, and an unprivileged session answers every configuration command
+           * with `% Invalid input`. The runner already enters privileged mode with
+           * the stored secret before its first command and confirms it by the `#`
+           * prompt; these are the session preparations that belong with it.
+           */
+          prepareCommands: ['terminal length 0'],
+        },
+      );
+      /**
+       * Refuse up front rather than sending configuration to a session that is not
+       * privileged: that failure looks like a broken command template, and it has
+       * cost the operator weeks before.
+       */
+      if (!runner.privileged) {
+        const said = runner.enableOutput.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+        // The session is closed before the error leaves: a leaked SSH client keeps
+        // the process alive and turns a clear failure into a test that never ends.
+        runner.close();
+        throw new BadRequestException(
+          'The connection to this switch could not reach privileged mode, so no change was sent. ' +
+            (said ? `The switch answered "${said.slice(-120)}". ` : '') +
+            'Set the enable secret in the connection settings, then try the change again.',
+        );
+      }
+      const session = {
+        exec: async (command: string, timeoutMs?: number) => {
+          const result = await runner.exec(command, timeoutMs);
+          return runner.mode === 'shell' && command
+            ? { ...result, output: stripCommandEcho(result.output, command) }
+            : result;
+        },
+        hostKey: rawSession.hostKey,
+      };
+
+      try {
+        const adapter = adapterFor(entry.adapter);
+        for (const command of adapter.prepareCommands) {
+          await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
+        }
+
+        if (adapter.capabilities.has('runningConfig') && adapter.commands.runningConfig) {
+          try {
+            const { output } = await session.exec(adapter.commands.runningConfig, 30_000);
+            if (output.trim()) configBackupId = this.storeBackup(entry.deviceId, actorId, 'pre_change', output);
+          } catch {
+            // A missing pre-change backup is reported in the result, not hidden.
+          }
+        }
+        if (!configBackupId) {
+          // The CLI did not give the configuration (or the adapter has no such
+          // command). A device that offers SFTP can still hand over its file.
+          configBackupId = await this.recordByTransfer(entry.deviceId, actorId, credentials);
+        }
+
+        for (const interfaceName of entry.interfaces) {
+          const setting = entry.setting;
+          const commandsForPort = adapter.buildPortCommands ? adapter.buildPortCommands(interfaceName, setting) : [];
+          if (!commandsForPort.length) {
+            details.push({ interfaceName, status: 'skipped', message: 'No command template for this action.', output: '', verified: '' });
+            continue;
+          }
+          const transcript: string[] = [];
+          let rejected = '';
+          for (const command of commandsForPort) {
+            try {
+              const { output } = await session.exec(command, 20_000);
+              transcript.push(output);
+              if (commandFailed(output, adapter)) rejected = output.trim() || 'The device rejected the command.';
+            } catch (error) {
+              rejected = error instanceof Error ? error.message : 'The command failed.';
+              break;
+            }
+          }
+
+          // Step four: read the device again and compare, rather than trusting the
+          // command's own output.
+          let verified = '';
+          let success = !rejected;
+          try {
+            const verifyCommand = adapter.verifyCommand ? adapter.verifyCommand(interfaceName) : '';
+            if (verifyCommand) {
+              const { output } = await session.exec(verifyCommand, PROBE_TIMEOUT_MS);
+              const parsed = adapter.parseInterfaces ? adapter.parseInterfaces(output) : [];
+              const row = parsed.find((candidate) => candidate.name === interfaceName);
+              if (row) {
+                this.applyInterface(entry.deviceId, row);
+                verified = this.describeValue(this.interfaceRow(entry.deviceId, interfaceName), entry.action);
+                if (!this.matches(entry.action, verified, setting)) {
+                  success = false;
+                  rejected = rejected || `The device still reports "${verified || 'no value'}" for this port.`;
+                }
+              } else {
+                verified = 'the interface was not present in the verification output';
+              }
+            }
+          } catch (error) {
+            verified = error instanceof Error ? error.message : 'verification failed';
+          }
+
+          details.push({
+            interfaceName,
+            status: success ? 'succeeded' : 'failed',
+            message: success ? 'Verified on the device.' : rejected,
+            output: transcript.join('\n').trim().slice(0, 4000),
+            verified,
+          });
+        }
+      } finally {
+        runner.close();
+      }
+    };
+
+    let throwable: unknown = null;
+    try {
+      await this.serialize(entry.deviceId, run);
+    } catch (error) {
+      throwable = error;
+      details.push({
+        interfaceName: entry.interfaces.join(', '),
+        status: 'failed',
+        message: error instanceof Error ? error.message : 'The operation failed.',
+        output: '',
+        verified: '',
+      });
+    }
+
+    const failed = details.filter((detail) => detail.status === 'failed').length;
+    const skipped = details.filter((detail) => detail.status === 'skipped').length;
+    const result = failed === 0 && skipped === 0 ? 'succeeded' : failed === details.length ? 'failed' : 'partial';
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations
+           (id, device_id, actor_user_id, action, interfaces_json, previous_value, new_value, commands_json, result, message, details_json, created_at, finished_at)
+         VALUES (@id,@deviceId,@actorId,@action,@interfaces,@previous,@newValue,@commands,@result,@message,@details,@startedAt, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run({
+        id: entry.operationId,
+        deviceId: entry.deviceId,
+        actorId: actorId || null,
+        action: entry.action,
+        interfaces: JSON.stringify(entry.interfaces),
+        previous: Object.entries(entry.previous).map(([name, value]) => `${name}=${value}`).join('; ').slice(0, 2000),
+        newValue: this.describeEntryValue(entry.setting, details).slice(0, 2000),
+        commands: JSON.stringify(entry.commands),
+        result,
+        message: throwable instanceof Error ? throwable.message : failed ? `${failed} interface(s) failed verification.` : '',
+        details: JSON.stringify(details),
+        startedAt,
+      });
+
+    this.audit(actorId, 'switch.operation', entry.deviceId, {
+      action: entry.action,
+      interfaces: entry.interfaces,
+      result,
+      clientIp,
+    });
+
+    return {
+      operationId: entry.operationId,
+      deviceId: entry.deviceId,
+      action: entry.action,
+      result,
+      details,
+      configBackupId,
+      finishedAt: new Date().toISOString(),
+    };
+  }
+
+  /** What the change aimed for, recorded next to what the device then reported. */
+  private describeEntryValue(setting: PortSetting, details: OperationDetail[]): string {
+    const target =
+      setting.kind === 'enable' ? 'enabled'
+      : setting.kind === 'disable' ? 'disabled'
+      : String(setting.value);
+    return `target=${target}; ` + details.map((detail) => `${detail.interfaceName}=${detail.verified}`).join('; ');
+  }
+
+  private matches(action: string, verified: string, setting: PortSetting): boolean {
+    switch (setting.kind) {
+      case 'enable':
+        return verified === 'up';
+      case 'disable':
+        return verified === 'down';
+      case 'description':
+        return verified === setting.value;
+      case 'vlan':
+        return verified === String(setting.value);
+      case 'speed':
+        return verified === setting.value;
+      case 'duplex':
+        return verified === setting.value;
+      case 'poe':
+        return verified === (setting.value === 'enable' ? 'enabled' : 'disabled');
+      default:
+        return false;
+    }
+  }
+
+  /** Run at most one configuration session per device at a time. */
+  private serialize<T>(deviceId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(deviceId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(run);
+    this.locks.set(deviceId, next.catch(() => undefined));
+    return next;
+  }
+
+  private interfaceRow(deviceId: string, interfaceName: string): InterfaceRow {
+    return this.db.connection
+      .prepare('SELECT * FROM switch_interfaces WHERE device_id = ? AND interface_name = ?')
+      .get(deviceId, interfaceName) as InterfaceRow;
+  }
+
+  private applyInterface(deviceId: string, parsed: ParsedInterface): void {
+    this.db.connection
+      .prepare(
+        `UPDATE switch_interfaces SET admin_status=?, oper_status=?, description=?, vlan_id=?, speed_mbps=?, duplex=?,
+           last_status_change=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE device_id=? AND interface_name=?`,
+      )
+      .run(
+        parsed.adminStatus,
+        parsed.operStatus,
+        parsed.description.slice(0, 240),
+        parsed.vlanId,
+        parsed.speedMbps,
+        parsed.duplex,
+        parsed.lastStatusChange.slice(0, 64),
+        deviceId,
+        parsed.name,
+      );
+  }
+
+  private storeBackup(deviceId: string, actorId: string, trigger: 'manual' | 'pre_change', content: string): string {
+    const id = randomUUID();
+    this.db.connection
+      .prepare('INSERT INTO config_backups (id, device_id, actor_user_id, trigger, content, bytes) VALUES (?,?,?,?,?,?)')
+      .run(id, deviceId, actorId || null, trigger, content, Buffer.byteLength(content, 'utf8'));
+    const directory = this.backupDirectory();
+    mkdirSync(directory, { recursive: true });
+    // The copy on disk is what an operator restores from; the row stays the index.
+    writeFileSync(join(directory, `${deviceId}-${id}.txt`), content, { encoding: 'utf8', mode: 0o600 });
+    this.db.connection.prepare('UPDATE config_backups SET content = ? WHERE id = ?').run('', id);
+    return id;
+  }
+
+  /**
+   * Record the configuration over SFTP. Optional by design: many switches do not
+   * run an SFTP subsystem, so a failure here is recorded and the operation
+   * continues, rather than blocking a change the operator already confirmed.
+   */
+  private async recordByTransfer(
+    deviceId: string,
+    actorId: string,
+    credentials: CredentialRow,
+  ): Promise<string> {
+    const remotePath = process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;
+    if (!remotePath) return '';
+    try {
+      const result = await recordRemoteConfig({
+        host: this.requireSwitch(deviceId).management_ip,
+        port: credentials.ssh_port,
+        username: credentials.username,
+        password: openSecret({
+          ciphertext: credentials.password_ciphertext,
+          iv: credentials.password_iv,
+          tag: credentials.password_tag,
+        }),
+        hostKey: credentials.host_key_base64
+          ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 }
+          : null,
+        allowFirstUse: !credentials.host_key_base64,
+        remotePath,
+      });
+      if (!result.content.trim()) return '';
+      this.audit(actorId, 'switch.config.recorded', deviceId, { path: remotePath, bytes: result.content.length });
+      return this.storeBackup(deviceId, actorId, 'pre_change', result.content);
+    } catch (error) {
+      const reason = error instanceof TransferUnsupported
+        ? 'this device does not offer the file transfer used to record its configuration'
+        : error instanceof Error
+          ? error.message
+          : 'the transfer failed';
+      this.audit(actorId, 'switch.config.record_failed', deviceId, { reason });
+      this.logger.warn(`Configuration transfer for ${deviceId} did not complete: ${reason}`);
+      return '';
+    }
+  }
+
+  private backupDirectory(): string {
+    const base = process.env.PROGRAMDATA
+      ? join(process.env.PROGRAMDATA, 'HyperFamily', 'Infrastructure')
+      : join(homedir(), '.hyperfamily', 'infrastructure');
+    return join(process.env.HYPERFAMILY_CONFIG_BACKUP_DIR ?? base, 'config-backups');
+  }
+
+  /* -------------------------------------------------------------- activity */
+
+  listOperations(deviceId: string | undefined, limit = 100) {
+    const bounded = Math.min(Math.max(limit, 1), 500);
+    const rows = deviceId
+      ? (uuid(deviceId),
+        this.db.connection
+          .prepare(
+            `SELECT o.*, d.name AS device_name FROM switch_operations o JOIN devices d ON d.id = o.device_id
+              WHERE o.device_id = ? ORDER BY o.created_at DESC LIMIT ?`,
+          )
+          .all(deviceId, bounded))
+      : this.db.connection
+          .prepare(
+            `SELECT o.*, d.name AS device_name FROM switch_operations o JOIN devices d ON d.id = o.device_id
+              ORDER BY o.created_at DESC LIMIT ?`,
+          )
+          .all(bounded);
+    return (rows as Record<string, unknown>[]).map((row) => ({
+      id: row.id as string,
+      deviceId: row.device_id as string,
+      deviceName: (row.device_name as string) ?? '',
+      action: row.action as string,
+      interfaces: JSON.parse((row.interfaces_json as string) ?? '[]') as string[],
+      previousValue: row.previous_value as string,
+      newValue: row.new_value as string,
+      commands: JSON.parse((row.commands_json as string) ?? '[]') as string[],
+      result: row.result as string,
+      message: row.message as string,
+      details: JSON.parse((row.details_json as string) ?? '[]') as OperationDetail[],
+      createdAt: row.created_at as string,
+      finishedAt: row.finished_at as string,
+    }));
+  }
+
+  listBackups(deviceId: string) {
+    this.requireSwitch(deviceId);
+    return (
+      this.db.connection
+        .prepare('SELECT id, trigger, bytes, created_at FROM config_backups WHERE device_id = ? ORDER BY created_at DESC')
+        .all(deviceId) as { id: string; trigger: string; bytes: number; created_at: string }[]
+    ).map((row) => ({ id: row.id, trigger: row.trigger, bytes: row.bytes, createdAt: row.created_at }));
+  }
+
+  readBackup(deviceId: string, backupId: string): string {
+    this.requireSwitch(deviceId);
+    const row = this.db.connection
+      .prepare('SELECT id FROM config_backups WHERE id = ? AND device_id = ?')
+      .get(uuid(backupId), deviceId) as { id: string } | undefined;
+    if (!row) throw new NotFoundException('Backup not found.');
+    const file = join(this.backupDirectory(), `${deviceId}-${backupId}.txt`);
+    if (!existsSync(file)) throw new NotFoundException('The backup file is no longer on disk.');
+    return readFileSync(file, 'utf8');
+  }
+
+  /* ------------------------------------------------------- custom commands */
+
+  /**
+   * Send one operator-typed command. Read-only commands run immediately; a
+   * command that looks like a configuration change requires the same explicit
+   * confirmation as a structured operation.
+   */
+  async runCommand(deviceId: string, command: string, actorId: string, confirmed: boolean) {
+    this.requireSwitch(deviceId);
+    const text = String(command ?? '').trim();
+    if (!text) throw new BadRequestException('A command is required.');
+    if (text.length > 400) throw new BadRequestException('A command is limited to 400 characters.');
+    if (/[\r\n]/.test(text)) throw new BadRequestException('Send one command at a time.');
+    const mutating = /^(configure|conf t|no |shutdown|interface |vlan |enable|disable|set |\/interface .* (set|enable|disable)|undo |write |copy |erase |delete |reload|reboot)/i.test(text);
+    if (mutating && !confirmed) {
+      throw new ConflictException('This command changes configuration. Confirm it explicitly before it is sent.');
+    }
+    // An empty answer is a failed command, not an empty result: on a switch that
+    // refuses the session, or on an exec channel that runs nothing, silence is the
+    // only thing that comes back and it must not be stored as success.
+    const { value: result } = await this.withSession(deviceId, this.firstUsePending(deviceId), async (session, adapter) => {
+        const { output } = await session.exec(text, 20_000);
+        return { output, rejected: commandFailed(output, adapter) || !output.trim(), adapter: adapter.id };
+      },
+    );
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations (id, device_id, actor_user_id, action, interfaces_json, commands_json, result, message, finished_at)
+         VALUES (?,?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run(
+        randomUUID(), deviceId, actorId || null, mutating ? 'raw.mutating' : 'raw.readonly',
+        '[]', JSON.stringify([text]), result.rejected ? 'failed' : 'succeeded', result.output.slice(0, 2000),
+      );
+    this.audit(actorId, 'switch.command', deviceId, { mutating, adapter: result.adapter });
+    return { output: result.output.slice(0, 20000), rejected: result.rejected, mutating, adapter: result.adapter };
+  }
+
+  /* --------------------------------------------------------- command library */
+
+  commandLibrary(vendor?: string) {
+    const rows = this.db.connection
+      .prepare(
+        `SELECT * FROM command_library WHERE source = 'builtin' OR vendor = ?
+          ORDER BY vendor, category, title`,
+      )
+      .all(vendor && vendor !== 'auto' ? vendor : 'generic') as {
+      id: string; vendor: string; category: string; title: string; command: string;
+      description: string; mutating: number; source: string;
+    }[];
+    const byCategory = new Map<string, { id: string; title: string; command: string; description: string; mutating: boolean; vendor: string; source: string }[]>();
+    for (const row of rows) {
+      if (vendor && vendor !== 'auto' && row.vendor !== vendor && row.vendor !== 'generic') continue;
+      const list = byCategory.get(row.category) ?? [];
+      list.push({
+        id: row.id,
+        title: row.title,
+        command: row.command,
+        description: row.description,
+        mutating: row.mutating === 1,
+        vendor: row.vendor,
+        source: row.source,
+      });
+      byCategory.set(row.category, list);
+    }
+    return [...byCategory.entries()].map(([category, commands]) => ({ category, commands }));
+  }
+
+  snippets() {
+    return (
+      this.db.connection.prepare('SELECT * FROM command_snippets ORDER BY name COLLATE NOCASE').all() as {
+        id: string; name: string; vendor: string; commands: string; description: string; created_at: string;
+      }[]
+    ).map((row) => ({
+      id: row.id,
+      name: row.name,
+      vendor: row.vendor,
+      commands: row.commands,
+      description: row.description,
+      createdAt: row.created_at,
+    }));
+  }
+
+  createSnippet(input: Input, actorId: string) {
+    const name = String(input.name ?? '').trim();
+    const commands = String(input.commands ?? '').trim();
+    if (!name) throw new BadRequestException('A snippet name is required.');
+    if (!commands) throw new BadRequestException('A snippet needs at least one command.');
+    if (name.length > 80) throw new BadRequestException('A snippet name is limited to 80 characters.');
+    if (commands.length > 4000) throw new BadRequestException('A snippet is limited to 4000 characters.');
+    const vendor = String(input.vendor ?? 'generic');
+    if (!(SWITCH_VENDOR_IDS as readonly string[]).includes(vendor)) throw new BadRequestException('Unknown vendor.');
+    const id = randomUUID();
+    this.db.connection
+      .prepare('INSERT INTO command_snippets (id, name, vendor, commands, description, created_by) VALUES (?,?,?,?,?,?)')
+      .run(id, name, vendor, commands, String(input.description ?? '').slice(0, 400), actorId || null);
+    this.audit(actorId, 'snippet.created', id);
+    return this.snippets().find((snippet) => snippet.id === id);
+  }
+
+  deleteSnippet(id: string, actorId: string) {
+    const result = this.db.connection.prepare('DELETE FROM command_snippets WHERE id = ?').run(uuid(id));
+    if (result.changes === 0) throw new NotFoundException('Snippet not found.');
+    this.audit(actorId, 'snippet.deleted', id);
+    return { success: true };
+  }
+
+  /** Completes a partially typed command from the shipped library only. */
+  complete(vendor: string, prefix: string) {
+    const text = String(prefix ?? '').trimStart().toLowerCase();
+    if (!text) return [];
+    return this.commandLibrary(vendor)
+      .flatMap((group) => group.commands)
+      .filter((command) => command.command.toLowerCase().startsWith(text))
+      .slice(0, 12)
+      .map((command) => ({ command: command.command, title: command.title }));
+  }
+
+  /* ----------------------------------------------------------------- audit */
+
+  private audit(actorId: string, action: string, entityId: string, details: Record<string, unknown> = {}): void {
+    this.db.connection
+      .prepare('INSERT INTO audit_events (id, actor_user_id, action, entity_type, entity_id, details_json) VALUES (?,?,?,?,?,?)')
+      .run(randomUUID(), actorId || null, action, 'device', entityId, JSON.stringify(details));
+  }
+}

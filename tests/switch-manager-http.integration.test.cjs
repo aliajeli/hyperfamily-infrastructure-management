@@ -1,0 +1,617 @@
+'use strict';
+/**
+ * Switch Manager over real HTTP, and the terminal websocket handshake.
+ *
+ * This is the layer where the security claims are actually made: the session
+ * cookie is required for every route, a password never appears in a response, and
+ * a websocket upgrade is refused before a terminal object exists. The device side
+ * is still the mock switch from the unit suite; no hardware is involved.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const net = require('node:net');
+
+const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
+
+const CISCO_VERSION = `Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.2(2)E9, RELEASE SOFTWARE (fc1)
+cisco WS-C2960-24TC-L (PowerPC405) processor (revision B0)`;
+const CISCO_STATUS = `Port      Name               Status       Vlan       Duplex  Speed Type
+Gi0/1     Core uplink        connected    trunk        a-full  a-1000 10/100/1000BaseTX
+Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX
+Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX`;
+const CISCO_VLANS = `VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+10   Front office                     active    Gi0/2, Gi0/3`;
+
+test('Switch Manager HTTP surface and terminal websocket authorization', async (t) => {
+  require('reflect-metadata');
+  const { NestFactory } = require('@nestjs/core');
+  const cookieParser = require('cookie-parser');
+  const { AppModule } = require('../backend-dist/app.module');
+  const { DatabaseService } = require('../backend-dist/database/database.service');
+  const { SwitchManagerModule } = require('../backend-dist/switch-manager/switch-manager.module');
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hyperfamily-switch-http-'));
+  const previous = {
+    database: process.env.HYPERFAMILY_DATABASE_PATH,
+    migrations: process.env.HYPERFAMILY_MIGRATIONS_DIR,
+    logs: process.env.HYPERFAMILY_TERMINAL_LOG_DIR,
+  };
+  process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'switch-http.sqlite');
+  process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
+  process.env.HYPERFAMILY_TERMINAL_LOG_DIR = path.join(directory, 'terminal-logs');
+
+  let app;
+  let device;
+  /**
+   * Every fixture switch opened by this test.
+   *
+   * A failing assertion must not leave an ssh2 server listening: an open server
+   * keeps the process alive, so the run then reports a timeout instead of the
+   * failure that actually happened. Cleanup is therefore registered here rather
+   * than left to the point in the test where the server happened to be closed.
+   */
+  const fixtures = [];
+
+  t.after(async () => {
+    if (device) await device.close();
+    for (const fixture of fixtures) await fixture.close().catch(() => {});
+    if (app) await app.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+    for (const [key, value] of [
+      ['HYPERFAMILY_DATABASE_PATH', previous.database],
+      ['HYPERFAMILY_MIGRATIONS_DIR', previous.migrations],
+      ['HYPERFAMILY_TERMINAL_LOG_DIR', previous.logs],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  app = await NestFactory.create(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  app.use(cookieParser());
+  await app.listen(0, '127.0.0.1');
+  app.get(SwitchManagerModule).attach(app);
+
+  const address = app.getHttpServer().address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  async function call(route, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.origin !== false) headers.origin = baseUrl;
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    if (options.cookie) headers.cookie = options.cookie;
+    const response = await fetch(baseUrl + route, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    const raw = await response.text();
+    let body;
+    try {
+      body = raw ? JSON.parse(raw) : null;
+    } catch {
+      body = raw;
+    }
+    return { status: response.status, body };
+  }
+
+  /* ------------------------------------------------------- authentication */
+
+  for (const route of [
+    '/api/v1/switch-manager/switches',
+    '/api/v1/switch-manager/activity',
+    '/api/v1/switch-manager/command-library',
+    '/api/v1/terminal/sessions',
+  ]) {
+    assert.equal((await call(route)).status, 401, `${route} must require a session`);
+  }
+  assert.equal((await call('/api/v1/terminal/sessions', { method: 'POST', body: { kind: 'local' } })).status, 401);
+
+  await call('/api/v1/auth/bootstrap', { method: 'POST', body: { username: 'admin', password: 'correct-horse-battery-42' } });
+  // Login is read through fetch directly because the cookie is set on the response.
+  const loginResponse = await fetch(baseUrl + '/api/v1/auth/login', {
+    method: 'POST',
+    headers: { origin: baseUrl, 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'correct-horse-battery-42' }),
+  });
+  assert.equal(loginResponse.status, 201);
+  const authCookie = (loginResponse.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(authCookie, /^hf_session=/);
+
+  const database = app.get(DatabaseService).connection;
+  const branchId = '11111111-1111-4111-8111-111111111111';
+  const switchId = '22222222-2222-4222-8222-222222222222';
+  database.prepare('INSERT INTO branches (id,name) VALUES (?,?)').run(branchId, 'Rotterdam');
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(switchId, branchId, 'Floor switch', 'switch', '127.0.0.1');
+
+  /* ------------------------------------------------------------ inventory */
+
+  const listed = await call('/api/v1/switch-manager/switches', { cookie: authCookie });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.total, 1);
+  assert.equal(listed.body.branches[0].branchName, 'Rotterdam');
+  assert.equal(listed.body.branches[0].switches[0].hasCredentials, false);
+
+  assert.equal((await call('/api/v1/switch-manager/switches/not-a-uuid', { cookie: authCookie })).status, 400);
+  assert.equal((await call('/api/v1/switch-manager/switches/33333333-3333-4333-8333-333333333333', { cookie: authCookie })).status, 404);
+
+  /* ---------------------------------------------------------- credentials */
+
+  // A preview before any credentials or detection must be refused, not attempted.
+  const early = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi0/3'] },
+  });
+  assert.equal(early.status, 400);
+  assert.match(early.body.message, /ports recorded|Detect this device|interface/i);
+
+  const rejectedProtocol = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'x', protocol: 'telnet' },
+  });
+  assert.equal(rejectedProtocol.status, 400);
+
+  const extraField = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'x', role: 'admin' },
+  });
+  assert.equal(extraField.status, 400);
+
+  device = await startMockSwitch({
+    password: 'http-switch-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CISCO_STATUS,
+      'show vlan brief': CISCO_VLANS,
+      'show running-config': 'hostname FloorSwitch\n',
+      'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     disabled     10           a-full  a-1000 x',
+      'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   10           auto    auto    x',
+      'configure terminal': 'Enter configuration commands',
+      'interface Gi0/2': 'FloorSwitch(config-if)#',
+      shutdown: 'FloorSwitch(config-if)#',
+      end: 'FloorSwitch#',
+    },
+    banner: CISCO_VERSION,
+    // The account lands in privileged mode: this fixture exists to prove the HTTP
+    // surface of a change, and a shell that sits at `switch>` correctly refuses one.
+    shellPrompt: 'FloorSwitch# ',
+  });
+
+  const saved = await call(`/api/v1/switch-manager/switches/${switchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'http-switch-pass', sshPort: device.port, vendor: 'cisco_ios' },
+  });
+  assert.equal(saved.status, 200);
+  // The response is a summary: no password, no ciphertext, no key material beyond
+  // the fingerprint an operator is meant to verify.
+  assert.equal(JSON.stringify(saved.body).includes('http-switch-pass'), false);
+  assert.equal(JSON.stringify(saved.body).includes('ciphertext'), false);
+  assert.equal(saved.body.hasPassword, true);
+  assert.match(saved.body.hostKeyFingerprint, /^SHA256:|^$/);
+
+  const credentialsRow = database.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
+  assert.ok(credentialsRow.password_ciphertext.length > 0);
+
+  /* ---------------------------------------------------------------- probe */
+
+  const probe = await call(`/api/v1/switch-manager/switches/${switchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { refreshStats: false },
+  });
+  assert.equal(probe.status, 201);
+  assert.equal(probe.body.adapter, 'cisco_ios');
+  assert.equal(probe.body.interfaces, 3);
+  assert.equal(probe.body.hostKey.pinned, true);
+  // A read that worked says so: no problem, and the transport it used.
+  assert.equal(probe.body.problem, '');
+  assert.match(probe.body.mode, /exec|shell/);
+
+  const interfaces = await call(`/api/v1/switch-manager/switches/${switchId}/interfaces`, { cookie: authCookie });
+  assert.equal(interfaces.body.length, 3);
+  assert.deepEqual(interfaces.body.map((entry) => entry.interfaceName), ['Gi0/1', 'Gi0/2', 'Gi0/3']);
+
+  const vlans = await call(`/api/v1/switch-manager/switches/${switchId}/vlans`, { cookie: authCookie });
+  assert.equal(vlans.body[0].vlanId, 10);
+  assert.deepEqual(vlans.body[0].interfaces, ['Gi0/2', 'Gi0/3']);
+
+  const detail = await call(`/api/v1/switch-manager/switches/${switchId}`, { cookie: authCookie });
+  assert.equal(detail.body.capabilities.adapter, 'cisco_ios');
+  assert.equal(detail.body.capabilities.detected.portDisable, true);
+  assert.equal(detail.body.capabilities.detected.poe, false);
+  assert.equal(detail.body.portCounts.total, 3);
+  // The read status is stored with the device, so a later page load still knows how
+  // the last read went. Reported bug: that was only ever in one response.
+  assert.equal(detail.body.lastRead.result, 'ok');
+  assert.equal(detail.body.lastRead.message, '');
+  assert.notEqual(detail.body.lastRead.at, '');
+  assert.equal(detail.body.connection.execMode === 'auto', false, 'the measured transport is remembered');
+
+  /* ------------------------------------------------------- preview/execute */
+
+  const preview = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi0/2'] },
+  });
+  assert.equal(preview.status, 201);
+  assert.deepEqual(preview.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']);
+
+  const executed = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(executed.status, 201);
+  assert.equal(executed.body.result, 'succeeded');
+  assert.equal(executed.body.details[0].verified, 'down');
+
+  const replay = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(replay.status, 400);
+
+  const activity = await call(`/api/v1/switch-manager/activity?deviceId=${switchId}`, { cookie: authCookie });
+  assert.ok(activity.body.some((entry) => entry.action === 'disable' && entry.result === 'succeeded'));
+
+  /* -------------------------------------------------- unsupported commands */
+
+  const poe = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'poe', interfaces: ['Gi0/2'], value: 'enable' },
+  });
+  assert.equal(poe.status, 400);
+  assert.match(poe.body.message, /does not support/);
+
+  const unknownPort = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'disable', interfaces: ['Gi9/9'] },
+  });
+  assert.equal(unknownPort.status, 400);
+
+  const unconfirmed = await call(`/api/v1/switch-manager/switches/${switchId}/commands`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { command: 'configure terminal' },
+  });
+  assert.equal(unconfirmed.status, 409);
+
+  const readOnly = await call(`/api/v1/switch-manager/switches/${switchId}/commands`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { command: 'show version' },
+  });
+  assert.equal(readOnly.status, 201);
+  assert.match(readOnly.body.output, /Cisco IOS Software/);
+
+  /* ------------------------------------------------------ command library */
+
+  const library = await call('/api/v1/switch-manager/command-library?vendor=cisco_ios', { cookie: authCookie });
+  assert.equal(library.status, 200);
+  assert.ok(library.body.some((group) => group.category === 'Inventory'));
+  assert.ok(library.body.every((group) => group.commands.every((command) => command.vendor !== 'hp_comware')));
+
+  const completion = await call('/api/v1/switch-manager/command-library/complete?vendor=cisco_ios&prefix=show%20int', {
+    cookie: authCookie,
+  });
+  assert.ok(completion.body.length >= 1);
+  assert.ok(completion.body.every((entry) => entry.command.toLowerCase().startsWith('show int')));
+
+  /* ------------------------------------------------------------ terminal */
+
+  const created = await call('/api/v1/terminal/sessions', {
+    method: 'POST',
+    cookie: authCookie,
+    body: { kind: 'ssh', deviceId: switchId },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.kind, 'ssh');
+  assert.equal(created.body.protocol, 'ssh');
+  assert.equal(created.body.deviceName, 'Floor switch');
+
+  const sessions = await call('/api/v1/terminal/sessions', { cookie: authCookie });
+  assert.equal(sessions.body.length, 1);
+  assert.equal(JSON.stringify(sessions.body).includes('http-switch-pass'), false);
+
+  /* -------------------------------------- websocket upgrade authorization */
+
+  /**
+   * A raw upgrade request, so the handshake answer is what is asserted. Node's own
+   * http client cannot send an Upgrade, and the point is to see the status line
+   * before any websocket exists.
+   */
+  function upgrade({ cookie: headerCookie, origin }) {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(address.port, '127.0.0.1', () => {
+        const lines = [
+          'GET /api/v1/terminal/socket?sessionId=' + encodeURIComponent(created.body.id) + ' HTTP/1.1',
+          `Host: 127.0.0.1:${address.port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        ];
+        if (origin) lines.push(`Origin: ${origin}`);
+        if (headerCookie) lines.push(`Cookie: ${headerCookie}`);
+        socket.write(lines.join('\r\n') + '\r\n\r\n');
+      });
+      socket.setTimeout(4000);
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('utf8');
+        if (data.includes('\r\n')) {
+          socket.destroy();
+          resolve(data.split('\r\n')[0]);
+        }
+      });
+      socket.on('timeout', () => {
+        socket.destroy();
+        reject(new Error('the upgrade did not answer'));
+      });
+      socket.on('error', (error) => {
+        // A reset after the response still leaves the status line in `data`.
+        if (data) resolve(data.split('\r\n')[0]);
+        else reject(error);
+      });
+    });
+  }
+
+  assert.match(await upgrade({ origin: baseUrl }), /^HTTP\/1\.1 401/, 'no cookie must be rejected');
+  assert.match(await upgrade({ cookie: 'hf_session=stale', origin: baseUrl }), /^HTTP\/1\.1 401/);
+  assert.match(await upgrade({ cookie: authCookie }), /^HTTP\/1\.1 403/, 'no origin must be rejected');
+  assert.match(await upgrade({ cookie: authCookie, origin: 'http://evil.example' }), /^HTTP\/1\.1 403/);
+  // The real cookie on the real origin is accepted.
+  assert.match(await upgrade({ cookie: authCookie, origin: baseUrl }), /^HTTP\/1\.1 101/);
+
+  const closed = await call(`/api/v1/terminal/sessions/${created.body.id}`, { method: 'DELETE', cookie: authCookie });
+  assert.equal(closed.status, 200);
+  const after = await call('/api/v1/terminal/sessions', { cookie: authCookie });
+  assert.equal(after.body.length, 0);
+
+  /* ------------------- a read that learns nothing must say so, durably ----- */
+
+  /*
+   * The reported state: the transport was remembered (or forced) as `exec` on a
+   * switch whose session needs enable. The exec channel opened and returned
+   * nothing for every command, so every read was empty — and the old code stored
+   * that as a plain success. The operator saw no ports, no error, and no activity
+   * entry that explained it.
+   */
+  const brokenSwitchId = '44444444-4444-4444-8444-444444444444';
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(brokenSwitchId, branchId, 'Silent switch', 'switch', '127.0.0.1');
+
+  // No responses configured, so the exec channel answers `% Invalid input` for every
+  // command and the shell answers the same: a device that is reachable, authenticates,
+  // and still yields nothing a parser can use.
+  const brokenDevice = await startMockSwitch({ password: 'silent-pass', responses: {}, banner: CISCO_VERSION });
+  fixtures.push(brokenDevice);
+
+  const silentSaved = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'silent-pass', sshPort: brokenDevice.port, vendor: 'cisco_ios', execMode: 'exec' },
+  });
+  assert.equal(silentSaved.status, 200);
+  assert.equal(silentSaved.body.execMode, 'exec');
+
+  const silentProbe = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(silentProbe.status, 201);
+  // No ports, but the reason is part of the result rather than inferred by the UI.
+  assert.equal(silentProbe.body.interfaces, null);
+  assert.notEqual(silentProbe.body.problem, '', 'a read that learned nothing must report why');
+  assert.match(silentProbe.body.problem, /exec|privileg|nothing/i);
+
+  // And it is stored with the device, so the page the operator reloads still says
+  // it. This is the assertion that would have caught the original bug.
+  const silentDetail = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}`, { cookie: authCookie });
+  assert.equal(silentDetail.body.lastRead.result, 'incomplete');
+  assert.notEqual(silentDetail.body.lastRead.message, '');
+  assert.notEqual(silentDetail.body.lastRead.at, '');
+  await brokenDevice.close();
+
+  /* ------------- reported: VLANs read, 0 interfaces, and nothing in Activity --- */
+
+  /*
+   * A WS-C3560-48PS read 10 VLANs and 0 interfaces in the same session. The port
+   * table was a column layout the parser did not know, and the read was recorded
+   * nowhere, so the Activity tab stayed empty and there was no message to act on.
+   */
+  const shapeSwitchId = '55555555-5555-4555-8555-555555555555';
+  database
+    .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+    .run(shapeSwitchId, branchId, 'Catalyst 3560', 'switch', '127.0.0.1');
+
+  // `Name` sits between the port and its status: the 3560/3750 layout.
+  const CATALYST_STATUS = `Port      Name               Status       Vlan       Duplex  Speed Type
+Fa0/1     office-1           connected    10         a-full  a-100 10/100BaseTX
+Fa0/2     office-2           notconnect   10           auto   auto 10/100BaseTX
+Fa0/3     printer            disabled     20           auto   auto 10/100BaseTX`;
+  const CATALYST_BRIEF = `Interface              IP-Address      OK? Method Status                Protocol
+FastEthernet0/1        10.20.0.11      YES NVRAM  up                    up
+FastEthernet0/2        unassigned      YES unset  down                  down
+FastEthernet0/3        unassigned      YES unset  administratively down down`;
+
+  const shapeDevice = await startMockSwitch({
+    password: 'catalyst-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show running-config': 'hostname Catalyst\n',
+    },
+    banner: CISCO_VERSION,
+  });
+  fixtures.push(shapeDevice);
+
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'catalyst-pass', sshPort: shapeDevice.port, vendor: 'cisco_ios' },
+  });
+
+  const shapeProbe = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(shapeProbe.status, 201);
+  assert.equal(shapeProbe.body.interfaces, 3, 'a Name column must not hide every port');
+  assert.equal(shapeProbe.body.problem, '');
+  assert.equal(shapeProbe.body.portSourceCommand, 'show interfaces status');
+
+  const shapePorts = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/interfaces`, { cookie: authCookie });
+  assert.deepEqual(shapePorts.body.map((entry) => entry.interfaceName), ['Fa0/1', 'Fa0/2', 'Fa0/3']);
+
+  /*
+   * The MAC table, read from the switch and stored as a snapshot.
+   *
+   * Reported for several releases: it was the one capability that stayed grey. No
+   * command existed, so no connection fix could ever turn it on.
+   */
+  const MAC_TABLE = `          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+   1    001b.2f3a.4c5d    DYNAMIC     Fa0/1
+  10    001b.2f3a.4c5e    DYNAMIC     Fa0/1, Fa0/2
+  10    001b.2f3a.4c5f    STATIC      Fa0/3
+Total Mac Addresses for this criterion: 3`;
+  const macDevice = await startMockSwitch({
+    password: 'mac-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show mac address-table': MAC_TABLE,
+    },
+    banner: CISCO_VERSION,
+  });
+  fixtures.push(macDevice);
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { username: 'admin', password: 'mac-pass', sshPort: macDevice.port, clearHostKey: true },
+  });
+  const macProbe = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(macProbe.status, 201);
+  assert.equal(macProbe.body.macEntries, 4, 'every row of the table is stored, one per port');
+  assert.equal(macProbe.body.capabilities.macTable, true);
+
+  const macRows = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table`, { cookie: authCookie });
+  assert.equal(macRows.status, 200);
+  assert.deepEqual(
+    macRows.body.map((entry) => `${entry.mac}/${entry.interfaceName}/${entry.vlanId}`),
+    [
+      '00:1b:2f:3a:4c:5d/Fa0/1/1',
+      '00:1b:2f:3a:4c:5e/Fa0/1/10',
+      '00:1b:2f:3a:4c:5e/Fa0/2/10',
+      '00:1b:2f:3a:4c:5f/Fa0/3/10',
+    ],
+  );
+
+  // By port, and by a partial address (which is all an operator usually has).
+  const byPort = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?interface=Fa0/2`, { cookie: authCookie });
+  assert.equal(byPort.body.length, 1);
+  assert.equal(byPort.body[0].mac, '00:1b:2f:3a:4c:5e');
+  const byMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?mac=1b2f3a`, { cookie: authCookie });
+  // `1b2f3a` is the middle of every address in the fixture, so all four match it
+  // anywhere — an operator reads a fragment off a label, not a prefix.
+  assert.equal(byMac.body.length, 4, 'a partial address matches anywhere in the address');
+  // A fragment only one address contains still narrows the list.
+  const oneMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table?mac=4c5f`, { cookie: authCookie });
+  assert.equal(oneMac.body.length, 1);
+  assert.equal(oneMac.body[0].mac, '00:1b:2f:3a:4c:5f');
+
+  const macSummary = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-summary`, { cookie: authCookie });
+  assert.equal(macSummary.body.total, 4);
+  assert.equal(macSummary.body.byInterface['Fa0/1'], 2);
+  assert.notEqual(macSummary.body.capturedAt, '');
+
+  // A second read replaces the snapshot: an address that aged out must disappear.
+  const macDevice2 = await startMockSwitch({
+    password: 'mac-pass',
+    responses: {
+      'show version': CISCO_VERSION,
+      'terminal length 0': '',
+      'show interfaces status': CATALYST_STATUS,
+      'show ip interface brief': CATALYST_BRIEF,
+      'show vlan brief': CISCO_VLANS,
+      'show mac address-table': `Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+   1    001b.2f3a.4c5d    DYNAMIC     Fa0/1`,
+    },
+    banner: CISCO_VERSION,
+  });
+  fixtures.push(macDevice2);
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { sshPort: macDevice2.port, clearHostKey: true },
+  });
+  await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, { method: 'POST', cookie: authCookie, body: {} });
+  const afterMac = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/mac-table`, { cookie: authCookie });
+  assert.equal(afterMac.body.length, 1, 'a forwarding table is a snapshot, not a history');
+
+  // The read itself is in Activity, with its outcome — it used to write only an
+  // audit event, and the tab lists operations, so it looked like nothing happened.
+  const shapeActivity = await call(`/api/v1/switch-manager/activity?deviceId=${shapeSwitchId}`, { cookie: authCookie });
+  assert.equal(shapeActivity.status, 200);
+  const probeRow = shapeActivity.body.find((entry) => entry.action === 'probe');
+  assert.ok(probeRow, 'a read must appear in Activity');
+  assert.equal(probeRow.result, 'succeeded');
+  assert.match(probeRow.message, /3 interfaces/);
+  assert.equal(probeRow.interfaces.length, 3);
+
+  /* ------------------------------------------- local shell is not open here */
+
+  const localAttempt = await call('/api/v1/terminal/sessions', {
+    method: 'POST',
+    cookie: authCookie,
+    body: { kind: 'local', shell: 'powershell' },
+  });
+  assert.equal(localAttempt.status, 403, 'a local shell must be refused unless an operator allowed the account');
+  assert.match(localAttempt.body.message, /HYPERFAMILY_LOCAL_SHELL/);
+
+  /* ------------------------------------------------- origin on mutations */
+
+  const crossOrigin = await fetch(baseUrl + '/api/v1/terminal/sessions', {
+    method: 'POST',
+    headers: { origin: 'http://evil.example', cookie: authCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'local' }),
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  // Close every socket the upgrade tests opened, so the run cannot hang on one.
+  void http;
+});

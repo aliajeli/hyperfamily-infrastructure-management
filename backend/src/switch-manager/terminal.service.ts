@@ -1,0 +1,613 @@
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { IPty } from 'node-pty';
+import { DatabaseService } from '../database/database.service';
+import { openSecret } from '../cameras/camera-crypto';
+import { SshError, type SshSession, type SshShellChannel, openSshSession } from './ssh.client';
+
+export type TerminalKind = 'local' | 'ssh';
+
+export type TerminalSessionInfo = {
+  id: string;
+  kind: TerminalKind;
+  title: string;
+  protocol: string;
+  host: string;
+  port: number | null;
+  shell: string;
+  status: 'starting' | 'open' | 'closed' | 'failed';
+  closeReason: string;
+  deviceId: string | null;
+  deviceName: string;
+  branchName: string;
+  ipAddress: string;
+  openedAt: string;
+  attached: boolean;
+  createdAtMs: number;
+};
+
+type Runtime = {
+  info: TerminalSessionInfo;
+  /** Recent output, replayed to a client that attaches after the fact. */
+  scrollback: string;
+  /** Server-side record of everything the session produced, for the audit log. */
+  log: WriteStream | null;
+  loggedBytes: number;
+  channel: SshShellChannel | null;
+  pty: IPty | null;
+  listeners: Set<(message: unknown) => void>;
+  lastActivityMs: number;
+  close: (reason: string) => void;
+};
+
+/** A scrollback kept in memory per session; a reattach replays at most this much. */
+const SCROLLBACK_LIMIT = 256 * 1024;
+const LOG_LIMIT_BYTES = 8 * 1024 * 1024;
+/** A detached session is kept for this long, then closed so nothing leaks. */
+const DETACHED_TTL_MS = 30 * 60 * 1000;
+
+const SHELLS_ALLOWED = ['powershell', 'pwsh', 'cmd', 'bash', 'sh'] as const;
+export type ShellName = (typeof SHELLS_ALLOWED)[number];
+
+/**
+ * Local shells are a privilege, not a default.
+ *
+ * The application has no role model, so authorization cannot be "an
+ * administrator asked for it". It is an explicit operator decision:
+ *   HYPERFAMILY_LOCAL_SHELL=1            enable the feature at all
+ *   HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob   the only accounts allowed to use it
+ * An empty allowlist denies everyone, and the feature is off unless the flag is
+ * set. This keeps a local shell unreachable by accident on a shared server.
+ */
+export function localShellPolicy(): { enabled: boolean; allow: string[]; platform: string } {
+  const allow = (process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW ?? '')
+    .split(',')
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  return {
+    enabled: process.env.HYPERFAMILY_LOCAL_SHELL === '1' && allow.length > 0,
+    allow,
+    platform: process.platform,
+  };
+}
+
+export function mayOpenLocalShell(username: string): boolean {
+  const policy = localShellPolicy();
+  return policy.enabled && policy.allow.includes(String(username).toLowerCase());
+}
+
+/**
+ * Commands that are refused in a local session.
+ *
+ * This is a guard rail against a mis-click, not a sandbox: a real shell cannot be
+ * made safe by pattern matching, which is why authorizing the shell is the
+ * primary control and this list is the second. It is deliberately short and
+ * limited to operations that destroy the host or the installation.
+ */
+const LOCAL_DENY_PATTERNS: { pattern: RegExp; reason: string }[] = [
+  { pattern: /(^|[;&|]\s*)(format|diskpart)\b/i, reason: 'Disk formatting is refused from this terminal.' },
+  { pattern: /\b(format-volume|Remove-Partition|Clear-Disk|Initialize-Disk)\b/i, reason: 'Disk management is refused from this terminal.' },
+  { pattern: /\brm\s+(-[a-z]*[rf][a-z]*\s+)+(\/|\/\*|~|C:\\\\?)\s*$/i, reason: 'Refusing to delete a filesystem root.' },
+  { pattern: /\bRemove-Item\b[^\n]*-Recurse[^\n]*\b(C:\\|\/)\s*$/i, reason: 'Refusing a recursive delete of a filesystem root.' },
+  { pattern: /\b(shutdown|Restart-Computer|Stop-Computer)\b/i, reason: 'Power commands are refused from this terminal.' },
+];
+
+@Injectable()
+export class TerminalService implements OnModuleInit {
+  private readonly logger = new Logger('Terminal');
+  private readonly sessions = new Map<string, Runtime>();
+  private sweeper?: NodeJS.Timeout;
+
+  constructor(private readonly db: DatabaseService) {}
+
+  /**
+   * A terminal is a process. If the service restarted, the rows that still say
+   * `open` describe processes that no longer exist, and a client attaching to one
+   * would be told it is unavailable. They are closed here, once, with the reason,
+   * so the list reflects reality instead of the last run.
+   */
+  onModuleInit(): void {
+    const stale = this.db.connection
+      .prepare("SELECT id FROM terminal_sessions WHERE status IN ('starting', 'open')")
+      .all() as { id: string }[];
+    if (stale.length) {
+      this.db.connection
+        .prepare(
+          `UPDATE terminal_sessions
+              SET status = 'closed', close_reason = 'The service restarted while this session was open.',
+                  closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            WHERE status IN ('starting', 'open')`,
+        )
+        .run();
+      this.logger.log(`Closed ${stale.length} terminal session(s) left open by the previous run.`);
+    }
+    this.sweeper = setInterval(() => this.sweep(), 60_000);
+    this.sweeper.unref?.();
+  }
+
+  private logDirectory(): string {
+    const base = process.env.PROGRAMDATA
+      ? join(process.env.PROGRAMDATA, 'HyperFamily', 'Infrastructure')
+      : join(homedir(), '.hyperfamily', 'infrastructure');
+    return join(process.env.HYPERFAMILY_TERMINAL_LOG_DIR ?? base, 'terminal-logs');
+  }
+
+  private append(runtime: Runtime, chunk: string): void {
+    runtime.scrollback = (runtime.scrollback + chunk).slice(-SCROLLBACK_LIMIT);
+    if (!runtime.log) return;
+    if (runtime.loggedBytes + Buffer.byteLength(chunk) > LOG_LIMIT_BYTES) {
+      runtime.log.write('\r\n[log truncated]\r\n');
+      runtime.log.end();
+      runtime.log = null;
+      return;
+    }
+    runtime.loggedBytes += Buffer.byteLength(chunk);
+    runtime.log.write(chunk);
+  }
+
+  private finish(id: string, reason: string, status: 'closed' | 'failed'): void {
+    const runtime = this.sessions.get(id);
+    if (!runtime) return;
+    runtime.info.status = status;
+    runtime.info.closeReason = reason;
+    runtime.channel?.close();
+    runtime.pty?.kill();
+    runtime.log?.end();
+    runtime.log = null;
+    this.db.connection
+      .prepare("UPDATE terminal_sessions SET status = ?, close_reason = ?, closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+      .run(status, reason.slice(0, 400), id);
+    for (const listener of runtime.listeners) {
+      try {
+        listener({ type: 'exit', reason, status });
+      } catch {
+        // A broken socket must not stop the other listeners or leak the session.
+      }
+    }
+    runtime.listeners.clear();
+  }
+
+  private register(runtime: Runtime): void {
+    // Bounded: the oldest closed session is discarded first.
+    if (this.sessions.size >= 24) {
+      const oldest = [...this.sessions.values()]
+        .filter((entry) => entry.info.status === 'closed' || entry.info.status === 'failed')
+        .sort((left, right) => left.info.createdAtMs - right.info.createdAtMs)[0];
+      if (oldest) {
+        this.sessions.delete(oldest.info.id);
+        this.finish(oldest.info.id, 'Session expired.', 'closed');
+      }
+    }
+    this.sessions.set(runtime.info.id, runtime);
+  }
+
+  private sweep(): void {
+    const now = Date.now();
+    for (const [id, runtime] of this.sessions) {
+      const idle = runtime.info.status === 'closed' || runtime.info.status === 'failed';
+      const detached = runtime.listeners.size === 0 && now - runtime.lastActivityMs > DETACHED_TTL_MS;
+      if (idle && now - runtime.info.createdAtMs > DETACHED_TTL_MS) this.sessions.delete(id);
+      else if (detached) this.finish(id, 'The session was closed after 30 minutes without a client.', 'closed');
+    }
+  }
+
+  /** Fill in the inventory fields the terminal header shows. */
+  private deviceInfo(deviceId: string): { name: string; branchName: string; ip: string; port: number; username: string; password: string; hostKey: { algorithm: string; base64: string } | null; title: string } {
+    const device = this.db.connection
+      .prepare(
+        `SELECT d.id, d.name, d.management_ip, d.device_type, b.name AS branch_name
+           FROM devices d JOIN branches b ON b.id = d.branch_id WHERE d.id = ?`,
+      )
+      .get(deviceId) as { id: string; name: string; management_ip: string; device_type: string; branch_name: string } | undefined;
+    if (!device) throw new NotFoundException('Device not found.');
+    if (device.device_type !== 'switch') throw new BadRequestException('Only registered switches can be opened in a terminal.');
+    const credentials = this.db.connection.prepare('SELECT * FROM device_credentials WHERE device_id = ?').get(deviceId) as
+      | {
+          username: string; password_ciphertext: string; password_iv: string; password_tag: string;
+          ssh_port: number; host_key_base64: string; host_key_algorithm: string;
+        }
+      | undefined;
+    if (!credentials?.username) {
+      throw new BadRequestException('Register SSH credentials for this switch before opening a terminal.');
+    }
+    if (!device.management_ip) throw new BadRequestException('This switch has no management address in the inventory.');
+    const password = openSecret({
+      ciphertext: credentials.password_ciphertext,
+      iv: credentials.password_iv,
+      tag: credentials.password_tag,
+    });
+    if (!password) throw new BadRequestException('The stored password could not be read; re-enter it first.');
+    return {
+      name: device.name,
+      branchName: device.branch_name,
+      ip: device.management_ip,
+      port: credentials.ssh_port,
+      username: credentials.username,
+      password,
+      hostKey: credentials.host_key_base64
+        ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 }
+        : null,
+      title: `${device.name} (${device.management_ip})`,
+    };
+  }
+
+  private async openSsh(
+    deviceId: string,
+    actor: { id: string; username: string },
+    clientIp: string,
+    columns: number,
+    rows: number,
+  ): Promise<Runtime> {
+    const target = this.deviceInfo(deviceId);
+    const info: TerminalSessionInfo = {
+      id: randomUUID(),
+      kind: 'ssh',
+      title: target.title,
+      protocol: 'ssh',
+      host: target.ip,
+      port: target.port,
+      shell: '',
+      status: 'starting',
+      closeReason: '',
+      deviceId,
+      deviceName: target.name,
+      branchName: target.branchName,
+      ipAddress: target.ip,
+      openedAt: new Date().toISOString(),
+      attached: false,
+      createdAtMs: Date.now(),
+    };
+
+    mkdirSync(this.logDirectory(), { recursive: true });
+    const logPath = join(this.logDirectory(), `${info.id}.log`);
+    const runtime: Runtime = {
+      info,
+      scrollback: '',
+      log: createWriteStream(logPath, { flags: 'a', mode: 0o600 }),
+      loggedBytes: 0,
+      channel: null,
+      pty: null,
+      listeners: new Set(),
+      lastActivityMs: Date.now(),
+      close: (reason) => this.finish(info.id, reason, 'closed'),
+    };
+
+    let session: SshSession;
+    try {
+      session = await openSshSession({
+        host: target.ip,
+        port: target.port,
+        username: target.username,
+        password: target.password,
+        hostKey: target.hostKey,
+        allowFirstUse: !target.hostKey,
+        readyTimeoutMs: 15_000,
+      });
+    } catch (error) {
+      runtime.log?.end();
+      const message = error instanceof SshError ? error.message : 'SSH connection failed.';
+      info.status = 'failed';
+      info.closeReason = message;
+      this.db.connection
+        .prepare(
+          `INSERT INTO terminal_sessions (id, kind, device_id, title, protocol, host, port, actor_user_id, status, close_reason, client_ip, log_path)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(info.id, 'ssh', deviceId, info.title, 'ssh', target.ip, target.port, actor.id, 'failed', message, clientIp, '');
+      throw new BadRequestException(message);
+    }
+
+    if (!target.hostKey && session.hostKey) {
+      // First use pins the key, exactly as the probe does.
+      this.db.connection
+        .prepare('UPDATE device_credentials SET host_key_base64 = ?, host_key_algorithm = ? WHERE device_id = ?')
+        .run(session.hostKey.base64, session.hostKey.algorithm, deviceId);
+    }
+
+    const channel = await session.shell(columns, rows);
+    runtime.channel = channel;
+    runtime.info.status = 'open';
+    const openedChannel = channel;
+    openedChannel.onData((chunk) => {
+      this.append(runtime, chunk);
+      for (const listener of runtime.listeners) {
+        try {
+          listener({ type: 'data', data: chunk });
+        } catch {
+          // collected below by the attach handler
+        }
+      }
+    });
+    openedChannel.onClose((reason) => {
+      this.finish(info.id, reason, 'closed');
+      session.close();
+    });
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO terminal_sessions (id, kind, device_id, title, protocol, host, port, actor_user_id, status, client_ip, log_path)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(info.id, 'ssh', deviceId, info.title, 'ssh', target.ip, target.port, actor.id, 'open', clientIp, logPath);
+    this.audit(actor.id, 'terminal.opened', info.id, { kind: 'ssh', deviceId, clientIp });
+
+    this.register(runtime);
+    return runtime;
+  }
+
+  private openLocal(actor: { id: string; username: string }, clientIp: string, shell: ShellName, columns: number, rows: number): Runtime {
+    if (!mayOpenLocalShell(actor.username)) {
+      throw new ForbiddenException(
+        'A local shell is not enabled for this account. An operator must set HYPERFAMILY_LOCAL_SHELL=1 and list the account in HYPERFAMILY_LOCAL_SHELL_ALLOW.',
+      );
+    }
+    if (!(SHELLS_ALLOWED as readonly string[]).includes(shell)) {
+      throw new BadRequestException('Unsupported shell.');
+    }
+    if (process.platform === 'win32' && (shell === 'bash' || shell === 'sh')) {
+      throw new BadRequestException('Only PowerShell and Command Prompt are available on this host.');
+    }
+    if (process.platform !== 'win32' && (shell === 'powershell' || shell === 'pwsh' || shell === 'cmd')) {
+      throw new BadRequestException('Only a POSIX shell is available on this host.');
+    }
+
+    // Required lazily: node-pty is a native module and must not break a backend
+    // that never opens a local shell (for example on a host without a prebuild).
+    let pty: typeof import('node-pty');
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      pty = require('node-pty') as typeof import('node-pty');
+    } catch (error) {
+      throw new BadRequestException(
+        'The local terminal component is not available on this installation: ' + (error as Error).message,
+      );
+    }
+
+    const command =
+      shell === 'cmd'
+        ? { file: process.env.ComSpec ?? 'cmd.exe', args: [] as string[] }
+        : shell === 'powershell'
+          ? { file: 'powershell.exe', args: ['-NoLogo'] }
+          : shell === 'pwsh'
+            ? { file: 'pwsh', args: ['-NoLogo'] }
+            : { file: process.env.SHELL ?? '/bin/bash', args: ['-l'] };
+
+    const id = randomUUID();
+    const title = `${shell === 'cmd' ? 'Command Prompt' : shell === 'sh' || shell === 'bash' ? 'Shell' : 'PowerShell'} — ${actor.username}`;
+    mkdirSync(this.logDirectory(), { recursive: true });
+    const logPath = join(this.logDirectory(), `${id}.log`);
+    const runtime: Runtime = {
+      info: {
+        id,
+        kind: 'local',
+        title,
+        protocol: 'local',
+        host: '',
+        port: null,
+        shell,
+        status: 'open',
+        closeReason: '',
+        deviceId: null,
+        deviceName: '',
+        branchName: '',
+        ipAddress: '',
+        openedAt: new Date().toISOString(),
+        attached: false,
+        createdAtMs: Date.now(),
+      },
+      scrollback: '',
+      log: createWriteStream(logPath, { flags: 'a', mode: 0o600 }),
+      loggedBytes: 0,
+      channel: null,
+      pty: null,
+      listeners: new Set(),
+      lastActivityMs: Date.now(),
+      close: (reason) => this.finish(id, reason, 'closed'),
+    };
+
+    let spawned: IPty;
+    try {
+      spawned = pty.spawn(command.file, command.args, {
+        name: 'xterm-256color',
+        cols: Math.max(columns, 20),
+        rows: Math.max(rows, 5),
+        cwd: homedir(),
+        env: {
+          ...(process.env as Record<string, string>),
+          TERM: 'xterm-256color',
+          HYPERFAMILY_TERMINAL: 'local',
+        },
+      });
+    } catch (error) {
+      runtime.log?.end();
+      this.db.connection
+        .prepare(
+          `INSERT INTO terminal_sessions (id, kind, title, protocol, shell, actor_user_id, status, close_reason, client_ip)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(id, 'local', title, 'local', shell, actor.id, 'failed', (error as Error).message, clientIp);
+      throw new BadRequestException('The shell could not be started: ' + (error as Error).message);
+    }
+
+    runtime.pty = spawned;
+    spawned.onData((chunk: string) => {
+      this.append(runtime, chunk);
+      for (const listener of runtime.listeners) {
+        try {
+          listener({ type: 'data', data: chunk });
+        } catch {
+          // fall through
+        }
+      }
+    });
+    spawned.onExit(({ exitCode }) => {
+      this.finish(id, `The shell exited with code ${exitCode}.`, 'closed');
+    });
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO terminal_sessions (id, kind, title, protocol, shell, actor_user_id, status, client_ip, log_path)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(id, 'local', title, 'local', shell, actor.id, 'open', clientIp, logPath);
+    this.audit(actor.id, 'terminal.opened', id, { kind: 'local', shell, clientIp });
+
+    this.register(runtime);
+    return runtime;
+  }
+
+  async create(
+    actor: { id: string; username: string },
+    clientIp: string,
+    input: { kind: TerminalKind; deviceId?: string; shell?: ShellName; columns?: number; rows?: number },
+  ): Promise<TerminalSessionInfo> {
+    const columns = Number(input.columns ?? 120);
+    const rows = Number(input.rows ?? 32);
+    const safeColumns = Number.isInteger(columns) && columns >= 20 && columns <= 500 ? columns : 120;
+    const safeRows = Number.isInteger(rows) && rows >= 5 && rows <= 200 ? rows : 32;
+
+    const runtime =
+      input.kind === 'ssh'
+        ? await this.openSsh(String(input.deviceId ?? ''), actor, clientIp, safeColumns, safeRows)
+        : this.openLocal(actor, clientIp, (input.shell ?? 'powershell') as ShellName, safeColumns, safeRows);
+    return runtime.info;
+  }
+
+  list(actorId: string): TerminalSessionInfo[] {
+    return this.db.connection
+      .prepare(
+        `SELECT s.id, s.kind, s.title, s.protocol, s.host, s.port, s.shell, s.status, s.close_reason,
+                s.device_id, s.opened_at, d.name AS device_name, b.name AS branch_name, d.management_ip
+           FROM terminal_sessions s
+           LEFT JOIN devices d ON d.id = s.device_id
+           LEFT JOIN branches b ON b.id = d.branch_id
+          WHERE s.actor_user_id = ? AND s.status IN ('starting', 'open')
+          ORDER BY s.opened_at DESC`,
+      )
+      .all(actorId)
+      .map((row) => {
+        const typed = row as Record<string, string | number | null>;
+        return {
+          id: typed.id as string,
+          kind: typed.kind as TerminalKind,
+          title: typed.title as string,
+          protocol: typed.protocol as string,
+          host: (typed.host as string) ?? '',
+          port: (typed.port as number | null) ?? null,
+          shell: (typed.shell as string) ?? '',
+          status: typed.status as TerminalSessionInfo['status'],
+          closeReason: (typed.close_reason as string) ?? '',
+          deviceId: (typed.device_id as string | null) ?? null,
+          deviceName: (typed.device_name as string) ?? '',
+          branchName: (typed.branch_name as string) ?? '',
+          ipAddress: (typed.management_ip as string) ?? '',
+          openedAt: typed.opened_at as string,
+          attached: this.sessions.get(typed.id as string)?.listeners.size ? true : false,
+          createdAtMs: Date.parse(typed.opened_at as string) || Date.now(),
+        };
+      });
+  }
+
+  /**
+   * Attach a websocket to an existing session. The caller has already proved the
+   * session cookie and the origin; ownership is checked again here so an id
+   * guessed by another account cannot be used.
+   */
+  attach(
+    sessionId: string,
+    actorId: string,
+    send: (message: unknown) => void,
+  ): { replay: string; detach: () => void; session: TerminalSessionInfo } {
+    const runtime = this.sessions.get(sessionId);
+    if (!runtime) throw new NotFoundException('This terminal session is no longer open.');
+    const owner = this.db.connection
+      .prepare('SELECT actor_user_id FROM terminal_sessions WHERE id = ?')
+      .get(sessionId) as { actor_user_id: string | null } | undefined;
+    if (!owner || owner.actor_user_id !== actorId) {
+      throw new ForbiddenException('This terminal session belongs to another account.');
+    }
+    if (runtime.info.status !== 'open') {
+      throw new BadRequestException('This session is already closed.');
+    }
+
+    const listener = (message: unknown) => send(message);
+    runtime.listeners.add(listener);
+    runtime.lastActivityMs = Date.now();
+    runtime.info.attached = true;
+    this.db.connection
+      .prepare("UPDATE terminal_sessions SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+      .run(sessionId);
+
+    return {
+      replay: runtime.scrollback,
+      session: runtime.info,
+      detach: () => {
+        runtime.listeners.delete(listener);
+        runtime.info.attached = runtime.listeners.size > 0;
+        runtime.lastActivityMs = Date.now();
+      },
+    };
+  }
+
+  input(sessionId: string, actorId: string, data: string): void {
+    const runtime = this.requireOwned(sessionId, actorId);
+    if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
+    const bounded = String(data ?? '').slice(0, 8192);
+    if (runtime.info.kind === 'local') {
+      for (const rule of LOCAL_DENY_PATTERNS) {
+        if (rule.pattern.test(bounded)) {
+          this.append(runtime, '\r\n[refused] ' + rule.reason + '\r\n');
+          return;
+        }
+      }
+      runtime.pty?.write(bounded);
+    } else {
+      runtime.channel?.write(bounded);
+    }
+  }
+
+  resize(sessionId: string, actorId: string, columns: number, rows: number): void {
+    const runtime = this.requireOwned(sessionId, actorId);
+    const cols = Math.min(Math.max(Number(columns) || 120, 20), 500);
+    const safeRows = Math.min(Math.max(Number(rows) || 32, 5), 200);
+    runtime.pty?.resize(cols, safeRows);
+    runtime.channel?.resize(cols, safeRows);
+  }
+
+  close(sessionId: string, actorId: string): void {
+    this.requireOwned(sessionId, actorId);
+    this.finish(sessionId, 'Closed by the operator.', 'closed');
+    this.sessions.delete(sessionId);
+    this.audit(actorId, 'terminal.closed', sessionId, {});
+  }
+
+  private requireOwned(sessionId: string, actorId: string): Runtime {
+    const runtime = this.sessions.get(sessionId);
+    if (!runtime) throw new NotFoundException('This terminal session is no longer open.');
+    const owner = this.db.connection
+      .prepare('SELECT actor_user_id FROM terminal_sessions WHERE id = ?')
+      .get(sessionId) as { actor_user_id: string | null } | undefined;
+    if (!owner || owner.actor_user_id !== actorId) {
+      throw new ForbiddenException('This terminal session belongs to another account.');
+    }
+    return runtime;
+  }
+
+  auditLog(sessionId: string, actorId: string): { path: string; exists: boolean } {
+    const row = this.db.connection
+      .prepare('SELECT log_path, actor_user_id FROM terminal_sessions WHERE id = ?')
+      .get(sessionId) as { log_path: string; actor_user_id: string | null } | undefined;
+    if (!row) throw new NotFoundException('Session not found.');
+    if (row.actor_user_id !== actorId) throw new ForbiddenException('This terminal session belongs to another account.');
+    return { path: row.log_path, exists: Boolean(row.log_path) };
+  }
+
+  private audit(actorId: string, action: string, entityId: string, details: Record<string, unknown>): void {
+    this.db.connection
+      .prepare('INSERT INTO audit_events (id, actor_user_id, action, entity_type, entity_id, details_json) VALUES (?,?,?,?,?,?)')
+      .run(randomUUID(), actorId || null, action, 'terminal_session', entityId, JSON.stringify(details));
+  }
+}
