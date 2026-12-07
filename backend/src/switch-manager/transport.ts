@@ -1,0 +1,87 @@
+/**
+ * One decision, one place: which transport reaches this device.
+ *
+ * Reported requirement: some switches answer on telnet and nothing else. Rather than
+ * teaching every caller about a second protocol, the choice is made here from the
+ * stored `protocol` and both transports are presented as the same object — an
+ * `exec`, a `shell` and a `close`. Everything above this file (probe, changes,
+ * terminal, the runner that enters privileged mode) is transport-agnostic.
+ */
+import { openSshSession, type ExecResult, type HostKey, type SshSession, type SshShellChannel } from './ssh.client';
+import { openTelnetSession } from './telnet.client';
+
+/** What every caller needs from a session, whichever transport produced it. */
+export type CliSession = {
+  /** The key the device presented, or null for telnet, which has no such concept. */
+  hostKey: HostKey | null;
+  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
+  shell(columns: number, rows: number): Promise<SshShellChannel>;
+  close(): void;
+  /**
+   * Telnet only: true once the login left the device at a `#` prompt. SSH learns
+   * this from `enterEnableMode` instead, so the runner asks one thing of both.
+   */
+  privilegedOnConnect?: boolean;
+  /** Telnet only: the last few kilobytes of the device's own words. */
+  transcript?: () => string;
+};
+
+export type StoredTransport = {
+  host: string;
+  /** `ssh` or `telnet`; anything else is treated as ssh. */
+  protocol: string;
+  port: number;
+  username: string;
+  password: string;
+  hostKey: HostKey | null;
+};
+
+export type OpenedTransport = {
+  session: CliSession;
+  /** Which protocol actually answered, so it can be reported back truthfully. */
+  protocol: 'ssh' | 'telnet';
+};
+
+/** The port each protocol is expected on, when nothing else is stored. */
+export const DEFAULT_PORTS = { ssh: 22, telnet: 23 } as const;
+
+export function normaliseProtocol(value: unknown): 'ssh' | 'telnet' {
+  return String(value ?? '').toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+}
+
+export async function openTransport(
+  target: StoredTransport,
+  options: { allowFirstUse?: boolean; readyTimeoutMs?: number } = {},
+): Promise<OpenedTransport> {
+  const protocol = normaliseProtocol(target.protocol);
+  if (protocol === 'telnet') {
+    const session = await openTelnetSession({
+      host: target.host,
+      port: target.port || DEFAULT_PORTS.telnet,
+      username: target.username,
+      password: target.password,
+      readyTimeoutMs: options.readyTimeoutMs,
+    });
+    return {
+      protocol,
+      session: {
+        hostKey: null,
+        exec: (command, timeoutMs) => session.exec(command, timeoutMs),
+        shell: (columns, rows) => session.shell(columns, rows),
+        close: () => session.close(),
+        privilegedOnConnect: session.privileged,
+        transcript: () => session.transcript(),
+      },
+    };
+  }
+  const session: SshSession = await openSshSession({
+    host: target.host,
+    port: target.port || DEFAULT_PORTS.ssh,
+    username: target.username,
+    password: target.password,
+    hostKey: target.hostKey,
+    allowFirstUse: options.allowFirstUse ?? !target.hostKey,
+    readyTimeoutMs: options.readyTimeoutMs ?? 15_000,
+  });
+  return { session, protocol };
+}

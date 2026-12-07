@@ -27,6 +27,18 @@ import {
 
 export type ExecMode = 'auto' | 'exec' | 'shell';
 
+/**
+ * Remove a secret from collected device output.
+ *
+ * A telnet device with echo on repeats every line the client typed, and that text
+ * reaches `enableOutput` — which is shown to the operator and stored with a failed
+ * change. The secret is masked instead of being carried anywhere.
+ */
+export function redactSecret(output: string, secret: string): string {
+  if (!secret) return output;
+  return output.split(secret).join('********');
+}
+
 /** A CLI prompt: `Switch#`, `Switch>`, `CompNet>`, `<Switch>`, or `[admin@Router] >`. */
 export const DEFAULT_PROMPT = /(?:^|\r?\n)[^\r\n]{0,80}[#>]\s*$/;
 
@@ -109,7 +121,7 @@ export async function openDeviceRunner(
     return {
       mode: 'shell',
       privileged: entered,
-      enableOutput: output,
+      enableOutput: redactSecret(output, options.enableSecret ?? ''),
       verification: 'prompt',
       exec,
       close: () => {
@@ -160,7 +172,7 @@ async function onlyExec(session: SshSession, options: RunnerOptions): Promise<De
     const channel = await session.shell(200, 50);
     const entered = await enterEnableMode(channel, options.enableSecret ?? '', /#\s*$/, 12_000);
     privileged = entered.entered;
-    enableOutput = entered.output;
+    enableOutput = redactSecret(entered.output, options.enableSecret ?? '');
     channel.close();
   } catch (error) {
     // No shell at all: the device is exec-only and cannot be asked for privilege.

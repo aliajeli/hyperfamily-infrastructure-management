@@ -1,0 +1,375 @@
+/**
+ * Telnet transport.
+ *
+ * Reported requirement: some switches in the field — older Cisco IOS images, and
+ * anything behind a serial-to-Ethernet box — are reachable over telnet and nothing
+ * else. The session model is deliberately the same as the SSH one, so every caller
+ * (probe, changes, terminal) keeps working without knowing which transport it got:
+ * there is an `exec(command)` that collects output up to the device's prompt, and a
+ * `shell()` that hands over the raw byte stream.
+ *
+ * Telnet's negotiation is answered rather than ignored. A device that sends `IAC
+ * WILL ECHO` and gets no reply will usually refuse to talk at all, so the option
+ * bytes are consumed here, the options this client does not implement are refused
+ * with `WONT`/`DONT`, and the terminal stream the operator sees never contains them.
+ */
+import { createConnection, type Socket } from 'node:net';
+
+/** Telnet command bytes, as in RFC 854. */
+const IAC = 255;
+const DONT = 254;
+const DO = 253;
+const WONT = 252;
+const WILL = 251;
+const SB = 250;
+const SE = 240;
+const GA = 249;
+
+/** The device answered, but not usefully: it is not a telnet CLI, or it closed. */
+export class TelnetError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'auth' | 'network' | 'timeout' | 'closed' | 'protocol',
+  ) {
+    super(message);
+    this.name = 'TelnetError';
+  }
+}
+
+export type TelnetOptions = {
+  host: string;
+  port: number;
+  /** Sent once, after the device has stopped negotiating and asked to log in. */
+  username: string;
+  password: string;
+  readyTimeoutMs?: number;
+};
+
+export type TelnetSession = {
+  exec(command: string, timeoutMs?: number): Promise<{ output: string; exitCode: number | null; failed?: 'timeout' | 'empty' }>;
+  shell(columns: number, rows: number): Promise<TelnetShellChannel>;
+  close(): void;
+  /** True once a prompt ending in `#` was seen, i.e. the device is privileged. */
+  privileged: boolean;
+  /** Everything the device said during login and the last command, for diagnostics. */
+  transcript(): string;
+};
+
+export type TelnetShellChannel = {
+  write(data: string): void;
+  resize(columns: number, rows: number): void;
+  onData(handler: (chunk: string) => void): void;
+  onClose(handler: (reason: string) => void): void;
+  close(): void;
+};
+
+/** A CLI prompt: `Switch#`, `Switch>`, `CompNet>`, `<Switch>`. */
+const PROMPT = /(?:^|[\r\n])[^\r\n]{0,80}[#>]\s*$/;
+const LOGIN_PROMPT = /(?:username|login)\s*[:：]\s*$/i;
+const PASSWORD_PROMPT = /(?:password|passwd|secret)\s*[:：]\s*$/i;
+/** The device was asked for telnet but answered with its own command set. */
+const SHELL_PROMPT = /(?:telnet>|^\s*$)/;
+
+/**
+ * Strip telnet command sequences from a byte stream and answer the options.
+ *
+ * The reply is written straight to the socket, because negotiation happens before
+ * any user data and must not be reordered behind a command. Options that change how
+ * the stream is encoded (BINARY, TTYPE) are accepted; the rest are politely refused,
+ * which is what keeps an older device from waiting for an answer it will never get.
+ */
+export function telnetFilter(onCommand: (verb: number, option: number) => void) {
+  let state: 'data' | 'iac' | 'option' | 'sub' | 'sub-end' = 'data';
+  let verb = 0;
+  let option = 0;
+  return (chunk: Buffer): string => {
+    let text = '';
+    for (const byte of chunk) {
+      switch (state) {
+        case 'data':
+          if (byte === IAC) state = 'iac';
+          else text += String.fromCharCode(byte);
+          break;
+        case 'iac':
+          if (byte === IAC) {
+            text += '\u00ff';
+            state = 'data';
+          } else if (byte === WILL || byte === WONT || byte === DO || byte === DONT) {
+            verb = byte;
+            state = 'option';
+          } else if (byte === SB) {
+            state = 'sub';
+          } else if (byte === GA) {
+            state = 'data';
+          } else {
+            // NOP and friends: consume and carry on.
+            state = 'data';
+          }
+          break;
+        case 'option':
+          option = byte;
+          onCommand(verb, option);
+          state = 'data';
+          break;
+        case 'sub':
+          // Sub-negotiation (terminal type, window size); skipped, and the
+          // IAC SE that ends it is what returns us to data.
+          if (byte === IAC) state = 'sub-end';
+          break;
+        case 'sub-end':
+          state = byte === SE ? 'data' : 'sub';
+          break;
+      }
+    }
+    return text;
+  };
+}
+
+export function telnetReply(verb: number, option: number): Buffer | null {
+  // 1 = ECHO, 3 = SUPPRESS GO AHEAD / line mode, 0 = BINARY, 31 = NAWS.
+  const acceptable = new Set([0, 1, 3, 31]);
+  if (verb === WILL) return Buffer.from(acceptable.has(option) ? [IAC, DO, option] : [IAC, DONT, option]);
+  if (verb === DO) return Buffer.from(acceptable.has(option) ? [IAC, WILL, option] : [IAC, WONT, option]);
+  return null;
+}
+
+export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession> {
+  const readyTimeout = options.readyTimeoutMs ?? 15_000;
+  return new Promise<TelnetSession>((resolve, reject) => {
+    const socket = createConnection({ host: options.host, port: options.port });
+    socket.setNoDelay(true);
+
+    let raw = '';
+    const dataHandlers: ((chunk: string) => void)[] = [];
+    /** Readers of the same filtered stream, used by `exec` so it never sees IAC bytes. */
+    const execTextHandlers = new Set<(chunk: string) => void>();
+    const closeHandlers: ((reason: string) => void)[] = [];
+    let loggedIn = false;
+    let sentUser = false;
+    let sentPassword = false;
+    let privileged = false;
+    let settled = false;
+
+    const fail = (error: TelnetError) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(error);
+    };
+
+    const timer = setTimeout(
+      () => fail(new TelnetError('The device did not answer the telnet connection in time.', 'timeout')),
+      readyTimeout,
+    );
+
+    const filter = telnetFilter((verb, option) => {
+      const reply = telnetReply(verb, option);
+      if (reply) socket.write(reply);
+    });
+
+    /**
+     * The password is masked on its way *out* of here.
+     *
+     * A telnet device with echo on prints back everything the client typed, login
+     * password included. That text becomes `enableOutput` in the diagnostics and the
+     * scrollback of a terminal session, so it is masked at the single point where it
+     * leaves this module; `raw` keeps the real text because the login logic needs it.
+     */
+    const masked = (text: string) => (options.password ? text.split(options.password).join('********') : text);
+
+    const push = (text: string) => {
+      if (!text) return;
+      raw = (raw + text).slice(-64 * 1024);
+      const safe = masked(text);
+      for (const handler of dataHandlers) handler(safe);
+      for (const handler of execTextHandlers) handler(safe);
+      // Login is driven from the same stream the callers read, so a device that
+      // greets with `Username:` before anything else is answered immediately.
+      if (!loggedIn) answerLogin();
+    };
+
+    const answerLogin = () => {
+      const tail = raw.slice(-400);
+      if (!sentUser && LOGIN_PROMPT.test(tail)) {
+        sentUser = true;
+        socket.write(options.username + '\r\n');
+        return;
+      }
+      if (sentUser && !sentPassword && PASSWORD_PROMPT.test(tail)) {
+        sentPassword = true;
+        socket.write(options.password + '\r\n');
+        return;
+      }
+      if (sentPassword) {
+        if (/login invalid|authentication failed|% ?bad passwords?|access denied/i.test(tail)) {
+          fail(new TelnetError('The device rejected the stored username or password.', 'auth'));
+          return;
+        }
+        if (PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail)) {
+          loggedIn = true;
+          privileged = /#\s*$/.test(tail);
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(buildSession());
+          }
+          return;
+        }
+      }
+      // A device with no login at all: it is already at a prompt.
+      if (!sentUser && PROMPT.test(tail) && !LOGIN_PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail)) {
+        loggedIn = true;
+        privileged = /#\s*$/.test(tail);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(buildSession());
+        }
+      }
+    };
+
+    const buildSession = (): TelnetSession => ({
+      privileged,
+      /**
+       * Diagnostics, with the password masked. A telnet device with echo on prints
+       * back what the client typed, so the password would otherwise end up in a
+       * transcript that is shown to an operator and written to a log.
+       */
+      transcript: () => {
+        const tail = raw.slice(-4000);
+        return options.password ? tail.split(options.password).join('********') : tail;
+      },
+      exec: (command, timeoutMs = 20_000) =>
+        execOnStream((data) => socket.write(data), execTextHandlers, command, timeoutMs),
+      shell: async (columns) => {
+        // NAWS is offered, not assumed: a device that did not agree to it would
+        // read the sub-negotiation as garbage. The window size is therefore not
+        // pushed from here — a telnet CLI wraps at its own width.
+        void columns;
+        return shellChannel(socket, () => raw.slice(-2048), dataHandlers, closeHandlers);
+      },
+      close: () => {
+        socket.end();
+        socket.destroy();
+      },
+    });
+
+    socket.on('data', (chunk: Buffer) => push(filter(chunk)));
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      const friendly =
+        error.code === 'ECONNREFUSED'
+          ? 'Nothing is listening on that address and port.'
+          : error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH'
+            ? 'The device address is not reachable from this host.'
+            : error.message || 'The telnet connection failed.';
+      const wrapped = new TelnetError(friendly, error.code === 'ECONNREFUSED' ? 'network' : 'network');
+      if (settled) for (const handler of closeHandlers) handler(wrapped.message);
+      else fail(wrapped);
+    });
+    socket.on('close', () => {
+      if (settled) for (const handler of closeHandlers) handler('The device closed the session.');
+      else fail(new TelnetError('The device closed the connection before the login completed.', 'closed'));
+    });
+    socket.on('timeout', () => fail(new TelnetError('The telnet connection timed out.', 'timeout')));
+
+    // A telnet server that speaks a line protocol waits for one line to start.
+    socket.write('\r\n');
+  });
+
+  function shellChannel(
+    socket: Socket,
+    recent: () => string,
+    dataHandlers: ((chunk: string) => void)[],
+    closeHandlers: ((reason: string) => void)[],
+  ): TelnetShellChannel {
+    // The socket already feeds `push`, which feeds every data handler, so the
+    // shell channel is a thin view over the same stream. Keeping one reader is
+    // what stops the terminal and the login logic from stealing bytes from
+    // each other.
+    return {
+      write: (data) => socket.write(data),
+      resize: () => undefined,
+      onData: (handler) => {
+        dataHandlers.push(handler);
+        /**
+         * Replay what the device has already said.
+         *
+         * A CLI prints its prompt the moment the login completes, which is before the
+         * caller has attached — and an `enable` step that never sees `Switch>` never
+         * sends `enable`. The replay is the same behaviour the SSH shell already has,
+         * so a caller does not have to care which transport it is on.
+         */
+        const seen = recent();
+        if (seen) queueMicrotask(() => handler(seen));
+      },
+      onClose: (handler) => {
+        closeHandlers.push(handler);
+      },
+      close: () => {
+        socket.end();
+        socket.destroy();
+      },
+    };
+  }
+}
+
+/**
+ * Run one command and collect everything up to the next prompt.
+ *
+ * Telnet has no framing of its own: the only end-of-output marker is the device's
+ * prompt, so the wait ends there and a wait that times out is reported as such
+ * rather than as an empty answer. The text comes from the session's already-filtered
+ * stream, so negotiation bytes can never end up in a command's output.
+ */
+function execOnStream(
+  write: (data: string) => void,
+  handlers: Set<(chunk: string) => void>,
+  command: string,
+  timeoutMs: number,
+): Promise<{ output: string; exitCode: number | null; failed?: 'timeout' | 'empty' }> {
+  return new Promise((resolve) => {
+    let output = '';
+    let echoed = false;
+    let done = false;
+    const finish = (failed?: 'timeout' | 'empty') => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(echoFallback);
+      handlers.delete(onData);
+      const text = output.trim() ? output : '';
+      resolve({ output: text, exitCode: failed ? null : 0, ...(failed ? { failed } : {}) });
+    };
+    const timer = setTimeout(() => finish('timeout'), timeoutMs);
+    /**
+     * A telnet server echoes what the client typed, and waiting for that echo is what
+     * keeps a prompt left over from the previous command out of this command's
+     * output. A server with echo off would never send it, so a short fallback drops
+     * the priming window instead of waiting for the timeout.
+     */
+    const echoFallback = setTimeout(() => {
+      if (done || echoed) return;
+      echoed = true;
+      output = '';
+    }, 1500);
+    const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const onData = (text: string) => {
+      if (!echoed) {
+        output += text;
+        if (new RegExp(escaped + '\\s*$').test(output)) {
+          echoed = true;
+          output = '';
+        }
+        return;
+      }
+      output += text;
+      if (PROMPT.test(output) && output.trim()) finish();
+    };
+    handlers.add(onData);
+    write(command + '\r\n');
+  });
+}
+
+/** Exposed for the tests: the same prompt the session waits for. */
+export const TELNET_PROMPT = PROMPT;
+export const TELNET_SHELL_PROMPT = SHELL_PROMPT;

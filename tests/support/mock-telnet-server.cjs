@@ -1,0 +1,219 @@
+'use strict';
+/**
+ * A mock switch that answers only on telnet.
+ *
+ * Reported requirement: there are switches in the field — older IOS images, and
+ * anything behind a serial-to-Ethernet converter — that never answer on 22 and do
+ * answer on 23. This fixture is a real telnet server (IAC negotiation, `Username:`,
+ * `Password:`, `Switch>` and `Switch#`) so the client is proven against the wire
+ * format rather than against a stub that was written to match the client.
+ *
+ * Optional enable step: with `enableSecret` set, `enable` asks for it and only a
+ * correct answer moves the prompt from `>` to `#`. Everything except `enable`,
+ * `exit` and the read-only `show` commands is refused until then, which is exactly
+ * the behaviour that made a change fail with `% Invalid input` on a real device.
+ */
+const net = require('node:net');
+
+const IAC = 255;
+const DO = 253;
+const WILL = 251;
+
+function startTelnetSwitch(options = {}) {
+  const username = options.username ?? 'admin';
+  const password = options.password ?? 'switch-pass';
+  const enableSecret = options.enableSecret ?? '';
+  const state = {
+    /** Every complete line the client sent, in order. */
+    input: [],
+    privileged: false,
+    loggedIn: false,
+    /** Set to true when the client answered `enable` with the right secret. */
+    enableAttempts: 0,
+    descriptions: {},
+    adminStatus: {},
+  };
+
+  /** Every open connection, so a test can shut the fixture down without leaking. */
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    let privileged = false;
+    let awaitingUser = true;
+    let awaitingPassword = false;
+    let awaitingEnable = false;
+    let pending = '';
+
+    // Negotiate like a real device so the client has to filter the option bytes.
+    socket.write(Buffer.from([IAC, WILL, 1, IAC, WILL, 3, IAC, DO, 1, IAC, DO, 3]));
+    socket.write('\r\nUser Access Verification\r\n\r\nUsername: ');
+
+    const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
+
+    socket.on('data', (chunk) => {
+      // Ignore negotiation replies from the client.
+      let text = '';
+      for (let index = 0; index < chunk.length; index += 1) {
+        const byte = chunk[index];
+        if (byte === IAC) {
+          index += 2;
+          continue;
+        }
+        text += String.fromCharCode(byte);
+      }
+      pending += text;
+      let newline = pending.search(/\r\n|\n|\r/);
+      while (newline !== -1) {
+        const line = pending.slice(0, newline).trim();
+        pending = pending.slice(newline + (pending[newline] === '\r' && pending[newline + 1] === '\n' ? 2 : 1));
+        if (line) handle(line);
+        // A real CLI answers an empty line by printing its prompt again, which is
+        // how a client nudges a screen that is waiting.
+        else if (!awaitingUser && !awaitingPassword) socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
+        newline = pending.search(/\r\n|\n|\r/);
+      }
+    });
+
+    const handle = (line) => {
+      state.input.push(line);
+      // A telnet server echoes the line it received, which is what makes the echo
+      // usable as a delimiter for the answer that follows.
+      socket.write(line + '\r\n');
+      if (awaitingUser) {
+        if (line !== username) {
+          socket.write('\r\n% Login invalid\r\n\r\nUsername: ');
+          return;
+        }
+        awaitingUser = false;
+        awaitingPassword = true;
+        socket.write(`\r\nPassword: `);
+        return;
+      }
+      if (awaitingPassword) {
+        if (line !== password) {
+          socket.write('\r\n% Login invalid\r\n\r\nUsername: ');
+          awaitingUser = true;
+          awaitingPassword = false;
+          return;
+        }
+        awaitingPassword = false;
+        state.loggedIn = true;
+        socket.write('\r\n');
+        prompt();
+        return;
+      }
+      if (awaitingEnable) {
+        state.enableAttempts += 1;
+        if (line !== enableSecret) {
+          socket.write('\r\n% Bad secrets\r\n');
+          socket.write('\r\nPassword: ');
+          return;
+        }
+        awaitingEnable = false;
+        privileged = true;
+        state.privileged = true;
+        socket.write('\r\n');
+        prompt();
+        return;
+      }
+      socket.write('\r\n');
+      if (line === 'enable') {
+        if (!enableSecret || privileged) {
+          privileged = true;
+          state.privileged = true;
+          prompt();
+          return;
+        }
+        awaitingEnable = true;
+        socket.write('Password: ');
+        return;
+      }
+      if (line === 'exit' || line === 'logout') {
+        socket.write('\r\n');
+        socket.end();
+        return;
+      }
+      if (!privileged && !line.startsWith('show')) {
+        socket.write('% Invalid input detected at \'^\' marker.\r\n');
+        prompt();
+        return;
+      }
+      if (line === 'terminal length 0') {
+        socket.write('');
+        prompt();
+        return;
+      }
+      if (line.startsWith('show version')) {
+        socket.write('Cisco IOS Software, C3560 Software (C3560-IPSERVICESK9-M), Version 15.0(2)SE11\r\n');
+        socket.write('cisco WS-C3560-48PS (PowerPC405) processor\r\n');
+        prompt();
+        return;
+      }
+      if (line.startsWith('show interface status') || line.startsWith('show interfaces status')) {
+        socket.write('Port      Name               Status       Vlan       Duplex  Speed Type\r\n');
+        socket.write('Gi0/1     uplink             connected    10         a-full  a-100 10/100/1000BaseTX\r\n');
+        socket.write('Gi0/2     desk               notconnect   20         auto    auto  10/100/1000BaseTX\r\n');
+        prompt();
+        return;
+      }
+      if (line.startsWith('show vlan brief')) {
+        socket.write('VLAN Name                             Status    Ports\r\n');
+        socket.write('---- -------------------------------- --------- -------------------------------\r\n');
+        socket.write('10   Floor one                        active    Gi0/1\r\n');
+        socket.write('20   Printers                         active    Gi0/2\r\n');
+        prompt();
+        return;
+      }
+      if (line.startsWith('configure terminal')) {
+        socket.write('Enter configuration commands, one per line.  End with CNTL/Z.\r\n');
+        prompt();
+        return;
+      }
+      if (line.startsWith('interface ')) {
+        const name = line.slice('interface '.length).trim();
+        state.descriptions[name] = state.descriptions[name] ?? '';
+        socket.write('');
+        prompt();
+        return;
+      }
+      if (line.startsWith('shutdown')) {
+        socket.write('');
+        prompt();
+        return;
+      }
+      if (line.startsWith('no shutdown')) {
+        socket.write('');
+        prompt();
+        return;
+      }
+      if (line.startsWith('description ')) {
+        socket.write('');
+        prompt();
+        return;
+      }
+      socket.write('% Invalid input detected at \'^\' marker.\r\n');
+      prompt();
+    };
+
+    socket.on('error', () => undefined);
+  });
+
+  return new Promise((resolve) => {
+    server.listen(options.port ?? 0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        host: '127.0.0.1',
+        state,
+        close: () =>
+          new Promise((done) => {
+            for (const socket of sockets) socket.destroy();
+            sockets.clear();
+            server.close(done);
+          }),
+      });
+    });
+  });
+}
+
+module.exports = { startTelnetSwitch };

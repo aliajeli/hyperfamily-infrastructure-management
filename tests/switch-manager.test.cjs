@@ -279,8 +279,21 @@ test.describe('credentials', () => {
     assert.equal(service.getCredentials(switchId).sshPort, 2223);
   });
 
-  test.it('refuses a protocol this build cannot speak', () => {
-    assert.throws(() => configureDevice(22, 'x', { protocol: 'telnet' }), /Only SSH is supported/);
+  test.it('accepts ssh and telnet and refuses anything else', () => {
+    // Telnet is a real transport now (see telnet-transport.test.cjs), so the only
+    // thing left to refuse is a protocol name the client cannot speak.
+    configureDevice(2222, 'x', { protocol: 'ssh' });
+    assert.equal(service.getCredentials(switchId).protocol, 'ssh');
+    // No port is named here on purpose: the port then follows the protocol, because
+    // keeping 22 for telnet would dial the SSH listener or nothing at all.
+    service.saveCredentials(switchId, { protocol: 'telnet' }, '');
+    const telnet = service.getCredentials(switchId);
+    assert.equal(telnet.protocol, 'telnet');
+    assert.equal(telnet.sshPort, 23);
+    // A port that *is* named always wins over the default.
+    service.saveCredentials(switchId, { protocol: 'telnet', sshPort: 2323 }, '');
+    assert.equal(service.getCredentials(switchId).sshPort, 2323);
+    assert.throws(() => configureDevice(22, 'x', { protocol: 'rlogin' }), /protocol must be ssh or telnet/);
   });
 
   test.it('refuses an unknown vendor and an invalid port', () => {

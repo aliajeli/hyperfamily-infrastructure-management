@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import type { IPty } from 'node-pty';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
-import { SshError, type SshSession, type SshShellChannel, openSshSession } from './ssh.client';
+import { SshError, type SshSession, type SshShellChannel } from './ssh.client';
+import { normaliseProtocol, openTransport } from './transport';
 
 export type TerminalKind = 'local' | 'ssh';
 
@@ -195,7 +196,7 @@ export class TerminalService implements OnModuleInit {
   }
 
   /** Fill in the inventory fields the terminal header shows. */
-  private deviceInfo(deviceId: string): { name: string; branchName: string; ip: string; port: number; username: string; password: string; hostKey: { algorithm: string; base64: string } | null; title: string } {
+  private deviceInfo(deviceId: string): { name: string; branchName: string; ip: string; port: number; protocol: 'ssh' | 'telnet'; username: string; password: string; hostKey: { algorithm: string; base64: string } | null; title: string } {
     const device = this.db.connection
       .prepare(
         `SELECT d.id, d.name, d.management_ip, d.device_type, b.name AS branch_name
@@ -207,7 +208,7 @@ export class TerminalService implements OnModuleInit {
     const credentials = this.db.connection.prepare('SELECT * FROM device_credentials WHERE device_id = ?').get(deviceId) as
       | {
           username: string; password_ciphertext: string; password_iv: string; password_tag: string;
-          ssh_port: number; host_key_base64: string; host_key_algorithm: string;
+          ssh_port: number; host_key_base64: string; host_key_algorithm: string; protocol?: string;
         }
       | undefined;
     if (!credentials?.username) {
@@ -225,6 +226,7 @@ export class TerminalService implements OnModuleInit {
       branchName: device.branch_name,
       ip: device.management_ip,
       port: credentials.ssh_port,
+      protocol: normaliseProtocol(credentials.protocol),
       username: credentials.username,
       password,
       hostKey: credentials.host_key_base64
@@ -246,7 +248,10 @@ export class TerminalService implements OnModuleInit {
       id: randomUUID(),
       kind: 'ssh',
       title: target.title,
-      protocol: 'ssh',
+      // The kind stays `ssh` for the terminal session record (it is the remote-CLI
+      // kind, not a protocol), while the protocol is whatever the device is stored
+      // with. Telnet sessions are labelled honestly in the session list.
+      protocol: target.protocol,
       host: target.ip,
       port: target.port,
       shell: '',
@@ -277,18 +282,22 @@ export class TerminalService implements OnModuleInit {
 
     let session: SshSession;
     try {
-      session = await openSshSession({
-        host: target.ip,
-        port: target.port,
-        username: target.username,
-        password: target.password,
-        hostKey: target.hostKey,
-        allowFirstUse: !target.hostKey,
-        readyTimeoutMs: 15_000,
-      });
+      session = (
+        await openTransport(
+          {
+            host: target.ip,
+            port: target.port,
+            username: target.username,
+            password: target.password,
+            protocol: target.protocol,
+            hostKey: target.hostKey,
+          },
+          { allowFirstUse: !target.hostKey },
+        )
+      ).session;
     } catch (error) {
       runtime.log?.end();
-      const message = error instanceof SshError ? error.message : 'SSH connection failed.';
+      const message = error instanceof SshError ? error.message : `${target.protocol.toUpperCase()} connection failed.`;
       info.status = 'failed';
       info.closeReason = message;
       this.db.connection
