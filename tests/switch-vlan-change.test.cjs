@@ -29,6 +29,7 @@ const {
   SwitchManagerService,
   compareInterfaceNames,
 } = require('../backend-dist/switch-manager/switch-manager.service.js');
+const { SwitchIpBindingsService } = require(join(__dirname, '..', 'backend-dist', 'snmp', 'switch-ip-bindings.service'));
 
 /**
  * One host key for the file: each fixture starts a new server, and a server with a
@@ -51,7 +52,7 @@ const switchId = '44444444-4444-4444-8444-444444444444';
 test.before(() => {
   db = new DatabaseService();
   db.onModuleInit();
-  service = new SwitchManagerService(db);
+  service = new SwitchManagerService(db, new SwitchIpBindingsService(db));
   db.connection.prepare('INSERT INTO branches (id,name,warehouse_id) VALUES (?,?,?)').run(branchId, 'Amsterdam', 'WH-1');
   db.connection
     .prepare('INSERT INTO devices (id,branch_id,name,device_type,vendor,model,management_ip) VALUES (?,?,?,?,?,?,?)')

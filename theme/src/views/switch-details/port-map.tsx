@@ -175,6 +175,18 @@ function PortSocket({
       {portLabelOf(entry.interfaceName)}
     </span>
   );
+  /**
+   * The address behind the port, printed under its number.
+   *
+   * Reported requirement: a read should bring the IP addresses in and tie them to the
+   * ports, so the map answers "what is plugged in here" without opening anything. Only
+   * the first address is printed — a port can hold several, and the full list lives in
+   * the details pop-up.
+   */
+  const address = entry.addresses?.[0]?.ip ?? '';
+  const addressLabel = address ? (
+    <span className="block w-full truncate text-center font-mono text-[9px] leading-tight text-info">{address}</span>
+  ) : null;
   return (
     <button
       type="button"
@@ -191,6 +203,7 @@ function PortSocket({
         `VLAN ${entry.vlanId ?? '—'}`,
         state === 'up' ? 'online' : state === 'disabled' ? 'administratively disabled' : state === 'down' ? 'offline' : 'state unknown',
         entry.speedMbps ? `${entry.speedMbps} Mbps` : 'speed auto',
+        address || 'no address resolved',
         'Right-click for actions and details',
       ].join(' · ')}
       className={cn(
@@ -211,6 +224,7 @@ function PortSocket({
       }}
     >
       {!labelBelow && label}
+      {!labelBelow && addressLabel}
       <SwitchPortIcon
         state={state}
         selected={isSelected}
@@ -218,6 +232,7 @@ function PortSocket({
         title={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}`}
       />
       {labelBelow && label}
+      {labelBelow && addressLabel}
     </button>
   );
 }

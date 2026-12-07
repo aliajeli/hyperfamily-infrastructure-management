@@ -32,10 +32,24 @@ export function describeProbe(result: SwitchProbeResult, hasEnableSecret: boolea
       'Set the enable secret in the connection settings, then read again.'
     );
   }
+  /**
+   * The read collects the addresses too, so it says what it found.
+   *
+   * Reported requirement: pressing "read device" should bring the IP addresses in
+   * itself, and no second button should be needed. The count is part of the result
+   * instead of a separate screen, because "did it work" is one question.
+   */
+  const addresses = result.addresses
+    ? result.addresses.method === ''
+      ? ` The address pass did not run: ${result.addresses.message}`
+      : ` Addresses: ${result.addresses.observed} found, ${result.addresses.matched} tied to a port` +
+        ` (${result.addresses.method === 'arp' ? 'subnet sweep' : 'SNMP table'}).`
+    : '';
   return (
     `${result.adapterLabel}${result.model ? ` · ${result.model}` : ''}: ` +
     `${result.interfaces ?? 0} interfaces, ${result.vlans ?? 0} VLANs read in ${result.durationMs} ms` +
     (result.mode ? ` over ${result.mode === 'shell' ? 'an interactive shell' : 'the exec channel'}` : '') +
-    '.'
+    '.' +
+    addresses
   );
 }

@@ -1105,6 +1105,16 @@ function SettingsTab({
   const [services, setServices] = useState<SwitchServices | null>(null);
   const [snmpCommunity, setSnmpCommunity] = useState('');
   const [snmpPort, setSnmpPort] = useState('161');
+  /**
+   * How the addresses are found while reading the device.
+   *
+   * The read collects the IP addresses for the ports by itself; this only says where
+   * they come from. `snmp` reads the switch's own ARP table (no broadcast, sees every
+   * routed VLAN); `arp` sweeps the subnet from this machine and works without SNMP.
+   */
+  const [ipMethod, setIpMethod] = useState<'arp' | 'snmp'>('snmp');
+  const [ipSubnet, setIpSubnet] = useState('');
+  const [ipTargets, setIpTargets] = useState<string[]>([]);
   const [ftpUsername, setFtpUsername] = useState('');
   const [ftpPassword, setFtpPassword] = useState('');
   const [ftpPort, setFtpPort] = useState('21');
@@ -1119,6 +1129,14 @@ function SettingsTab({
         setFtpPort(String(loaded.ftp.port));
       })
       .catch(() => setServices(null));
+    void api.ipBindings
+      .settings(deviceId)
+      .then((loaded) => {
+        setIpMethod(loaded.method);
+        setIpSubnet(loaded.subnet || loaded.localSubnets[0] || '');
+        setIpTargets(loaded.localSubnets);
+      })
+      .catch(() => setIpTargets([]));
   }, [deviceId]);
 
   const saveServices = async (clear?: 'snmp' | 'ftp') => {
@@ -1135,6 +1153,8 @@ function SettingsTab({
       setServices(saved);
       setSnmpCommunity('');
       setFtpPassword('');
+      // The address method belongs with the community it depends on.
+      await api.ipBindings.saveSettings(deviceId, { method: ipMethod, subnet: ipSubnet.trim() });
       notify('SNMP and FTP settings saved. Secrets are stored encrypted and never shown again.');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The service settings could not be saved.');
@@ -1470,6 +1490,50 @@ function SettingsTab({
               <Label className="text-[11px]">FTP port</Label>
               <Input value={ftpPort} onChange={(event) => setFtpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2">
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">IP address per port</Label>
+              <Select value={ipMethod} onValueChange={(value) => setIpMethod(value as 'arp' | 'snmp')}>
+                <SelectTrigger className="h-8 text-[11px]"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="snmp">Read the switch&apos;s ARP table (SNMP)</SelectItem>
+                  <SelectItem value="arp">Sweep the subnet from this machine (ARP)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px]">Subnet to sweep</Label>
+              <Input
+                value={ipSubnet}
+                onChange={(event) => setIpSubnet(event.target.value)}
+                placeholder="192.168.10.0/24"
+                disabled={ipMethod === 'snmp'}
+                className="h-8 font-mono text-[11px]"
+              />
+            </div>
+            <p className="col-span-2 text-[10px] text-muted-foreground">
+              Used by <span className="font-medium">Read device</span>, which collects the addresses and ties them to the
+              ports by itself. {ipMethod === 'snmp'
+                ? 'The switch must have an SNMP community saved above; a layer-2-only switch has no ARP table, so the sweep is the alternative.'
+                : 'Pings every address in the subnet and reads this machine&apos;s ARP cache; works without SNMP, but only for the subnet this machine is on.'}
+              {ipTargets.length > 0 && ipMethod === 'arp' && (
+                <>
+                  {' '}This machine is on{' '}
+                  {ipTargets.map((subnet) => (
+                    <button
+                      key={subnet}
+                      type="button"
+                      className="mr-1 underline decoration-dotted"
+                      onClick={() => setIpSubnet(subnet)}
+                    >
+                      {subnet}
+                    </button>
+                  ))}
+                </>
+              )}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1">

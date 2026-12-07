@@ -197,3 +197,89 @@ test('telnet: a password rejected after the username is reported as an auth erro
     await device.close();
   }
 });
+
+/**
+ * Reported: telnet still says the username and password are wrong. One cause is a
+ * device that only accepts a bare CR: it drops every line sent with CR LF and asks
+ * again, and the repeated prompt used to be read as a rejection of the credential.
+ */
+test('telnet: a device that only accepts a bare CR still logs in, once', async () => {
+  /**
+   * A device that silently drops every line sent with CR LF.
+   *
+   * This is the mechanical cause behind "the credentials are correct and telnet still
+   * refuses them": the line never arrives, the device says nothing at all, and a client
+   * that only sends CR LF waits for ever. The fixture is written here rather than added
+   * to the shared mock because it is deliberately *silent* — that silence is the case
+   * being tested.
+   */
+  const net = require('node:net');
+  const received = [];
+  const server = net.createServer((socket) => {
+    let pending = '';
+    let stage = 'user';
+    socket.write('\r\nUser Access Verification\r\n\r\nUsername: ');
+    socket.on('data', (chunk) => {
+      pending += chunk.toString('latin1').replace(/\u00ff./g, '');
+      for (;;) {
+        const terminator = pending.search(/\r\n|\n|\r/);
+        if (terminator === -1) break;
+        const ending = pending.slice(terminator, terminator + 2) === '\r\n' ? '\r\n' : pending[terminator];
+        const line = pending.slice(0, terminator).trim();
+        pending = pending.slice(terminator + (ending === '\r\n' ? 2 : 1));
+        // The device only speaks bare CR; everything else is dropped without a word.
+        if (ending !== '\r' || !line) continue;
+        received.push(line);
+        if (stage === 'user') {
+          stage = 'password';
+          socket.write('\r\nPassword: ');
+        } else {
+          stage = 'prompt';
+          socket.write('\r\nSwitch>');
+        }
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: '127.0.0.1',
+      port,
+      username: 'admin',
+      password: 'switch-pass',
+      readyTimeoutMs: 8000,
+    });
+    // The credentials did arrive, in the ending the device accepts.
+    assert.deepEqual(received, ['admin', 'switch-pass']);
+    session.close();
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('telnet: the account is still reported as rejected when it really is wrong', async () => {
+  const device = await startTelnetSwitch({ username: 'admin', password: 'switch-pass' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: 'someone-else',
+        password: 'switch-pass',
+        readyTimeoutMs: 8000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'auth');
+        // The device's own words are part of the message; that is what an operator
+        // compares against the switch configuration.
+        assert.match(error.message, /Login invalid/i);
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});

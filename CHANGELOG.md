@@ -5,6 +5,31 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Sixth review: a telnet login that adapts to the device, and one read that also finds the addresses
+
+- **Telnet refuses correct credentials — the mechanical causes are handled.** A device
+  that only accepts a bare CR used to drop every line sent with CR LF and ask again; a
+  client that read the repeated prompt as a rejection reported "wrong username or
+  password" for a correct account. The login now recognises being asked the same thing
+  again, retries once with the other line ending, remembers the ending that worked for
+  that host, and sends every later command with it. A device that stays completely
+  silent is reported as silent — not as a bad password — because that is a different
+  thing to fix.
+- **The rejection message carries the device's own words** (`% Login invalid`,
+  `% Bad secrets`) instead of a generic sentence, and names the usual cause on Cisco
+  images (line vty credentials rather than a local user).
+- **Prompts are matched as lines, anywhere in the new text.** A `Username:` followed by
+  its own newline, or a prompt after a banner, no longer leaves the login unanswered.
+- **`Read device` finds the IP addresses itself.** The read already collects the
+  forwarding table, and that is what ties an address to a port, so the second source
+  (the switch's ARP table over SNMP, or a sweep of the subnet) now runs as part of the
+  read. The address behind each port is printed under its number on the port map, listed
+  in the port details, and counted in the read's own summary. A failed address pass is
+  reported in a sentence and never fails the read.
+- **The separate "IP address per port" button is gone** from the ports page. The choice
+  of method and the subnet now live in the switch's *SNMP and FTP* card, next to the
+  community string they depend on.
+
 ### Fifth review: a telnet login that survives odd prompts, IP per port, and a download that uses the line
 
 - **Telnet login is read from the device's own answers.** Each step now reads only the
