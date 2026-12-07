@@ -903,7 +903,10 @@ export class SwitchManagerService {
     try {
       session = (
         await openTransport(
-          { ...credentials.target, hostKey: credentials.hostKey },
+          // The enable secret goes in here rather than only into the runner: on telnet
+          // the login handshake is the single reader of the stream, so the `enable`
+          // step happens there and the prompt it lands on is a fact, not a race.
+          { ...credentials.target, hostKey: credentials.hostKey, enableSecret: credentials.enableSecret },
           { allowFirstUse, readyTimeoutMs: 15_000 },
         )
       ).session;
@@ -2068,6 +2071,7 @@ export class SwitchManagerService {
           hostKey: credentials.host_key_base64
             ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 }
             : null,
+          enableSecret: enableSecretOf(credentials),
         },
         { allowFirstUse },
       )

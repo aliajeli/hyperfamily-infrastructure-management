@@ -415,19 +415,28 @@ export async function runInShell(
       // command's output, which is worse than a timeout because it looks correct.
       if (!echoed) {
         primed += chunk;
-        // The echo arrives as the command followed by CR/LF (and possibly split
-        // across chunks), so it is matched tolerantly rather than by exact suffix.
+        /**
+         * The echo arrives as the command followed by CR/LF, and it is matched
+         * anywhere in the buffer — not only as a suffix.
+         *
+         * Reported (telnet review, same defect in shell mode): a device that echoes
+         * the command and starts printing the answer in the same read left the wait
+         * "still priming", so the answer was thrown away and the command timed out.
+         * Text after the echo belongs to this command's answer and is kept.
+         */
         const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (!new RegExp(escaped + '[\\s]*$').test(primed)) {
+        const echo = new RegExp(escaped + '[\\s]*').exec(primed);
+        if (!echo) {
           // A pager left over from an earlier command still has to be advanced, or
           // the echo of this command lands inside it and is never seen.
           answerPager(primed);
           return;
         }
         echoed = true;
-        // Everything before the echo belongs to the previous command.
-        output = '';
-        return;
+        // Everything before the echo belongs to the previous command; everything
+        // after it is already this answer.
+        output = primed.slice(echo.index + echo[0].length);
+        if (!output.trim()) return;
       }
       output += chunk;
       answerPager(output);

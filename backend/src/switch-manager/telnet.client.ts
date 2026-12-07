@@ -43,6 +43,17 @@ export type TelnetOptions = {
   username: string;
   password: string;
   readyTimeoutMs?: number;
+  /**
+   * The privileged-mode secret.
+   *
+   * Supplied here — not by the caller after the session opens — because telnet has
+   * one stream and one reader: the login handshake is the only place where the order
+   * of what the device said is guaranteed. Doing the `enable` step inside the same
+   * state machine is what makes "the prompt after enable is `#`" a fact rather than a
+   * race between two writers on one socket. A caller that asks again later
+   * (`enterEnableMode`) sees `#` already and does nothing.
+   */
+  enableSecret?: string;
 };
 
 export type TelnetSession = {
@@ -51,6 +62,12 @@ export type TelnetSession = {
   close(): void;
   /** True once a prompt ending in `#` was seen, i.e. the device is privileged. */
   privileged: boolean;
+  /**
+   * What the login handshake did about privileged mode. The runner reads this so it
+   * never asks for `enable` a second time — a second wrong secret is how an account
+   * gets locked on firmware that counts attempts.
+   */
+  privilege: { connected: boolean; enableAttempted: boolean; output: string };
   /** Everything the device said during login and the last command, for diagnostics. */
   transcript(): string;
 };
@@ -147,6 +164,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     let loggedIn = false;
     let sentUser = false;
     let sentPassword = false;
+    let sentEnable = false;
+    let sentEnableSecret = false;
+    /** What the device said around the enable step, for the caller's diagnostics. */
+    let enableOutput = '';
+    /** The device refused the privileged secret; it is not retried. */
+    let enableRejected = false;
     let privileged = false;
     let settled = false;
 
@@ -188,8 +211,48 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       if (!loggedIn) answerLogin();
     };
 
+    /**
+     * Drive the login, then the enable step, from the device's own prompts.
+     *
+     * Every branch is a prompt the device printed, so the sequence cannot depend on
+     * timing: `Username:` → user, `Password:` → password, `Switch>` → `enable`,
+     * `Password:` → the enable secret, `Switch#` → privileged. The session only
+     * resolves once it is at a prompt, and that prompt decides `privileged`.
+     */
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(buildSession());
+    };
+
     const answerLogin = () => {
       const tail = raw.slice(-400);
+      const rejected = /% ?(bad secrets?|access denied|login invalid|authentication failed)/i.test(tail);
+      /**
+       * A rejection means different things depending on where it happened.
+       *
+       * During login it is a credential problem, and the connection fails with the
+       * device's own words. During the `enable` step it is *not*: the credentials were
+       * fine and only the privileged secret was wrong, so the session is opened
+       * unprivileged and the caller reports "the switch would not enter privileged
+       * mode" — which is the message an operator can act on, and the one the change
+       * paths already produce.
+       */
+      if (rejected && !sentEnableSecret) {
+        fail(new TelnetError('The device rejected the stored username or password.', 'auth'));
+        return;
+      }
+      if (rejected && sentEnableSecret) {
+        // The device is back at its enable prompt. Asking again with the same secret
+        // would only burn another attempt, so the session opens unprivileged and the
+        // caller says why.
+        enableRejected = true;
+        enableOutput = raw.slice(-400);
+        loggedIn = true;
+        settle();
+        return;
+      }
       if (!sentUser && LOGIN_PROMPT.test(tail)) {
         sentUser = true;
         socket.write(options.username + '\r\n');
@@ -200,45 +263,44 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         socket.write(options.password + '\r\n');
         return;
       }
-      if (sentPassword) {
-        if (/login invalid|authentication failed|% ?bad passwords?|access denied/i.test(tail)) {
-          fail(new TelnetError('The device rejected the stored username or password.', 'auth'));
-          return;
-        }
-        if (PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail)) {
-          loggedIn = true;
-          privileged = /#\s*$/.test(tail);
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            resolve(buildSession());
-          }
-          return;
-        }
+      if (sentUser && sentPassword && sentEnable && !sentEnableSecret && PASSWORD_PROMPT.test(tail)) {
+        sentEnableSecret = true;
+        socket.write((options.enableSecret ?? '') + '\r\n');
+        return;
       }
-      // A device with no login at all: it is already at a prompt.
-      if (!sentUser && PROMPT.test(tail) && !LOGIN_PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail)) {
-        loggedIn = true;
-        privileged = /#\s*$/.test(tail);
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(buildSession());
-        }
+      const atPrompt = PROMPT.test(tail) && !PASSWORD_PROMPT.test(tail) && !LOGIN_PROMPT.test(tail);
+      if (!atPrompt) return;
+      privileged = /#\s*$/.test(tail);
+      if (!privileged && !sentEnable && !enableRejected && options.enableSecret) {
+        // At `Switch>` with a secret to give: ask for privileged mode now, while this
+        // is the only reader of the stream.
+        sentEnable = true;
+        socket.write('enable\r\n');
+        return;
       }
+      loggedIn = true;
+      settle();
     };
+
+    /** Diagnostics with the secrets masked, at the one point they leave the module. */
+    const redact = (text: string) =>
+      [options.password, options.enableSecret ?? '']
+        .filter(Boolean)
+        .reduce((masked, secret) => masked.split(secret).join('********'), text);
 
     const buildSession = (): TelnetSession => ({
       privileged,
-      /**
-       * Diagnostics, with the password masked. A telnet device with echo on prints
-       * back what the client typed, so the password would otherwise end up in a
-       * transcript that is shown to an operator and written to a log.
-       */
-      transcript: () => {
-        const tail = raw.slice(-4000);
-        return options.password ? tail.split(options.password).join('********') : tail;
+      privilege: {
+        connected: privileged,
+        enableAttempted: sentEnable,
+        output: redact(enableOutput || raw.slice(-400)),
       },
+      /**
+       * Diagnostics, with the secrets masked. A telnet device with echo on prints back
+       * everything the client typed, so they would otherwise end up in a transcript
+       * that is shown to an operator and written to a log.
+       */
+      transcript: () => redact(raw.slice(-4000)),
       exec: (command, timeoutMs = 20_000) =>
         execOnStream((data) => socket.write(data), execTextHandlers, command, timeoutMs),
       shell: async (columns) => {
@@ -372,22 +434,35 @@ function execOnStream(
       output = '';
     }, 2500);
     const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    /**
+     * The echo is searched for *anywhere* in what has arrived, not only at its end.
+     *
+     * A device may print the echo and the first lines of the answer in one chunk
+     * (`show vlan brief\r\nVLAN Name …`). Requiring the echo to be the last thing in
+     * the buffer made that chunk look like "still priming", so the wait never ended
+     * and the answer was lost — which is exactly the flake this test caught. The text
+     * after the echo belongs to the answer and is kept.
+     */
     const onData = (text: string) => {
+      // One append per chunk: the priming branch already added it, and appending it a
+      // second time duplicated the answer's first chunk.
       if (!echoed) {
         output += text;
-        if (new RegExp(escaped + '\\s*$').test(output)) {
-          echoed = true;
-          output = '';
-        }
-        return;
+        const echo = new RegExp(escaped + '[\\s]*').exec(output);
+        if (!echo) return;
+        echoed = true;
+        output = output.slice(echo.index + echo[0].length);
+      } else {
+        output += text;
       }
-      output += text;
-      if (settling) {
-        // Nothing counts until the device has printed a whole line since the
-        // command was written.
-        if (!/[\r\n]/.test(output)) return;
-        settling = false;
-      }
+      /**
+       * `settling` only skips a *bare* prompt (no newline before it) once. The answer
+       * itself is `line`, `line`, `prompt` — so a rule that waited for a newline
+       * *and then* rejected the prompt on the same chunk swallowed the whole answer
+       * and the wait ran to its timeout. Each chunk is judged on its own tail.
+       */
+      if (settling && !/[\r\n]/.test(output)) return;
+      settling = false;
       if (PROMPT.test(output) && output.trim()) finish();
     };
     handlers.add(onData);

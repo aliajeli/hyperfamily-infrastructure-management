@@ -78,6 +78,10 @@ test('telnet: the runner enters privileged mode with the enable secret', async (
       username: 'admin',
       password: 'switch-pass',
       hostKey: null,
+      // The secret is handed to the login handshake: on telnet that handshake is the
+      // only reader of the stream, so `enable` happens there and the prompt it lands
+      // on is the device's own answer rather than a race.
+      enableSecret: 'enable-secret',
     });
     assert.equal(protocol, 'telnet');
     const runner = await openDeviceRunner(session, 'shell', undefined, {
@@ -113,6 +117,7 @@ test('telnet: a wrong enable secret leaves the session unprivileged', async () =
       username: 'admin',
       password: 'switch-pass',
       hostKey: null,
+      enableSecret: 'wrong-secret',
     });
     const runner = await openDeviceRunner(session, 'shell', undefined, { enableSecret: 'wrong-secret' });
     assert.equal(runner.privileged, false);
