@@ -22,6 +22,12 @@ export type CliSession = {
    * this from `enterEnableMode` instead, so the runner asks one thing of both.
    */
   privilegedOnConnect?: boolean;
+  /**
+   * Telnet only: what the login handshake did about privileged mode. Present means
+   * "the enable step already happened (or was already unnecessary) during login", so
+   * the runner must not repeat it.
+   */
+  privilege?: { connected: boolean; enableAttempted: boolean; output: string };
   /** Telnet only: the last few kilobytes of the device's own words. */
   transcript?: () => string;
 };
@@ -34,6 +40,11 @@ export type StoredTransport = {
   username: string;
   password: string;
   hostKey: HostKey | null;
+  /**
+   * The privileged-mode secret. Telnet uses it during login (it is the only reader
+   * of that stream); SSH is asked for it by the runner instead.
+   */
+  enableSecret?: string;
 };
 
 export type OpenedTransport = {
@@ -60,6 +71,7 @@ export async function openTransport(
       port: target.port || DEFAULT_PORTS.telnet,
       username: target.username,
       password: target.password,
+      enableSecret: target.enableSecret,
       readyTimeoutMs: options.readyTimeoutMs,
     });
     return {
@@ -70,6 +82,7 @@ export async function openTransport(
         shell: (columns, rows) => session.shell(columns, rows),
         close: () => session.close(),
         privilegedOnConnect: session.privileged,
+        privilege: session.privilege,
         transcript: () => session.transcript(),
       },
     };

@@ -100,6 +100,37 @@ export async function openDeviceRunner(
    */
   const startShell = async (): Promise<DeviceRunner> => {
     const channel = await openShell();
+    /**
+     * Telnet has already done the `enable` step.
+     *
+     * On telnet the login handshake is the only reader of the stream, so the secret is
+     * given there and the prompt it lands on is the device's own answer. Asking again
+     * here would either be a no-op or, worse, spend a second attempt on a secret the
+     * device has already refused. The session says so through `privilege`; SSH has no
+     * such field and keeps the old path exactly.
+     */
+    const telnetPrivilege = (session as unknown as {
+      privilege?: { connected: boolean; enableAttempted: boolean; output: string };
+    }).privilege;
+    if (telnetPrivilege?.enableAttempted || telnetPrivilege?.connected) {
+      const exec = (command: string, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs);
+      if (telnetPrivilege.connected) {
+        for (const command of options.prepareCommands ?? []) {
+          await exec(command, 8_000).catch(() => null);
+        }
+      }
+      return {
+        mode: 'shell',
+        privileged: telnetPrivilege.connected,
+        enableOutput: redactSecret(telnetPrivilege.output, options.enableSecret ?? ''),
+        verification: 'prompt',
+        exec,
+        close: () => {
+          channel.close();
+          session.close();
+        },
+      };
+    }
     // A terminal CLI can hold its prompt until it sees a newline; one empty line
     // gets the banner and the first prompt out without running anything.
     const { entered, output } = await enterEnableMode(channel, options.enableSecret ?? '', /#\s*$/, 12_000);

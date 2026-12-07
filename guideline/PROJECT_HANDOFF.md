@@ -1228,11 +1228,24 @@ Terminal; the terminal must not open on the switch page.
   so the probe, both change paths (`openStoredSession`) and the terminal never branch on
   protocol. Telnet sessions expose `privilegedOnConnect` and a masked `transcript()`.
 - `telnet.client.ts` implements IAC negotiation (WILL/DO answered, unsupported options
-  refused), `Username:`/`Password:` login, command collection up to the CLI prompt (with
-  a 1.5 s echo fallback for a server with echo off), and masks the password in every
-  transcript. `enterEnableMode` is transport-agnostic and is used unchanged.
+  refused) and drives **login + `enable` in one state machine** — `Username:`,
+  `Password:`, `Switch>` → `enable`, `Password:` → the enable secret, `Switch#`. That is
+  deliberate: telnet has one stream and one reader, so doing the enable step there makes
+  the privileged prompt a fact instead of a race between two writers. The session reports
+  `privilege: { connected, enableAttempted, output }` and the runner (`device-session.ts`)
+  **skips `enterEnableMode` when telnet already did it**, so a refused secret is never
+  retried (account lockout). A wrong secret opens the session unprivileged; a wrong login
+  password fails the connection with the device's words.
+- Command framing (`execOnStream`) finds the echo *anywhere* in the buffer, not only as a
+  suffix — a device that echoes the command and prints the first answer line in one chunk
+  used to make the wait time out. There is a 2.5 s fallback for echo-off devices, a
+  `settling` guard for a prompt left over from the previous command, and the same
+  anywhere-in-buffer echo rule was applied to `runInShell` in `ssh.client.ts` (shell mode
+  had the identical defect).
 - Tests: `tests/telnet-transport.test.cjs` against `tests/support/mock-telnet-server.cjs`
-  (4 tests: login + command, rejected password, enable step order, wrong secret).
+  (5 tests: login + command, rejected password, enable step order, wrong secret, echo-off
+  device). The fixture answers an empty line with its prompt only when logged in and idle,
+  which is what a real device does.
 - SSH keeps host-key pinning; telnet has none, and the settings say so.
 
 **Port details and per-port addresses** (`switch-details/port-details.tsx`)
