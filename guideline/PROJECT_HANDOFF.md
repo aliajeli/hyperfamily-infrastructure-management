@@ -1166,35 +1166,41 @@ nothing; remove "run a command" from Settings; snippets must be global for the
 Terminal; the terminal must not open on the switch page.
 
 **The port drawing** (`theme/src/views/switch-details/switch-port-icon.tsx`)
-- The operator sent the vector file itself (an SVG: body, metal face, jack opening,
-  detail line and eight contact pins) after rejecting the first drawing. The paths are
-  used verbatim; only the fills are data-driven:
-  - **body** = the port's VLAN colour (`VLAN_COLORS`, the vector's own `#0EA5E9` first);
-  - **opening** = link state (`#16A34A` online — the vector's own green —, `#64748B`
-    offline, `#D97706` disabled, `#475569` unknown);
-  - **number** = the port, drawn outside the rotation.
-- `flipped` rotates the drawing 180° for the bottom row, so the bottom row is the same
-  socket upside down **while its number stays upright**.
-- Contact pins are full opacity only when the link is up.
-- Figma (`figma.com/design/M0qpq…`) never opened: it needs a signed-in session. The raw
-  SVG the operator pasted is the reference that was implemented.
+- The operator pasted the vector itself (body, metal face, jack opening, detail line,
+  eight contact pins). The paths are used verbatim; **only fills are data**:
+  - the **whole face** (body *and* the inner face path) is the port's VLAN colour —
+    the operator explicitly rejected a ring-only treatment;
+  - the **jack opening** is the link state: `#16A34A` online (the vector's green),
+    `#94A3B8` offline, `#D97706` disabled, `#64748B` unknown;
+  - **no text inside the SVG** — the operator wants the drawing untouched.
+- `flipped` rotates the drawing 180°. The operator reported that **both** vectors need
+  the flip relative to what was shown, so the correction is applied to the whole pair:
+  the **top row is rotated** (`flipped`) and the **bottom row keeps the drawing's own
+  orientation** — 180° + 180° = 0°. Swapping this is a two-word change in one call site
+  (`row(rows.top, true, …)` / `row(rows.bottom, false, …)`); it is driven by the
+  operator's eyes, not by anything guessable from the SVG.
+- Contact pins at full strength only when the link is up.
+- Figma (`figma.com/design/M0qpq…`) cannot be opened without a session; the pasted SVG
+  is the reference.
 
 **Port map** (`theme/src/views/switch-details/port-map.tsx`)
 - `splitRows()` puts odd numbers on the top row and even on the bottom, derived from
   the port number in the identifier — no model is hard-coded.
-- Exactly **two rows per group**, both a grid with the same number of tracks, sharing
-  the card's width (`repeat(columns, minmax(0,1fr))`) and sockets drawn at `width:100%`:
-  the map fits without any horizontal scroll, at 8, 24 or 48 ports.
-- The `odd`/`even` captions are gone at the operator's request; the rotated row says
-  which is which.
-- `buildPalette()` assigns a stable palette slot per VLAN in VLAN-id order;
-  `vlanColorOf()` paints the body. The VLAN id is in the tooltip, under the socket and
-  in the port details panel.
-- One click both selects and opens the port; Ctrl/Shift-click still extend the
-  selection and right-click still opens the actions menu.
-- **Right-click bug fixed in this rewrite:** the context menu was opened at `{x:0,y:0}`
-  because the socket passed a fixed point. It now forwards the real pointer position,
-  which is where the menu is drawn.
+- Exactly **two rows per group**, one grid, `repeat(columns, minmax(0,1fr))`, with a
+  **column gap of 6px** for the spacing between sockets (the gap is not repeated per
+  cell, so neighbours do not get double spacing).
+- `columnCountOf()` measures the widest row **across all groups**, so every group draws
+  its sockets at the same size — opening a different group never resizes the ports.
+- **One group open at a time** (`openKey`), the first group open by default.
+- The **number is outside the socket**: above the top row, below the bottom row.
+- A **VLAN key** above the map lists every VLAN as colour + number + port count.
+- **Speed is only in the details**, not on the map.
+- **View details is a pop-up** (`PortDetailsDialog`, same body as the old side panel).
+  It is opened by the context menu's "View details" and by a double-click on a socket.
+  The side panel is gone so the map gets the full card width.
+- The context menu records **which port it was raised on** (`menuSelection`): "View
+  details" used to show the first port of a Ctrl-built selection instead of the one
+  right-clicked. It also opens at the real pointer position (it was `{x:0,y:0}`).
 
 **Privileged mode** (`switch-manager.service.ts`)
 - `executePreview` and the new `applyVlanChange` both open the runner with

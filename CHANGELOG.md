@@ -12,18 +12,29 @@ with only the fills driven by data:
 
 | Part | Means |
 | --- | --- |
-| **body** | the port's **VLAN** — its palette colour |
-| **opening** (jack) | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
-| **number in the middle** | the **port number** |
+| **whole face** | the port's **VLAN** — its palette colour fills the body *and* the metal face |
+| **jack opening** | **online** (green), **offline** (slate), **disabled** (amber), **unknown** (dim) |
+| **number** | printed by the map, above the top row and below the bottom row — never inside the socket |
 
-The bottom row is the same socket turned **180°**, as on the hardware, and the number
-is drawn outside that rotation so it never reads upside down. The contact pins dim
-when the link is down.
+Refinements from the operator's review of the first attempt:
 
-The map is now exactly **two rows** that share the card's width — one grid track per
-column, sockets scaled by the grid — so 48 ports fit side by side and nothing has to
-be scrolled or panned. The odd/even row captions are gone; the drawing itself says
-which row is which.
+- both sockets are turned **180°** from the drawing as supplied — the top row carries
+  the rotation and the bottom row keeps the drawing's own orientation — which is the
+  orientation the operator confirmed in review; the number stays outside the rotation
+  so it is never upside down;
+- the socket carries **no text**, so the drawing stays the operator's drawing;
+- **speed is only in the details**, never on the map;
+- the **VLAN key at the top** lists every VLAN with its colour, its number and how many
+  ports are in it — a colour is only useful next to the number it stands for;
+- the sockets are spaced with a column gap, and the spacing belongs to the gap rather
+  than to each cell, so it does not double up between neighbours;
+- **one group open at a time**, the first one open by default, and every group drawn
+  with the same socket size: the column count is measured across all groups, so
+  opening a second group never changes the size of the ports in the first;
+- **View details is a pop-up**: it opens from the right-click menu (or a double-click)
+  and shows the same content as before in a modal, so the map keeps the full width it
+  needs for 48 ports. The menu now opens the details of the port it was raised on,
+  not of the first port in a Ctrl-built selection.
 
 ### The port map is the front panel
 
@@ -39,8 +50,8 @@ which row is which.
   so the colour does not move between reloads) applied to the socket body. The VLAN id
   is in the tooltip and in the port details panel — colour alone would be unreadable
   for anyone who cannot tell two hues apart.
-- **One click opens the port**, not two. Ctrl-click still adds to the selection,
-  Shift-click extends it, right-click still opens the actions.
+- **A click selects, a right-click opens the menu**, and the details are a pop-up from
+  that menu. Ctrl-click still adds to the selection and Shift-click extends it.
 - **All 48 ports are on screen side by side**, two rows, scaled from the card's width
   so the whole switch is visible without scrolling.
 

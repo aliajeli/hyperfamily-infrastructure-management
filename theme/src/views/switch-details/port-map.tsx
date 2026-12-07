@@ -10,10 +10,13 @@ import { NEUTRAL_RING, SwitchPortIcon, VLAN_COLORS, type PortLinkState } from '.
  * The port map is the front of the switch.
  *
  * Two rows and never more: odd numbers on the top row, even numbers on the bottom
- * row, each port drawn with the operator's own vector, the bottom row turned 180° so
- * the pins point the way they do on the hardware. The map must fit its card without
- * scrolling, so the sockets size themselves from the width they are given rather than
- * from a fixed pixel count — 48 ports, 24 + 24, always in view.
+ * row. The number is printed outside the socket — above it on the top row, below it
+ * on the bottom row — so it is upright on both rows while the sockets themselves are
+ * turned, which is the orientation the operator confirmed.
+ *
+ * Every group is drawn with the same socket width, measured once from the widest
+ * group, so opening a second group does not silently change the size of the ports in
+ * the first one.
  */
 
 export type PortGroup = {
@@ -31,7 +34,7 @@ export function groupKeyOf(name: string): string {
   return match ? match[1] : 'Ports';
 }
 
-/** A numeric label for a port, used as the number on the socket. */
+/** A numeric label for a port, used as the number next to a socket. */
 export function portLabelOf(name: string): string {
   const parts = name.split(/[/:]/);
   return parts[parts.length - 1] || name;
@@ -79,6 +82,14 @@ export function splitRows(entries: ManagedInterface[]): RowLayout {
   return { top, bottom };
 }
 
+/** The widest row of any group: the one that has to fit, and the one that sets the size. */
+export function columnCountOf(groups: PortGroup[]): number {
+  return groups.reduce((widest, group) => {
+    const rows = splitRows(group.entries);
+    return Math.max(widest, rows.top.length, rows.bottom.length);
+  }, 1);
+}
+
 /** The VLAN colour for a port, from its slot in the palette. */
 export function vlanColorOf(vlanId: number | null, palette: Record<number, number>): string | null {
   if (vlanId === null) return null;
@@ -102,7 +113,6 @@ export function portStateOf(entry: ManagedInterface): PortLinkState {
   return 'unknown';
 }
 
-/** The legend: the body is the VLAN, the opening is the state. */
 const legend: { state: PortLinkState; label: string }[] = [
   { state: 'up', label: 'Online' },
   { state: 'down', label: 'Offline' },
@@ -113,28 +123,36 @@ const legend: { state: PortLinkState; label: string }[] = [
 function PortSocket({
   entry,
   vlanColor,
-  macCount,
   selection,
   order,
   isSelected,
   flipped,
+  labelBelow,
   onSelect,
-  onOpen,
   onContextMenu,
 }: {
   entry: ManagedInterface;
   vlanColor: string | null;
-  macCount: number;
   selection: Selection;
   order: string[];
   isSelected: boolean;
   flipped: boolean;
+  /** The number goes under the socket on the bottom row and above it on the top row. */
+  labelBelow: boolean;
   onSelect: (selection: Selection) => void;
-  onOpen: () => void;
   onContextMenu: (event: React.MouseEvent, entry: ManagedInterface) => void;
 }) {
   const state = portStateOf(entry);
-  const speed = entry.speedMbps === null ? '' : entry.speedMbps >= 1000 ? `${entry.speedMbps / 1000}G` : `${entry.speedMbps}M`;
+  const label = (
+    <span
+      className={cn(
+        'block w-full truncate text-center font-mono text-[10px] leading-none',
+        state === 'up' ? 'text-success' : 'text-muted-foreground',
+      )}
+    >
+      {portLabelOf(entry.interfaceName)}
+    </span>
+  );
   return (
     <button
       type="button"
@@ -148,34 +166,31 @@ function PortSocket({
       title={[
         entry.interfaceName,
         entry.description || 'no description',
-        `VLAN ${entry.vlanId ?? '—'} (body colour)`,
+        `VLAN ${entry.vlanId ?? '—'}`,
         state === 'up' ? 'online' : state === 'disabled' ? 'administratively disabled' : state === 'down' ? 'offline' : 'state unknown',
         entry.speedMbps ? `${entry.speedMbps} Mbps` : 'speed auto',
-        entry.duplex || 'duplex auto',
-        entry.poeSupported ? `PoE ${entry.poeEnabled ? 'on' : 'off'}` : 'no PoE',
-        macCount ? `${macCount} MAC address${macCount === 1 ? '' : 'es'}` : 'no MAC address learned',
+        'Right-click for actions and details',
       ].join(' · ')}
-      className={cn('group flex min-w-0 flex-col items-center rounded transition-colors', isSelected && 'bg-primary/20 ring-1 ring-primary')}
-      // The number is drawn on the socket, so no caption competes with it; only the
-      // speed stays underneath, and only when the device reported one.
-      onClick={(event) => {
-        onSelect(clickSelection(selection, order, entry.interfaceName, event));
-        if (!event.ctrlKey && !event.metaKey && !event.shiftKey) onOpen();
-      }}
+      className={cn(
+        'group flex min-w-0 flex-col items-center gap-0.5 rounded transition-colors',
+        isSelected && 'bg-primary/20 ring-1 ring-primary',
+      )}
+      onClick={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
+      onDoubleClick={() => undefined}
       onContextMenu={(event) => {
         event.preventDefault();
         onSelect(contextSelection(selection, entry.interfaceName));
         onContextMenu(event, entry);
       }}
     >
+      {!labelBelow && label}
       <SwitchPortIcon
-        label={portLabelOf(entry.interfaceName)}
         state={state}
         vlanColor={vlanColor}
         flipped={flipped}
         title={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}`}
       />
-      {speed && <span className="w-full truncate text-center text-[8px] leading-none text-muted-foreground">{speed}</span>}
+      {labelBelow && label}
     </button>
   );
 }
@@ -183,19 +198,28 @@ function PortSocket({
 type Props = {
   interfaces: ManagedInterface[];
   selection: Selection;
-  /** Addresses learned per interface, from the forwarding table. */
-  macCounts?: Record<string, number>;
   onSelect: (selection: Selection) => void;
   onOpen: (entry: ManagedInterface) => void;
   onContextMenu: (entry: ManagedInterface, point: { x: number; y: number }) => void;
 };
 
-export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, onContextMenu }: Props) {
+export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu }: Props) {
+  void onOpen;
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const palette = useMemo(() => buildPalette(interfaces), [interfaces]);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const columns = useMemo(() => columnCountOf(groups), [groups]);
+  // One group at a time, as asked, and the first one starts open so the page is not
+  // a list of collapsed headers on a switch nobody has touched.
+  const [openKey, setOpenKey] = useState<string | null>(() => groups[0]?.key ?? null);
   const selected = useMemo(() => new Set(selection.selected), [selection.selected]);
+
+  const vlanLegend = useMemo(() => {
+    const ids = [...new Set(interfaces.map((entry) => entry.vlanId).filter((id): id is number => id !== null))].sort(
+      (left, right) => left - right,
+    );
+    return ids.map((id) => ({ id, color: vlanColorOf(id, palette) ?? NEUTRAL_RING }));
+  }, [interfaces, palette]);
 
   if (!interfaces.length) {
     return (
@@ -207,59 +231,76 @@ export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, on
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
           {legend.map((entry) => (
             <span key={entry.state} className="flex items-center gap-1.5">
-              <span className="size-5">
-                <SwitchPortIcon label="" state={entry.state} vlanColor={NEUTRAL_RING} />
+              <span className="size-4">
+                <SwitchPortIcon state={entry.state} vlanColor={NEUTRAL_RING} />
               </span>
               {entry.label}
             </span>
           ))}
-          <span className="flex items-center gap-1.5">
-            <span className="flex items-center gap-0.5">
-              {[0, 1, 2].map((slot) => (
-                <span key={slot} className="size-5">
-                  <SwitchPortIcon label="" state="down" vlanColor={VLAN_COLORS[slot]} />
-                </span>
-              ))}
-            </span>
-            body = VLAN
-          </span>
         </div>
         <span className="text-[11px] text-muted-foreground">
           {interfaces.length} ports · {groups.length} group{groups.length === 1 ? '' : 's'}
         </span>
       </div>
 
+      {/* The VLAN key: the colour is only useful if the number it stands for is
+          written next to it, and this is where an operator looks for it. */}
+      {vlanLegend.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded border border-border bg-secondary/20 px-2 py-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">VLAN</span>
+          {vlanLegend.map((vlan) => {
+            const ports = interfaces.filter((entry) => entry.vlanId === vlan.id).length;
+            return (
+              <span
+                key={vlan.id}
+                className="flex items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5"
+                title={`${ports} port${ports === 1 ? '' : 's'} in VLAN ${vlan.id}`}
+              >
+                <span className="size-2.5 rounded-sm" style={{ backgroundColor: vlan.color }} />
+                <span className="font-mono text-[10px] font-semibold">{vlan.id}</span>
+                <span className="text-[9px] text-muted-foreground">
+                  {ports} port{ports === 1 ? '' : 's'}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {groups.map((group) => {
-        const isCollapsed = collapsed[group.key] ?? false;
+        const isOpen = openKey === group.key;
         const connected = group.entries.filter((entry) => portStateOf(entry) === 'up').length;
         const rows = splitRows(group.entries);
-        const devices = group.entries.reduce((sum, entry) => sum + (macCounts?.[entry.interfaceName] ?? 0), 0);
-        // One track per column, shared by both rows, so a socket sits directly above
-        // the one it is paired with on the hardware.
-        const columns = Math.max(rows.top.length, rows.bottom.length) || 1;
-        const row = (entries: ManagedInterface[], flipped: boolean) => (
+        // The same tracks for every group and both rows: a port is always the same
+        // size, whichever group is open.
+        const row = (entries: ManagedInterface[], flipped: boolean, above: boolean) => (
           <div
-            className="grid w-full gap-x-0.5"
-            style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+            className="grid"
+            style={{
+              gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+              // Room between the sockets, not between the rows: with the numbers
+              // above and below, rows already have their own spacing.
+              columnGap: '6px',
+              rowGap: 0,
+            }}
           >
             {entries.map((entry) => (
               <PortSocket
                 key={entry.id}
                 entry={entry}
                 vlanColor={vlanColorOf(entry.vlanId, palette)}
-                macCount={macCounts?.[entry.interfaceName] ?? 0}
                 selection={selection}
                 order={order}
                 isSelected={selected.has(entry.interfaceName)}
                 flipped={flipped}
+                labelBelow={!above}
                 onSelect={onSelect}
-                onOpen={() => onOpen(entry)}
-                onContextMenu={(_, target) => onContextMenu(target, { x: 0, y: 0 })}
+                onContextMenu={(event, target) => onContextMenu(target, { x: event.clientX, y: event.clientY })}
               />
             ))}
           </div>
@@ -268,40 +309,39 @@ export function PortMap({ interfaces, selection, macCounts, onSelect, onOpen, on
           <div key={group.key} className="rounded-lg border border-border bg-secondary/10">
             <button
               type="button"
+              aria-expanded={isOpen}
               className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent/30"
-              onClick={() => setCollapsed((current) => ({ ...current, [group.key]: !isCollapsed }))}
+              onClick={() => setOpenKey(isOpen ? null : group.key)}
             >
               <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold">
-                {isCollapsed ? <IconChevronRight className="size-3.5" /> : <IconChevronDown className="size-3.5" />}
+                {isOpen ? <IconChevronDown className="size-3.5" /> : <IconChevronRight className="size-3.5" />}
                 <IconStack2 className="size-3.5 text-primary" />
                 <span className="truncate font-mono">{group.label}</span>
               </span>
               <span className="shrink-0 text-[10px] text-muted-foreground">
                 {connected}/{group.entries.length} online
-                {devices ? ` · ${devices} devices` : ''}
               </span>
             </button>
 
-            {!isCollapsed && (
-              // No horizontal scroll: the sockets share the card's width, so the whole
-              // switch is visible at once on any screen. The 160-unit viewBox keeps
-              // them sharp at every size.
+            {isOpen && (
               <div className="w-full px-2 pb-2 pt-1">
-                <div className="flex flex-col gap-y-1">
-                  {row(rows.top, false)}
-                  {row(rows.bottom, true)}
-                </div>
+                {/*
+                  Both sockets are turned 180° from the drawing as supplied: the top
+                  row is the rotated one and the bottom row keeps the drawing's own
+                  orientation (180° + 180° = 0°). That is what the operator reported
+                  as correct, so it is not a guess.
+                */}
+                {row(rows.top, true, true)}
+                {row(rows.bottom, false, false)}
               </div>
             )}
           </div>
         );
       })}
       <p className="text-[10px] text-muted-foreground">
-        Odd ports are the top row and even ports the bottom row, drawn as on the switch: the bottom row is the same
-        socket turned 180°. The <span className="text-foreground">body</span> is the port&apos;s VLAN, the{' '}
-        <span className="text-foreground">opening</span> is whether the port is online, and the{' '}
-        <span className="text-foreground">number</span> is the port. Click once to open it · Ctrl-click to add ·
-        Shift-click for a range · right-click for actions.
+        The socket is the port; its colour is the port&apos;s VLAN (see the key above) and its opening is whether the
+        port is online. The number is above the top row and below the bottom row. Click to select · Ctrl-click to add ·
+        Shift-click for a range · right-click for actions and <span className="text-foreground">View details</span>.
       </p>
     </div>
   );
