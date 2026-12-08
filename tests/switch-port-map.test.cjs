@@ -4,13 +4,15 @@
  *
  * Reported (round 17): the map had to become professional and legible, showing the
  * status, the port number, the VLAN and the IP of every port. That is a claim about
- * *rendered output*, so it is tested against the real module: it is transpiled with the
- * project's TypeScript and rendered with `react-dom/server`, and the assertions are
+ * *rendered output*, so it is tested against the real module: `port-map.tsx` is bundled
+ * from source with esbuild and rendered with `react-dom/server`, and the assertions are
  * made on the markup the browser would receive.
  *
- * The map is React with hooks, so `useState` is satisfied by React's own server
- * dispatcher. Nothing here re-implements the component; a layout that loses a field is
- * exactly what these tests exist to catch.
+ * Nothing here re-implements the component; a layout that loses a field is exactly what
+ * these tests exist to catch. Three packages the map imports are installed only under
+ * `theme/` — `clsx`, `tailwind-merge` and the Tabler icons — so they are replaced by the
+ * stubs in `tests/support/`; none of them contributes a fact that is asserted on, and
+ * replacing them is what lets this run in the backend test job (`npm ci` at the root).
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,19 +20,35 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 
 /**
- * The bundle is written inside `theme/node_modules`, not `/tmp`.
+ * The bundle is written inside `node_modules`, not `/tmp`.
  *
  * The component's own `require('react')` is resolved by Node from the file's location,
- * so a bundle in `/tmp` cannot see the theme's React. A directory under
- * `theme/node_modules` resolves upward to the very install the browser build uses, and
- * it is already outside version control.
+ * so a bundle in `/tmp` cannot see a React install. A directory under `node_modules`
+ * resolves upward to the root install and is already outside version control.
  */
-const directory = mkdtempSync(join(__dirname, '..', 'theme', 'node_modules', '.hf-port-map-'));
+const directory = mkdtempSync(join(__dirname, '..', 'node_modules', '.hf-port-map-'));
 test.after(() => rmSync(directory, { recursive: true, force: true }));
 
-// React and esbuild are installed under `theme/`, which is the package that renders
-// this component; requiring them from here would look in the root and not find them.
-const themeModules = (name) => require(join(__dirname, '..', 'theme', 'node_modules', name));
+/**
+ * React and esbuild: the root install first, then the theme's.
+ *
+ * The order matters, not just the presence. CI runs `npm ci` at the root only — the
+ * theme is installed by `theme:install`, which the unit-test job does not run — and the
+ * bundle is written under `node_modules`, so it resolves React from the root. The test
+ * must therefore render with the *same* copy: two Reacts in one render gives
+ * `Cannot read properties of null (reading 'useState')`, because the hooks dispatcher of
+ * one copy is not the other's.
+ */
+const themeModules = (name) => {
+  for (const base of [join(__dirname, '..', 'node_modules'), join(__dirname, '..', 'theme', 'node_modules')]) {
+    try {
+      return require(join(base, name));
+    } catch {
+      /* try the next install */
+    }
+  }
+  throw new Error(`Cannot find ${name} in either install`);
+};
 const esbuild = themeModules('esbuild');
 const React = themeModules('react');
 const { renderToStaticMarkup } = themeModules('react-dom/server');
@@ -43,25 +61,62 @@ const { renderToStaticMarkup } = themeModules('react-dom/server');
  * `src`; React is left external so the test renders with the same copy as the markup
  * functions.
  */
-function loadPortMap() {
+async function bundle(options) {
+  // `buildSync` refuses plugins, and the stubs are a plugin, so the async API is used
+  // throughout. The test file awaits at module load; Node's test runner allows it.
+  await esbuild.build(options);
+}
+
+/** Wait for the async bundle before a test renders anything. */
+async function loadPortMap() {
   const outfile = join(directory, 'port-map.cjs');
-  esbuild.buildSync({
+  await bundle({
     entryPoints: [join(__dirname, '..', 'theme', 'src', 'views', 'switch-details', 'port-map.tsx')],
     bundle: true,
     format: 'cjs',
     platform: 'node',
     outfile,
     jsx: 'automatic',
-    // Everything resolves from the theme's own install, which is the copy the browser
-    // build uses; only the two React entry points are left to the test's own copy.
+    /**
+     * React stays external (the test's own copy is used), and the three theme-only
+     * packages are replaced by stubs: `clsx`, `tailwind-merge` and the Tabler icons are
+     * installed only under `theme/`, and none of them contributes a fact the assertions
+     * look for. Everything else — including the view's own modules — is bundled from
+     * source, so the test still exercises the real component.
+     */
     external: ['react', 'react/jsx-runtime'],
+    plugins: [
+      {
+        name: 'theme-only-stubs',
+        setup(build) {
+          const stubs = {
+            clsx: join(__dirname, 'support', 'stub-clsx.cjs'),
+            'tailwind-merge': join(__dirname, 'support', 'stub-tailwind-merge.cjs'),
+            '@tabler/icons-react': join(__dirname, 'support', 'stub-tabler-icons.cjs'),
+          };
+          build.onResolve({ filter: /^(clsx|tailwind-merge|@tabler\/icons-react)$/ }, (args) => ({
+            path: stubs[args.path],
+          }));
+        },
+      },
+    ],
     alias: { '@': join(__dirname, '..', 'theme', 'src') },
     logLevel: 'silent',
   });
   return require(outfile);
 }
 
-const map = loadPortMap();
+const portMapReady = loadPortMap();
+let map;
+void portMapReady.then((loaded) => {
+  map = loaded;
+});
+
+/** Wait for the bundle before a test renders anything. */
+const whenReady = async () => {
+  if (!map) map = await portMapReady;
+  return map;
+};
 
 /** One port, with everything the map is supposed to show. */
 const port = (name, overrides = {}) => ({
@@ -86,9 +141,10 @@ const port = (name, overrides = {}) => ({
 
 const emptySelection = { selected: [], anchor: null };
 
-function render(interfaces) {
+async function render(interfaces) {
+  const loaded = await whenReady();
   return renderToStaticMarkup(
-    React.createElement(map.PortMap, {
+    React.createElement(loaded.PortMap, {
       interfaces,
       selection: emptySelection,
       onSelect: () => undefined,
@@ -98,8 +154,8 @@ function render(interfaces) {
   );
 }
 
-test('a port card carries the number, its VLAN, its state and its address', () => {
-  const markup = render([port('Gi0/7', { vlanId: 30, addresses: [{ ip: '192.168.30.64', mac: 'aa:bb:cc:dd:ee:ff', vlanId: 30, method: 'snmp', source: 'arp', label: '', lastSeenAt: '' }] })]);
+test('a port card carries the number, its VLAN, its state and its address', async () => {
+  const markup = await render([port('Gi0/7', { vlanId: 30, addresses: [{ ip: '192.168.30.64', mac: 'aa:bb:cc:dd:ee:ff', vlanId: 30, method: 'snmp', source: 'arp', label: '', lastSeenAt: '' }] })]);
 
   // The number is printed as the port number, not as the whole interface name.
   assert.match(markup, />7</);
@@ -111,14 +167,14 @@ test('a port card carries the number, its VLAN, its state and its address', () =
   assert.match(markup, /data-ip="192\.168\.30\.64"/);
 });
 
-test('a port with no address says so instead of showing an empty line', () => {
-  const markup = render([port('Gi0/7', { vlanId: 30 })]);
+test('a port with no address says so instead of showing an empty line', async () => {
+  const markup = await render([port('Gi0/7', { vlanId: 30 })]);
   assert.match(markup, /no address/);
   assert.match(markup, /data-ip=""/);
 });
 
-test('an address that came from the camera inventory is labelled as such', () => {
-  const markup = render([
+test('an address that came from the camera inventory is labelled as such', async () => {
+  const markup = await render([
     port('Gi0/9', {
       vlanId: 30,
       addresses: [{ ip: '192.168.30.90', mac: 'camera:192.168.30.90', vlanId: 30, method: 'snmp', source: 'camera', label: 'Front door', lastSeenAt: '' }],
@@ -128,14 +184,14 @@ test('an address that came from the camera inventory is labelled as such', () =>
   assert.match(markup, /camera/);
 });
 
-test('a disabled port is marked disabled, and says so in words as well as colour', () => {
-  const markup = render([port('Gi0/2', { adminStatus: 'down', operStatus: 'down' })]);
+test('a disabled port is marked disabled, and says so in words as well as colour', async () => {
+  const markup = await render([port('Gi0/2', { adminStatus: 'down', operStatus: 'down' })]);
   assert.match(markup, /data-state="disabled"/);
   assert.match(markup, /Disabled/);
 });
 
-test('the physical row order is kept: odd numbers above, even below', () => {
-  const markup = render([
+test('the physical row order is kept: odd numbers above, even below', async () => {
+  const markup = await render([
     port('Gi0/1', { vlanId: 10 }),
     port('Gi0/2', { vlanId: 10 }),
     port('Gi0/3', { vlanId: 20 }),
@@ -146,8 +202,8 @@ test('the physical row order is kept: odd numbers above, even below', () => {
   assert.deepEqual([...order].sort((left, right) => left - right), order, 'odd row first, then even');
 });
 
-test('the summary counts the ports and how many have an address', () => {
-  const markup = render([
+test('the summary counts the ports and how many have an address', async () => {
+  const markup = await render([
     port('Gi0/1', { addresses: [{ ip: '10.0.0.1', mac: 'aa:bb:cc:dd:ee:01', vlanId: 10, method: 'snmp', source: 'arp', label: '', lastSeenAt: '' }] }),
     port('Gi0/2'),
     port('Gi0/3'),
@@ -184,7 +240,7 @@ const { primaryAddressOf, addressLine } = loadAddressModule();
 const learned = (ip, source = 'arp') => [{ ip, mac: 'aa:bb:cc:dd:ee:ff', vlanId: 10, method: 'snmp', source, label: '', lastSeenAt: '' }];
 const binding = (ipAddress, source = 'snmp') => ({ mac: 'aa:bb:cc:dd:ee:ff', ipAddress, vlanId: 10, interfaceName: 'Gi0/1', method: 'snmp', source, label: '', lastSeenAt: '' });
 
-test('an address the read learned is printed with where it came from', () => {
+test('an address the read learned is printed with where it came from', async () => {
   assert.deepEqual(primaryAddressOf({ manual: null, addresses: learned('192.168.10.21') }), {
     ip: '192.168.10.21',
     source: 'arp',
@@ -193,18 +249,18 @@ test('an address the read learned is printed with where it came from', () => {
   assert.equal(addressLine({ manual: null, addresses: learned('192.168.10.21') }), '192.168.10.21 · ARP');
 });
 
-test('a stored binding answers when the interface row has no address', () => {
+test('a stored binding answers when the interface row has no address', async () => {
   assert.equal(addressLine({ manual: null, addresses: [] }, [binding('192.168.10.30', 'camera')]), '192.168.10.30 · camera');
 });
 
-test('a typed address wins over an observed one, and says it was typed', () => {
+test('a typed address wins over an observed one, and says it was typed', async () => {
   assert.equal(
     addressLine({ manual: { port_number: 1, name: '', ip_address: '10.9.9.9', details: '' }, addresses: learned('192.168.10.21') }),
     '10.9.9.9 · typed',
   );
 });
 
-test('no address at all prints a dash, never an invented one', () => {
+test('no address at all prints a dash, never an invented one', async () => {
   assert.equal(primaryAddressOf({ manual: null, addresses: [] }), null);
   assert.equal(addressLine({ manual: null, addresses: [] }), '—');
 });

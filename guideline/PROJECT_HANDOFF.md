@@ -1462,9 +1462,19 @@ palette constants moved to `port-palette.ts`) — the operator permitted it. The
 order (odd above, even below, one group open) is unchanged.
 
 Tests: new `tests/switch-port-map.test.cjs` (**10**) bundles the real `port-map.tsx` with
-the theme's esbuild and renders it with `react-dom/server`, asserting on the markup — a
-lost field is exactly what it catches. It builds into `theme/node_modules/.hf-port-map-*`
-so the bundle resolves the theme's React, and it is part of `npm run test:unit`.
+esbuild and renders it with `react-dom/server`, asserting on the markup — a lost field is
+exactly what it catches. It is part of `npm run test:unit`.
+
+Two traps this test cost a CI run to learn:
+
+- The bundle is written into `node_modules/.hf-port-map-*` and **root React is used by
+  both** the bundle and the renderer. Rendering with the theme's React while the bundle
+  resolved the root's gives `Cannot read properties of null (reading 'useState')`.
+- `clsx`, `tailwind-merge` and `@tabler/icons-react` are **theme-only installs**; CI runs
+  `npm ci` at the root and never installs the theme, so the test replaces them with
+  `tests/support/stub-{clsx,tailwind-merge,tabler-icons}.cjs` through an esbuild
+  `onResolve` plugin. Stubbing them is also why the test uses `esbuild.build` (async)
+  rather than `buildSync`, which refuses plugins.
 
 Baseline: `npm test` **332 tests, 331 pass, 0 fail, 1 skipped**; HTTP 3/3; type checks and
 `theme:build` clean.
