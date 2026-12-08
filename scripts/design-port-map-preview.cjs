@@ -74,14 +74,8 @@ async function main() {
     onContextMenu: () => undefined,
   };
 
-  const render = (density) => {
-    global.window = { localStorage: { getItem: () => density, setItem: () => undefined } };
-    delete require.cache[require.resolve(outfile)];
-    const map = require(outfile);
-    return renderToStaticMarkup(React.createElement(map.PortMap, props));
-  };
-  const detailMarkup = render('detail');
-  const faceMarkup = render('face');
+  const map = require(outfile);
+  const markup = renderToStaticMarkup(React.createElement(map.PortMap, props));
   const cssFile = readdirSync(join(root, 'theme', 'dist', 'assets')).find((name) => name.endsWith('.css'));
   const css = readFileSync(join(root, 'theme', 'dist', 'assets', cssFile), 'utf8');
 
@@ -89,80 +83,90 @@ async function main() {
 <html lang="en" class="dark">
 <head>
 <meta charset="utf-8" />
-<title>Port map — design proposal</title>
+<title>Port map — design</title>
 <style>${css}</style>
 <style>
   body { background: var(--background); color: var(--foreground); font-family: 'DM Sans', system-ui, sans-serif; margin: 0; }
-  .sheet { max-width: 1180px; margin: 0 auto; padding: 32px 24px 80px; }
+  .sheet { max-width: 1180px; margin: 0 auto; padding: 32px 24px 90px; }
   .eyebrow { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted-foreground); }
-  h1 { font-size: 26px; margin: 6px 0 4px; letter-spacing: -.01em; }
-  h2 { font-size: 15px; margin: 36px 0 6px; }
-  h3 { font-size: 12px; margin: 22px 0 6px; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: .1em; }
-  p { font-size: 12.5px; line-height: 1.65; color: var(--muted-foreground); margin: 6px 0; max-width: 78ch; }
+  h1 { font-size: 26px; margin: 6px 0 6px; letter-spacing: -.02em; }
+  h2 { font-size: 15px; margin: 34px 0 6px; }
+  h3 { font-size: 11px; margin: 20px 0 4px; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: .1em; }
+  p { font-size: 12.5px; line-height: 1.65; color: var(--muted-foreground); margin: 6px 0; max-width: 80ch; }
   code { font-family: ui-monospace, monospace; font-size: 11px; background: var(--secondary); padding: 1px 5px; border-radius: 4px; color: var(--foreground); }
-  .frame { border: 1px solid var(--border); border-radius: 14px; padding: 16px; background: var(--background); margin-top: 10px; }
-  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
-  .swatch { display:flex; align-items:center; gap:8px; font-size:11px; color:var(--muted-foreground); }
-  .chip { width:14px; height:14px; border-radius:4px; }
+  .frame { border: 1px solid var(--border); border-radius: 14px; padding: 14px; background: var(--background); margin-top: 10px; }
   table { border-collapse: collapse; font-size: 11.5px; margin-top: 8px; width: 100%; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); vertical-align: top; }
   th { color: var(--foreground); font-weight: 600; font-size: 11px; }
   td b { color: var(--foreground); font-weight: 600; }
+  .swatch { display:flex; align-items:center; gap:8px; font-size:11px; color:var(--muted-foreground); }
+  .chip { width:14px; height:14px; border-radius:4px; }
+  ul { font-size: 12.5px; line-height: 1.7; color: var(--muted-foreground); max-width: 80ch; padding-left: 18px; }
 </style>
 </head>
 <body>
 <div class="sheet">
   <div class="eyebrow">Switch details · Port map</div>
-  <h1>A port map that can be read, not just recognised</h1>
-  <p>The map is a data view: 48 ports, each with a number, a VLAN, a state and an address. The
-  previous design drew a vector socket per port — a picture is good at “which hole is this” and
-  bad at everything else, so the four facts an operator actually needs ended up in 9–11px type
-  around the drawing. This version makes the facts the layout.</p>
+  <h1>Two truths about a switch, one panel</h1>
+  <p>A switch is an <b>object</b> (48 holes in a 1U box, arranged in pairs, each with an LED) and a set of
+  <b>state</b> (number, VLAN, link, address, description). A control that tries to be both at once does
+  neither: a picture of a port cannot hold an address, and a table cannot tell you where to put your
+  hand. So this panel draws both, one under the other, from the same selection.</p>
 
-  <h3>The arithmetic that decides the design</h3>
-  <p>With the sidebar open, a 1440px screen leaves about <b>1100px</b> for the map. The physical
-  face of a 48-port switch is 2 × 24, which is <b>23px per port</b>. An IPv4 address needs roughly
-  85px to stay legible. No type scale solves that — so the map has <b>two densities</b>, and the
-  operator chooses. Both are shown below with a real 48-port fixture (WS-C3560-48PS shape: 6 VLANs,
-  mixed states, cameras on some ports).</p>
+  <div class="frame">${markup}</div>
 
-  <h2>1 · Detail — every field legible (default)</h2>
-  <p>Cards of at least 96px. The physical reading order is kept — odd numbers first, then even — but
-  the cards wrap to the width available instead of forcing 24 narrow columns.</p>
-  <div class="frame">${detailMarkup}</div>
-
-  <h2>2 · Face — the physical switch, 24 per row</h2>
-  <p>The exact arrangement, one narrow cell per port: number, VLAN and state. This is the mode for
-  “is anything unplugged”, and it is deliberately honest that it cannot show an address at this width.</p>
-  <div class="frame">${faceMarkup}</div>
-
-  <h3>Anatomy of a card</h3>
+  <h2>The design, field by field</h2>
   <table>
-    <tr><th>Element</th><th>Carries</th><th>Why</th></tr>
-    <tr><td><b>Top band</b></td><td>VLAN colour</td><td>The same hue on every port of a VLAN, so a VLAN is a stripe across the whole map.</td></tr>
-    <tr><td><b>Left rail + dot</b></td><td>Link state</td><td>State is visible before anything is read, and again at 12px.</td></tr>
-    <tr><td><b>Large number</b></td><td>Port number</td><td>The one field an operator says out loud. 16px, monospaced, bold.</td></tr>
-    <tr><td><b>VLAN chip</b></td><td>VLAN id</td><td>Tinted with the VLAN's own colour; readable even when the band is out of view.</td></tr>
-    <tr><td><b>Address line</b></td><td>IPv4</td><td>11px monospaced on its own line — or the words “no address”, which is information, not a gap.</td></tr>
-    <tr><td><b>State word</b></td><td>Online / Offline / Disabled</td><td>Colour is never the only carrier; plus the negotiated speed, and “camera” when the address came from the NVR.</td></tr>
+    <tr><th>Fact</th><th>On the faceplate</th><th>In the inspection grid</th><th>Why there</th></tr>
+    <tr><td><b>Link state</b></td><td>LED colour + glow</td><td>Left rail, dot, and the word</td>
+        <td>The LED is what the hardware itself shows; the word is what makes it survive colour blindness and a screenshot.</td></tr>
+    <tr><td><b>Port number</b></td><td>Printed on the jack, at hardware size</td><td>A 32px number plate, column one</td>
+        <td>"Which hole" is answered by position on the faceplate and by a number in the table.</td></tr>
+    <tr><td><b>VLAN</b></td><td>A hairline of the VLAN's colour under the jack</td><td><code>V10</code> chip, tinted</td>
+        <td>At 23px only a colour fits — and the colour is exact, because it comes from the VLAN palette.</td></tr>
+    <tr><td><b>Address</b></td><td>— (tooltip only)</td><td>Its own column, monospaced and tabular</td>
+        <td>An IPv4 needs ~85px. The grid is the only place it can be honest; the faceplate would lie.</td></tr>
+    <tr><td><b>Description</b></td><td>—</td><td>Its own column, truncating</td>
+        <td>What the operator wrote on the port, next to the port.</td></tr>
+    <tr><td><b>Speed</b></td><td>—</td><td>Right-aligned column</td>
+        <td>Only meaningful when compared down a column, which is what a table is for.</td></tr>
   </table>
 
-  <h3>Above the grid</h3>
-  <p>Four counts (total, online, VLANs, ports with an address) and a <b>proportional status bar</b>, so
-  the health of the switch is a shape before it is a number. Then a search that matches port number,
-  description, VLAN or address, and the VLAN key, which both explains the colours and highlights one
-  VLAN across the map.</p>
+  <h3>The faceplate</h3>
+  <p>A real 48-port switch is <b>24 columns of pairs</b>: the odd number above the even, reading left to
+  right, exactly as the silkscreen does. Each column is a housing with two jacks and two LEDs. Selection
+  is shared with the grid, and pointing at a row in the grid rings its jack on the faceplate — so the two
+  layers act as one.</p>
+
+  <h3>The inspection grid</h3>
+  <p>A table, because the questions ("which ports are down", "what is on VLAN 30", "which port is
+  192.168.30.64") are comparisons, and comparisons need columns that line up. Filtering the grid never
+  filters the faceplate: the object stays complete while the data is narrowed, so the operator does not
+  lose the shape of the switch while looking at one port.</p>
+
+  <h3>The summary</h3>
+  <p>Four counts and a proportional bar. The bar's segments are <b>buttons</b>: pressing one isolates that
+  state across both layers, which turns the summary into the filter and removes a control from the
+  toolbar. Every segment carries a sentence in <code>aria-label</code>, so the shape is never the only
+  information.</p>
 
   <h3>Colour</h3>
-  <div class="cols">
-    <div class="swatch"><span class="chip" style="background:var(--success)"></span> online — <code>--success</code></div>
-    <div class="swatch"><span class="chip" style="background:var(--muted-foreground)"></span> offline — muted</div>
-    <div class="swatch"><span class="chip" style="background:var(--warning)"></span> disabled — <code>--warning</code></div>
-    <div class="swatch"><span class="chip" style="background:var(--border)"></span> unknown — border</div>
-  </div>
-  <p>Every state is also a word, so the map survives colour blindness, a projector and a black-and-white
-  print. The VLAN palette comes from the theme's eight slots (<code>--vlan-1…8</code>), which have a
-  dark and a light value, so the same VLAN keeps its identity in both themes.</p>
+  <div class="swatch"><span class="chip" style="background:var(--success)"></span> online — <code>--success</code></div>
+  <div class="swatch"><span class="chip" style="background:var(--muted-foreground)"></span> offline — muted</div>
+  <div class="swatch"><span class="chip" style="background:var(--warning)"></span> disabled — <code>--warning</code></div>
+  <div class="swatch"><span class="chip" style="background:var(--border)"></span> unknown — border</div>
+  <p>The VLAN palette is the theme's eight slots (<code>--vlan-1…8</code>), each with a dark and a light
+  value, so a VLAN keeps its identity in both themes. State is never colour alone: it is also a rail, a
+  dot and a word.</p>
+
+  <h3>What this design deliberately does not do</h3>
+  <ul>
+    <li>It does not draw a socket large enough to read — a socket at card size says "port" and costs the
+        space the address needs.</li>
+    <li>It does not claim an address on the faceplate. That is the one fact a 23px cell cannot carry, and
+        inventing a truncated one would be worse than the tooltip.</li>
+    <li>It does not hide the switch when it filters: narrowing the data leaves the object whole.</li>
+  </ul>
 </div>
 </body>
 </html>`;
