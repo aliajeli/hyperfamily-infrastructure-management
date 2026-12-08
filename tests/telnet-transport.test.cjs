@@ -283,3 +283,58 @@ test('telnet: the account is still reported as rejected when it really is wrong'
     await device.close();
   }
 });
+
+/**
+ * Reported three times: "telnet still says the credentials are wrong".
+ *
+ * The device answers — it received the password — and refuses it. The product stores
+ * two secrets (the connection password and the enable secret); they are easy to swap,
+ * and a password changed on the switch is easy to type into the wrong field. One retry
+ * with the other secret turns a dead end into a working session.
+ */
+test('telnet: a refused password is retried once with the enable secret', async () => {
+  const device = await startTelnetSwitch({ password: 'the-real-pass', enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      // The two secrets were swapped when they were saved. With no enable secret there
+      // is no `enable` step, so the command lands in a stable privileged prompt.
+      password: 'enable-secret',
+      alternatePassword: 'the-real-pass',
+      readyTimeoutMs: 9000,
+    });
+    const result = await session.exec('show version', 9000);
+    assert.match(result.output, /Cisco IOS Software/);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: both secrets refused reports both, not one', async () => {
+  const device = await startTelnetSwitch({ password: 'the-real-pass' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: 'admin',
+        password: 'wrong',
+        alternatePassword: 'also-wrong',
+        readyTimeoutMs: 9000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'auth');
+        assert.match(error.message, /Two passwords were tried/i);
+        assert.match(error.message, /transport input telnet/i);
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});

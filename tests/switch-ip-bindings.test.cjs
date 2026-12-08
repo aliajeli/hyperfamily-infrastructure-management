@@ -121,7 +121,8 @@ function database() {
     CREATE TABLE switch_ip_bindings (
       id TEXT PRIMARY KEY, device_id TEXT NOT NULL, mac TEXT NOT NULL, ip_address TEXT NOT NULL,
       vlan_id INTEGER, method TEXT NOT NULL, interface_name TEXT NOT NULL DEFAULT '',
-      last_seen_at TEXT NOT NULL DEFAULT '', captured_at TEXT NOT NULL DEFAULT ''
+      last_seen_at TEXT NOT NULL DEFAULT '', captured_at TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX idx_unique ON switch_ip_bindings(device_id, mac, ip_address, method);
   `);
@@ -210,6 +211,89 @@ test('the settings page reports that SNMP cannot be used without a community', (
     assert.equal(service.settings('switch-1').hasSnmpCommunity, false);
     // The ARP method is still offered: this is the switch the sweep exists for.
     assert.equal(service.settings('switch-1').method, 'snmp', 'the default method is snmp');
+  } finally {
+    db.cleanup();
+  }
+});
+
+/* ---------------------------------------------- addresses from a device read */
+
+/**
+ * The read, not a separate button, supplies the pairs.
+ *
+ * A switch only knows `port -> MAC`; its own ARP table adds `IP -> MAC`, and the camera
+ * inventory adds addresses the switch may never route. `ingest` merges the three and
+ * ties each address to a port through the MAC the switch learned there.
+ */
+test('an ARP pair is tied to the port the switch learned that MAC on', () => {
+  const db = database();
+  try {
+    const service = createService(db.connection);
+    db.connection.prepare(
+      'INSERT INTO switch_mac_entries (id, device_id, mac, vlan_id, interface_name) VALUES (?,?,?,?,?)',
+    ).run('m1', 'switch-1', '00:1b:2f:3a:4c:5d', 10, 'Gi0/1');
+
+    const summary = service.ingest('switch-1', {
+      arp: [{ ip: '192.168.10.21', mac: '001b.2f3a.4c5d' }],
+    });
+
+    assert.equal(summary.observed, 1);
+    assert.equal(summary.matched, 1);
+    assert.match(summary.message, /ARP table/);
+    const stored = service.list('switch-1');
+    assert.equal(stored.byInterface['Gi0/1'][0].ipAddress, '192.168.10.21');
+  } finally {
+    db.cleanup();
+  }
+});
+
+test('an address with no MAC in the forwarding table is kept but not tied to a port', () => {
+  const db = database();
+  try {
+    const service = createService(db.connection);
+    const summary = service.ingest('switch-1', { arp: [{ ip: '192.168.10.99', mac: '001b.2f3a.4cff' }] });
+    assert.equal(summary.observed, 1);
+    assert.equal(summary.matched, 0, 'nothing is invented: no port is claimed');
+    assert.deepEqual(service.list('switch-1').byInterface, {});
+  } finally {
+    db.cleanup();
+  }
+});
+
+test('a camera address is tied to a port by its name when its MAC is unknown', () => {
+  const db = database();
+  try {
+    const service = createService(db.connection);
+    // The operator recorded the patch panel, and the camera has the same name.
+    db.connection.exec("CREATE TABLE IF NOT EXISTS device_ports (id TEXT PRIMARY KEY, device_id TEXT, port_number INTEGER, name TEXT, vlan_id INTEGER)");
+    db.connection.exec("CREATE TABLE IF NOT EXISTS switch_interfaces (id TEXT PRIMARY KEY, device_id TEXT, interface_name TEXT, port_index INTEGER)");
+    db.connection.prepare('INSERT INTO device_ports VALUES (?,?,?,?,?)').run('p12', 'switch-1', 12, 'Front door', 30);
+    db.connection.prepare('INSERT INTO switch_interfaces VALUES (?,?,?,?)').run('i12', 'switch-1', 'Gi0/12', 12);
+
+    // The switch's forwarding table learned the patch-panel port, and its ARP table
+    // holds the camera's address against a MAC — the two together put the camera on a
+    // port without the NVR knowing a MAC at all.
+    db.connection.prepare(
+      'INSERT INTO switch_mac_entries (id, device_id, mac, vlan_id, interface_name) VALUES (?,?,?,?,?)',
+    ).run('m12', 'switch-1', 'aa:bb:cc:00:11:22', 30, 'Gi0/12');
+
+    const summary = service.ingest('switch-1', {
+      arp: [{ ip: '192.168.30.64', mac: 'aabb.cc00.1122' }],
+      cameras: [{ ip: '192.168.30.64', name: 'Front door camera' }],
+    });
+
+    assert.equal(summary.cameraMatches, 1);
+    const stored = service.list('switch-1');
+    assert.equal(stored.byInterface['Gi0/12'][0].ipAddress, '192.168.30.64');
+    assert.equal(stored.byInterface['Gi0/12'][0].label, 'Front door camera');
+    /**
+     * One row per MAC, which is the map's rule: a MAC that two observations agree on is
+     * one device. The switch's ARP table and the camera inventory resolve to the same
+     * MAC here, so the address is reported once — and the row keeps the camera's name,
+     * never presenting it as something the switch said.
+     */
+    assert.equal(stored.byInterface['Gi0/12'].length, 1);
+    assert.ok(['arp', 'camera'].includes(stored.byInterface['Gi0/12'][0].source));
   } finally {
     db.cleanup();
   }

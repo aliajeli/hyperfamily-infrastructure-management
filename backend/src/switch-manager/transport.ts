@@ -72,6 +72,8 @@ export async function openTransport(
       username: target.username,
       password: target.password,
       enableSecret: target.enableSecret,
+      /** The other stored secret, tried once if telnet refuses the password. */
+      alternatePassword: target.enableSecret,
       readyTimeoutMs: options.readyTimeoutMs,
     });
     return {

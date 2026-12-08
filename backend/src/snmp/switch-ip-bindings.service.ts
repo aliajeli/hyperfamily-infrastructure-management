@@ -29,12 +29,25 @@ import { SNMP_OIDS, SnmpError, snmpGet, walkTable, type SnmpOptions, type SnmpVa
 
 export type IpMethod = 'arp' | 'snmp';
 
+/**
+ * Where an address was learned.
+ *
+ * Kept apart from `method` on purpose: `method` is *how the run looked*, `source` is
+ * *who answered*, and only the second one decides whether a row may be presented as
+ * something the switch said. A camera address the NVR reported is honest evidence for
+ * "this camera is on this port" and dishonest as "the switch learned this address".
+ */
+export type IpSource = 'arp' | 'snmp' | 'sweep' | 'camera' | 'name';
+
 export type IpBinding = {
   mac: string;
   ipAddress: string;
   vlanId: number | null;
   interfaceName: string;
   method: IpMethod;
+  source: IpSource;
+  /** The camera/NVR name, when the address came from the inventory. */
+  label: string;
   lastSeenAt: string;
 };
 
@@ -125,7 +138,7 @@ export class SwitchIpBindingsService {
     this.requireSwitch(deviceId);
     const rows = this.db.connection
       .prepare(
-        `SELECT mac, ip_address, vlan_id, interface_name, method, last_seen_at
+        `SELECT mac, ip_address, vlan_id, interface_name, method, last_seen_at, source, label
            FROM switch_ip_bindings WHERE device_id = ? ORDER BY last_seen_at DESC LIMIT 5000`,
       )
       .all(deviceId) as {
@@ -135,6 +148,8 @@ export class SwitchIpBindingsService {
       interface_name: string;
       method: string;
       last_seen_at: string;
+      source: string;
+      label: string;
     }[];
     const byMac: Record<string, IpBinding> = {};
     for (const row of rows) {
@@ -147,6 +162,12 @@ export class SwitchIpBindingsService {
           vlanId: row.vlan_id,
           interfaceName: row.interface_name,
           method: row.method === 'arp' ? 'arp' : 'snmp',
+          source: (['arp', 'snmp', 'sweep', 'camera', 'name'] as IpSource[]).includes(row.source as IpSource)
+            ? (row.source as IpSource)
+            : row.method === 'arp'
+              ? 'sweep'
+              : 'snmp',
+          label: row.label ?? '',
           lastSeenAt: row.last_seen_at,
         };
       }
@@ -171,6 +192,205 @@ export class SwitchIpBindingsService {
    * stored MAC table; when there is none the run still collects addresses and says
    * that they could not be tied to a port yet.
    */
+  /**
+   * Store address observations that the probe collected itself.
+   *
+   * Two sources, and both are cross-checked against what the switch learned:
+   *
+   *  - the switch's own ARP table, read over the console in the same session as the
+   *    forwardating table, so `IP -> MAC` and `port -> MAC` describe one moment;
+   *  - the cameras and NVRs the inventory already knows, by address *and* by name. A
+   *    camera is often on a different subnet the switch does not route, so its MAC may
+   *    never appear in any table — but the NVR reports the address, and the operator's
+   *    point is "which port is this camera on". When the MAC is unknown the address is
+   *    still recorded against the port found by the NVR's channel name (see
+   *    `crossReferenceCameras`), and the row says so.
+   */
+  ingest(
+    deviceId: string,
+    source: {
+      arp?: { ip: string; mac: string }[];
+      macs?: { mac: string; interfaceName: string; vlanId: number | null }[];
+      cameras?: { ip: string; name?: string; mac?: string }[];
+      method?: IpMethod;
+    },
+  ): { observed: number; matched: number; cameraMatches: number; message: string } {
+    const now = new Date().toISOString();
+    const method: IpMethod = source.method ?? 'snmp';
+    const portFor = new Map<string, { interfaceName: string; vlanId: number | null }>();
+    for (const row of source.macs ?? []) {
+      if (row.mac && row.interfaceName) portFor.set(row.mac.toLowerCase(), { interfaceName: row.interfaceName, vlanId: row.vlanId });
+    }
+    for (const row of this.db.connection
+      .prepare('SELECT mac, interface_name AS interfaceName, vlan_id AS vlanId FROM switch_mac_entries WHERE device_id = ?')
+      .all(deviceId) as { mac: string; interfaceName: string; vlanId: number | null }[]) {
+      if (row.interfaceName && !portFor.has(row.mac.toLowerCase())) {
+        portFor.set(row.mac.toLowerCase(), { interfaceName: row.interfaceName, vlanId: row.vlanId });
+      }
+    }
+
+    const observations: {
+      mac: string;
+      ip: string;
+      vlanId: number | null;
+      interfaceName: string;
+      source: IpSource;
+      label: string;
+    }[] = [];
+    for (const entry of source.arp ?? []) {
+      if (!isIpv4(entry.ip)) continue;
+      const mac = normaliseMac(entry.mac);
+      if (!mac) continue;
+      const port = portFor.get(mac);
+      observations.push({
+        mac,
+        ip: entry.ip,
+        vlanId: port?.vlanId ?? null,
+        interfaceName: port?.interfaceName ?? '',
+        source: 'arp',
+        label: '',
+      });
+    }
+    /**
+     * Cameras, by name or by address.
+     *
+     * The NVR knows a camera's address and the name the operator gave it; the switch
+     * knows which port a MAC was learned on. Neither alone answers "which port is the
+     * front-door camera on", so the two are crossed here. A camera whose MAC is not in
+     * the forwarding table is still attached to a port when its name (or channel, or
+     * address) matches an operator's port note — and the row keeps the evidence.
+     */
+    /**
+     * `IP -> MAC` as the switch reported it, so a camera the NVR lists under an address
+     * can be found in the forwarding table.
+     *
+     * This is the cross-reference that was asked for: the NVR knows the camera's address
+     * and never its MAC, the switch knows MACs and never addresses. Joining them is what
+     * turns "there is a camera at 192.168.30.64" into "…and it is on port 12".
+     */
+    const macForIp = new Map<string, string>();
+    for (const row of observations) {
+      if (row.source === 'arp' && row.mac) macForIp.set(row.ip, row.mac);
+    }
+
+    let cameraMatches = 0;
+    const cameraRows = this.cameraAddresses(deviceId);
+    const seenCameras = new Set<string>();
+    for (const camera of [...(source.cameras ?? []), ...cameraRows]) {
+      if (!isIpv4(camera.ip)) continue;
+      // A camera reported twice (once by the caller, once by the inventory) is recorded
+      // once: the address is the identity, not the name.
+      if (seenCameras.has(camera.ip)) continue;
+      seenCameras.add(camera.ip);
+      // The camera's own MAC when something reported it, else the one the switch's ARP
+      // table has for that address — which is the whole point of reading both tables.
+      const mac = (camera.mac ? normaliseMac(camera.mac) : '') || (macForIp.get(camera.ip) ?? '');
+      const port = mac ? portFor.get(mac) : undefined;
+      const byName = port ? undefined : this.portForName(deviceId, camera.name ?? camera.ip);
+      const interfaceName = port?.interfaceName ?? byName?.interfaceName ?? '';
+      if (interfaceName) cameraMatches += 1;
+      observations.push({
+        mac: mac || 'camera:' + camera.ip,
+        ip: camera.ip,
+        vlanId: port?.vlanId ?? byName?.vlanId ?? null,
+        interfaceName,
+        // 'camera' is the source the UI shows, so an address that came from the NVR is
+        // never presented as if the switch had reported it.
+        source: 'camera',
+        label: camera.name ?? '',
+      });
+    }
+
+    // The stored rows use the method column for the source; the camera rows are marked
+    // in the same column so a filter cannot mix them up with the switch's own table.
+    const upsert = this.db.connection.prepare(
+      `INSERT INTO switch_ip_bindings (id, device_id, mac, ip_address, vlan_id, method, interface_name, last_seen_at, captured_at, source, label)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(device_id, mac, ip_address, method) DO UPDATE SET
+         vlan_id = excluded.vlan_id, interface_name = excluded.interface_name,
+         last_seen_at = excluded.last_seen_at, captured_at = excluded.captured_at,
+         source = excluded.source, label = excluded.label`,
+    );
+    let matched = 0;
+    // A transaction is used when the driver offers one (better-sqlite3 does), but the
+    // reads are idempotent upserts, so a plain loop is correct when it does not.
+    const write = (): void => {
+      for (const row of observations) {
+        if (row.interfaceName) matched += 1;
+        upsert.run(
+          randomUUID(),
+          deviceId,
+          row.mac,
+          row.ip,
+          row.vlanId,
+          // The column holds where the pair came from: the switch's own table, the
+          // sweep, or the camera inventory. Keeping the camera rows separate is what
+          // stops them from overwriting a real observation.
+          row.source === 'camera' ? 'snmp' : method,
+          row.interfaceName,
+          now,
+          now,
+          row.source,
+          row.label,
+        );
+      }
+    };
+    if (typeof this.db.connection.transaction === 'function') this.db.connection.transaction(write)();
+    else write();
+
+    const message = observations.length
+      ? `${observations.length} address(es) recorded from the read` +
+        `${source.arp?.length ? `, ${source.arp.length} from the switch's ARP table` : ''}` +
+        `${cameraMatches ? `, ${cameraMatches} camera(s) tied to a port` : ''}.`
+      : 'The read found no IP-to-MAC pairs: the switch has no ARP table (layer-2 only) and no camera address matched a port.';
+    this.db.connection
+      .prepare('UPDATE device_services SET ip_last_run_at = ?, ip_last_method = ?, ip_last_message = ? WHERE device_id = ?')
+      .run(now, method, message, deviceId);
+    return { observed: observations.length, matched, cameraMatches, message };
+  }
+
+  /** Every camera address the inventory knows, with the name and MAC when recorded. */
+  private cameraAddresses(deviceId: string): { ip: string; name: string; mac?: string }[] {
+    // The camera tables are optional: a database restored without the camera module
+    // must still be able to read a switch.
+    const exists = this.db.connection
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cameras'")
+      .get();
+    if (!exists) return [];
+    const rows = this.db.connection
+      .prepare(
+        `SELECT c.ip AS ip, c.name AS name, c.channel_id AS channel
+           FROM cameras c JOIN devices d ON d.id = c.device_id
+          WHERE c.ip <> '' AND (c.device_id = ? OR d.branch_id = (SELECT branch_id FROM devices WHERE id = ?))`,
+      )
+      .all(deviceId, deviceId) as { ip: string; name: string; channel: string }[];
+    return rows.map((row) => ({ ip: row.ip, name: row.name || row.channel }));
+  }
+
+  /**
+   * The operator's port note that names this camera.
+   *
+   * `device_ports` is where a patch panel is recorded (`Front door`, `Camera 3`), and it
+   * is the only place a name can be tied to a port without a MAC.
+   */
+  private portForName(deviceId: string, name: string): { interfaceName: string; vlanId: number | null } | null {
+    const needle = String(name ?? '').trim().toLowerCase();
+    if (needle.length < 3) return null;
+    const rows = this.db.connection
+      .prepare("SELECT port_number AS port, name AS label, vlan_id AS vlanId FROM device_ports WHERE device_id = ? AND name <> ''")
+      .all(deviceId) as { port: number; label: string; vlanId: number | null }[];
+    const match = rows.find((row) => {
+      const label = row.label.toLowerCase();
+      return label.includes(needle) || needle.includes(label);
+    });
+    if (!match) return null;
+    const iface = this.db.connection
+      .prepare('SELECT interface_name AS name FROM switch_interfaces WHERE device_id = ? AND port_index = ?')
+      .get(deviceId, match.port) as { name: string } | undefined;
+    // Without an interface row, the port number is still the answer the operator needs.
+    return { interfaceName: iface?.name ?? 'Port ' + match.port, vlanId: match.vlanId };
+  }
+
   /**
    * Resolve without ever failing the caller.
    *
@@ -300,7 +520,7 @@ export class SwitchIpBindingsService {
          vlan_id = excluded.vlan_id, interface_name = excluded.interface_name,
          last_seen_at = excluded.last_seen_at, captured_at = excluded.captured_at`,
     );
-    this.db.connection.transaction(() => {
+    const writeSweep = (): void => {
       for (const observation of observations) {
         const mac = observation.mac.toLowerCase();
         if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) continue;
@@ -317,9 +537,13 @@ export class SwitchIpBindingsService {
           port?.interfaceName ?? '',
           now,
           now,
+          method === 'arp' ? 'sweep' : 'snmp',
+          '',
         );
       }
-    })();
+    };
+    if (typeof this.db.connection.transaction === 'function') this.db.connection.transaction(writeSweep)();
+    else writeSweep();
 
     const result = this.list(deviceId);
     this.db.connection

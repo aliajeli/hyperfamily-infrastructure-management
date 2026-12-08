@@ -88,6 +88,28 @@ function deviceResponses(overrides = {}) {
     'show interfaces status | include Gi0/3': 'Gi0/3     Spare              notconnect   10           auto    auto   10/100/1000BaseTX',
     'show running-config': RUNNING_CONFIG,
     'show vlan brief': CISCO_VLANS,
+    /**
+     * The forwarding table, read in the same session as the ports.
+     *
+     * Without it there is nothing to tie an address to: the ARP table answers
+     * `IP -> MAC` and this answers `MAC -> port`, and the map needs the second half.
+     */
+    'show mac address-table':
+      '          Mac Address Table\r\n' +
+      '----------------------------------------\r\n' +
+      'Vlan    Mac Address       Type        Ports\r\n' +
+      '----    -----------       --------    -----\r\n' +
+      '  10    001b.2f3a.4c5d    DYNAMIC     Gi0/1\r\n' +
+      '  10    001b.2f3a.4c60    DYNAMIC     Gi0/2\r\n',
+    /**
+     * The switch's own ARP table, in the shape Cisco prints it. Its MACs are the ones
+     * the forwarding table learns on Gi0/1 and Gi0/2, so the read can tie the addresses
+     * to those ports.
+     */
+    'show ip arp':
+      'Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n' +
+      'Internet  192.168.10.1            3  001b.2f3a.4c5d  ARPA   Vlan10\r\n' +
+      'Internet  192.168.20.44          12  001b.2f3a.4c60  ARPA   Vlan20\r\n',
     configure: 'Enter configuration commands, one per line.  End with CNTL/Z.',
     'configure terminal': 'Enter configuration commands, one per line.  End with CNTL/Z.',
     'interface Gi0/2': '',
@@ -381,11 +403,22 @@ test.describe('probe', () => {
        * and that must be reported as a sentence, not as a failed read: the ports, the
        * VLANs and the MAC table above are what the operator asked for.
        */
+      /**
+       * The read supplies the addresses itself.
+       *
+       * The fixture prints `show ip arp` in the shape a Catalyst does, and its MACs are
+       * the ones the forwarding table learns on Gi0/1 and Gi0/2 — so the read has to
+       * report both addresses as tied to a port, without any SNMP at all.
+       */
       assert.ok(result.addresses, 'the read reports what the address pass did');
-      // Either reason is honest: no community is stored, or the fixture has no SNMP
-      // agent to answer with. Both are reported as a sentence, and neither fails the read.
-      assert.equal(result.addresses.method, '');
-      assert.match(result.addresses.message, /community|SNMP/i);
+      assert.equal(result.addresses.observed, 2);
+      assert.equal(result.addresses.matched, 2, 'both addresses belong to a port the switch learned the MAC on');
+      assert.match(result.addresses.message, /ARP table/i);
+      // The map and the details pop-up read the join, so the address has to survive
+      // the round trip from the device to the interface row.
+      const portOne = service.listInterfaces(switchId).find((entry) => entry.interfaceName === 'Gi0/1');
+      assert.equal(portOne?.addresses?.[0]?.ip, '192.168.10.1');
+      assert.equal(portOne?.addresses?.[0]?.source, 'arp', 'the switch itself answered, so the source says so');
       assert.equal(result.interfaces, 4);
       assert.equal(result.vlans, 4);
       assert.ok(result.statisticsCollected >= 1);

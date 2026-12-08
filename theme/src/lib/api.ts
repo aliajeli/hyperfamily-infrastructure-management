@@ -122,12 +122,30 @@ export type SwitchPort = {
 };
 
 /** One address observed on a port, with the method that observed it. */
+/**
+ * Who answered for an address.
+ *
+ * `method` says how the run looked; `source` says who actually replied, and the UI
+ * needs the second one: an address the NVR reported for a camera must not be shown as
+ * if the switch had learned it.
+ *
+ *   arp    - the switch's own ARP table, read over the console with the ports
+ *   snmp   - the switch's ipNetToMedia table, over SNMP
+ *   sweep  - this machine pinged the subnet and read its own ARP cache
+ *   camera - the camera/NVR inventory (the address is certain, the port is inferred)
+ *   name   - matched to a port by the name on the patch panel
+ */
+export type IpAddressSource = 'arp' | 'snmp' | 'sweep' | 'camera' | 'name';
+
 export type IpBinding = {
   mac: string;
   ipAddress: string;
   vlanId: number | null;
   interfaceName: string;
   method: 'arp' | 'snmp';
+  source: IpAddressSource;
+  /** The camera or NVR name, when the inventory supplied the address. */
+  label: string;
   lastSeenAt: string;
 };
 
@@ -456,7 +474,16 @@ export type ManagedInterface = {
    * own ARP table, tied to the port through its MAC. Empty means nothing answered — it
    * does not mean the port is unused.
    */
-  addresses?: { ip: string; mac: string; vlanId: number | null; method: 'arp' | 'snmp'; lastSeenAt: string }[];
+  addresses?: {
+    ip: string;
+    mac: string;
+    vlanId: number | null;
+    method: 'arp' | 'snmp';
+    source: IpAddressSource;
+    /** The camera/NVR name, when the address came from the inventory. */
+    label: string;
+    lastSeenAt: string;
+  }[];
 };
 
 export type ManagedVlan = {

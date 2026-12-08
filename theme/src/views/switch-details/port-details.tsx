@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { api, type IpBinding, type MacEntry, type ManagedInterface, type SwitchSnapshot } from '@/lib/api';
+import { addressLine } from '@/lib/port-address';
 import { cn } from '@/lib/utils';
 
 /**
@@ -229,7 +230,16 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         {row('PoE power', entry.poePowerMw === null ? '—' : `${(entry.poePowerMw / 1000).toFixed(1)} W`)}
         {row('Last change', entry.lastStatusChange || '—')}
         {row('Manual note', entry.manual ? [entry.manual.name, entry.manual.details].filter(Boolean).join(' · ') : '—')}
-        {row('Port IP', entry.manual?.ip_address || '—')}
+        {/*
+          Reported: this field was always empty. It read only the operator's typed note,
+          which nobody fills in, while the addresses the read actually found sat in the
+          panel on the right. It now answers in this order of authority — a typed address
+          is a decision and wins, then an address resolved from the device (the switch's
+          ARP table, a sweep, or the camera inventory), and only then a dash — and the
+          source is named next to it so a camera-derived address is never mistaken for
+          one the switch reported.
+        */}
+        {row('Port IP', addressLine(entry, resolved))}
         {row('Read at', entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : '—')}
       </div>
       </div>
@@ -309,7 +319,17 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
               <li key={binding.mac + binding.ipAddress} className="flex items-center justify-between gap-2 text-[10px]">
                 <span className="font-mono text-success">{binding.ipAddress}</span>
                 <span className="text-muted-foreground">
-                  {binding.mac} · VLAN {binding.vlanId ?? '—'} · {binding.method === 'arp' ? 'sweep' : 'SNMP'}
+                  {/* A camera row has no MAC the switch learned; printing the placeholder
+                      would look like a MAC. The name is the useful half of that row. */}
+                  {binding.source === 'camera' || binding.source === 'name'
+                    ? binding.label || 'camera'
+                    : binding.mac}{' '}
+                  · VLAN {binding.vlanId ?? '—'} ·{' '}
+                  {binding.source === 'camera' || binding.source === 'name'
+                    ? 'camera inventory'
+                    : binding.source === 'sweep'
+                      ? 'sweep'
+                      : 'SNMP'}
                 </span>
               </li>
             ))}
