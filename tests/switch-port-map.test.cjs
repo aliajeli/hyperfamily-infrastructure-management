@@ -141,6 +141,20 @@ const port = (name, overrides = {}) => ({
 
 const emptySelection = { selected: [], anchor: null };
 
+/** Render with the bundle that is already loaded: usable from a synchronous test. */
+function renderSync(interfaces) {
+  if (!map) throw new Error('the port-map bundle is not ready yet');
+  return renderToStaticMarkup(
+    React.createElement(map.PortMap, {
+      interfaces,
+      selection: emptySelection,
+      onSelect: () => undefined,
+      onOpen: () => undefined,
+      onContextMenu: () => undefined,
+    }),
+  );
+}
+
 async function render(interfaces) {
   const loaded = await whenReady();
   return renderToStaticMarkup(
@@ -190,16 +204,21 @@ test('a disabled port is marked disabled, and says so in words as well as colour
   assert.match(markup, /Disabled/);
 });
 
-test('the physical row order is kept: odd numbers above, even below', async () => {
-  const markup = await render([
+test('the faceplate draws the hardware order: one column per pair, odd above even', () => {
+  const markup = renderSync([
     port('Gi0/1', { vlanId: 10 }),
     port('Gi0/2', { vlanId: 10 }),
     port('Gi0/3', { vlanId: 20 }),
     port('Gi0/4', { vlanId: 20 }),
   ]);
-  const order = ['Gi0/1', 'Gi0/3', 'Gi0/2', 'Gi0/4'].map((name) => markup.indexOf(`data-port="${name}"`));
-  assert.ok(order.every((index) => index >= 0), 'every port is drawn');
-  assert.deepEqual([...order].sort((left, right) => left - right), order, 'odd row first, then even');
+  const at = (name) => markup.indexOf(`data-port="${name}"`);
+  assert.ok(['Gi0/1', 'Gi0/2', 'Gi0/3', 'Gi0/4'].every((name) => at(name) >= 0), 'every port is drawn');
+  /**
+   * A 48-port switch is 24 columns of pairs, read left to right: `1` above `2`, then `3`
+   * above `4`. So the DOM order is 1, 2, 3, 4 and each pair sits in one column — not
+   * 1, 3, 2, 4, which would draw the odd row and the even row as separate grids.
+   */
+  assert.ok(at('Gi0/1') < at('Gi0/2') && at('Gi0/2') < at('Gi0/3') && at('Gi0/3') < at('Gi0/4'));
 });
 
 test('the summary counts the ports and how many have an address', async () => {
@@ -208,34 +227,60 @@ test('the summary counts the ports and how many have an address', async () => {
     port('Gi0/2'),
     port('Gi0/3'),
   ]);
-  assert.match(markup, /With an address/);
+  assert.match(markup, /With address/);
   // Three ports, one address: the two numbers are on the page as words, not as tildes.
   assert.match(markup, />3</);
   assert.match(markup, />1</);
 });
 
-test('the overview bar states the health in words as well as in segments', async () => {
-  const markup = await render([port('Gi0/1'), port('Gi0/2', { operStatus: 'down' }), port('Gi0/3', { adminStatus: 'down' })]);
-  const label = markup.match(/aria-label="([^"]*of 3 ports)"/);
-  assert.ok(label, 'the bar carries a sentence');
-  assert.match(label[1], /1 online/);
-  assert.match(label[1], /1 offline/);
-  assert.match(label[1], /1 disabled/);
+test('the overview bar states the health in words as well as in segments', () => {
+  const markup = renderSync([
+    port('Gi0/1'),
+    port('Gi0/2', { operStatus: 'down' }),
+    port('Gi0/3', { adminStatus: 'down' }),
+  ]);
+  // Every segment is a button whose label is a sentence, so the bar is both a summary
+  // and the filter, and its meaning survives a screen reader.
+  assert.match(markup, /aria-label="Online: 1 of 3 ports/);
+  assert.match(markup, /aria-label="Offline: 1 of 3 ports/);
+  assert.match(markup, /aria-label="Disabled: 1 of 3 ports/);
 });
 
-test('the detail view shows every field at a readable density, and the face view is dense', async () => {
-  const markup = await render([port('Gi0/7', { vlanId: 30 })]);
-  // Detail is the default: the cards are laid out by minimum width, not by 24 columns.
-  assert.match(markup, /repeat\(auto-fill, minmax\(96px, 1fr\)\)/);
-  assert.match(markup, /data-variant="detail"/);
+test('the panel is the object first and the data second', async () => {
+  const markup = await render([port('Gi0/1'), port('Gi0/2')]);
+  // Both layers are drawn: the faceplate (LED + silkscreen number) and the inspection rows.
+  assert.match(markup, /faceplate/);
+  assert.match(markup, /inspection/);
+  assert.ok(markup.includes('data-port="Gi0/1"'), 'the faceplate has a jack per port');
+  assert.ok(markup.includes('data-row="Gi0/1"'), 'the inspection grid has a row per port');
 });
 
-test('the search box and the density switch are on the page', async () => {
+test('the inspection grid gives the address its own column', async () => {
+  const markup = await render([
+    port('Gi0/7', { vlanId: 30, description: 'Front door', addresses: [{ ip: '192.168.30.64', mac: 'aa:bb:cc:dd:ee:ff', vlanId: 30, method: 'snmp', source: 'arp', label: '', lastSeenAt: '' }] }),
+  ]);
+  // The column headings are stated once, and the row carries the fields under them.
+  assert.match(markup, />Address</);
+  assert.match(markup, />Description</);
+  assert.match(markup, />Speed</);
+  assert.match(markup, /192\.168\.30\.64/);
+  assert.match(markup, /Front door/);
+  // The column template is the same for the header and the rows, so the columns line up.
+  const templates = [...markup.matchAll(/grid-template-columns:([^"]+)/g)]
+    .map((match) => match[1].trim())
+    // The faceplate has its own template (`repeat(N, …)`); the inspection table is the
+    // one that starts with the number plate.
+    .filter((template) => template.startsWith('32px'));
+  assert.ok(templates.length >= 2, 'the header and at least one row use the table template');
+  assert.equal(new Set(templates).size, 1, 'header and rows share one column template');
+});
+
+test('the search box and the status bar are on the page', async () => {
   const markup = await render([port('Gi0/1')]);
-  assert.match(markup, /Find a port, VLAN or address/);
-  assert.match(markup, /Port density/);
-  assert.match(markup, />Detail</);
-  assert.match(markup, />Face</);
+  assert.match(markup, /Find a port, VLAN, address or description/);
+  assert.match(markup, /Ports/);
+  // The status bar's segments are buttons, so the summary doubles as the filter.
+  assert.match(markup, /aria-label="Online: 1 of 1 ports/);
 });
 
 /* ---------------------------------------------- the address the pop-up prints */

@@ -179,8 +179,16 @@ test.it('treats a refusal of the whole GETBULK as "walk with GETNEXT instead"', 
   let nextSteps = 0;
   const transport = async (request) => {
     const id = requestIdOf(request);
-    // The first byte of the PDU tells GETBULK (0xa5) from GETNEXT (0xa1).
-    const isBulk = request.includes(0xa5);
+    /**
+     * The PDU tag tells GETBULK from GETNEXT — read it from the parsed request, never
+     * from a byte scan.
+     *
+     * Reported as a CI flake: `request.includes(0xa5)` searches the *whole* buffer,
+     * and the request id is random, so roughly one run in 190 finds `0xa5` inside the
+     * id, answers a GETBULK with a GETNEXT reply, and the walk then ends early. The
+     * parsed tag cannot be fooled by the payload.
+     */
+    const isBulk = snmp.parseRequestMeta(request).pduTag === 0xa5;
     if (isBulk) {
       bulkAttempts += 1;
       // Old firmware: "noSuchName" for a PDU type it does not implement.
@@ -280,7 +288,7 @@ test.it('records the instance suffix so a string-indexed table is not misread', 
 
 test.it('sends a GETBULK PDU with the non-repeaters and max-repetitions fields', () => {
   const request = snmp.buildGetBulkRequest('public', ['1.3.6.1.2.1.2.2.1.2'], 4242, 12);
-  assert.ok(request.includes(0xa5), 'the PDU type must be GETBULK');
+  assert.equal(snmp.parseRequestMeta(request).pduTag, 0xa5, 'the PDU type must be GETBULK');
   const parsed = snmp.parseRequestMeta(request);
   assert.equal(parsed.requestId, 4242);
   assert.equal(parsed.nonRepeaters, 0);

@@ -5,6 +5,32 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Ninth review: the port map redesigned as a faceplate over an inspection table
+
+The earlier rules for the port map are set aside; this is a fresh design.
+
+- **Two truths, two layers.** A switch is an *object* (48 holes in a 1U box, in pairs, each
+  with an LED) and a set of *state* (number, VLAN, link, address, description). One widget
+  asked to be both did neither, so the panel now draws both, from one selection:
+  - **the faceplate** — 24 columns of pairs, the odd number above the even, exactly as the
+    silkscreen reads. Each port is a jack with a link LED and its number, and a hairline of
+    the VLAN's colour. Pointing at an inspection row rings the matching jack.
+  - **the inspection table** — the same ports as data, in columns that line up: number
+    plate, status word, VLAN chip, **address in its own column**, description, speed. The
+    header and the rows share one `grid-template-columns`, so the columns are comparable
+    down the page.
+- **Filtering never hides the object.** The faceplate stays complete while the table is
+  narrowed, so the shape of the switch is never lost while looking at one port.
+- **The summary is the filter.** The proportional bar's segments are buttons: pressing one
+  isolates that state across both layers. Every segment carries a sentence in `aria-label`.
+- **Nothing is claimed where it cannot be shown honestly.** The faceplate does not print an
+  address (at 23px a cell cannot hold one); the address lives in the table, and its tooltip.
+  The address column never prints an empty gap — it says *no address*.
+- **A flaky test in the SNMP walk is fixed.** The GETBULK-refusal fixture detected the PDU
+  type by scanning the whole request for the byte `0xa5`; the request id is random, so about
+  **0.6%** of runs misread a GETNEXT as a GETBULK (measured: 243 of 40 000 requests). It now
+  reads `parseRequestMeta(request).pduTag`, which the payload cannot confuse.
+
 ### Eighth review: a vty with only a line password, and a port map designed around the address
 
 Three changes.

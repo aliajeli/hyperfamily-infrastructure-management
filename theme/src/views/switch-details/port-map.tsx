@@ -1,64 +1,72 @@
 import { useMemo, useState } from 'react';
-import { IconChevronDown, IconChevronRight, IconSearch, IconStack2, IconX } from '@tabler/icons-react';
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconSearch,
+  IconStack2,
+  IconX,
+} from '@tabler/icons-react';
 import type { ManagedInterface } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { Selection } from '@/lib/port-selection';
 import { clickSelection, contextSelection } from '@/lib/port-selection';
-import { primaryAddressOf } from '@/lib/port-address';
+import { primaryAddressOf, sourceSuffix } from '@/lib/port-address';
 import { NEUTRAL_RING, VLAN_COLOR_VARS, type PortLinkState } from './port-palette';
 
 /**
- * The port map: the front of the switch, drawn for someone who has to read 48 ports.
+ * The port map.
  *
- * ## What was wrong
+ * ## The idea
  *
- * The previous version drew a vector socket per port, with the number, VLAN and address
- * printed in 9–11px type around the drawing. Three problems, and they are the ones that
- * were reported:
+ * A switch has two truths, and a good panel shows both without confusing them:
  *
- *  1. the smallest text on the page was the text that matters (number, VLAN, IP), while
- *     the largest thing was a picture that carried one fact — the link state;
- *  2. the address was usually absent, so a third of every card was empty;
- *  3. 24 columns of a socket cannot hold an address: at 1440px with the sidebar the map
- *     has about 1100px, which is **23px per port**. A 13-character IPv4 dotted quad
- *     needs roughly 85px to be legible. No typography fixes that; the *layout* has to.
+ *  1. **the object** — a 1U box with 48 numbered holes, arranged in pairs, each with an
+ *     LED beside it. "Which hole is this cable in" is a question about the object.
+ *  2. **the state of the object** — the number, the VLAN, the link, the address, the
+ *     description. "What is in that hole" is a question about the data.
  *
- * ## The design
+ * Earlier versions tried to answer both with one widget and did neither: a drawing of a
+ * socket enlarged to card size says "port" and nothing else, and 48 sockets in a row are
+ * 23px wide, which cannot hold an address.
  *
- * A port is an information card, not a picture. The four facts the operator reads are
- * arranged in a fixed hierarchy, largest first:
+ * So the panel is two layers, both always visible:
  *
  * ```
- *  ▔▔▔▔▔▔▔▔▔▔▔▔  the VLAN as a band across the top edge
- *  ▍ ● 7   V30   ▍  the number (14px, bold, monospaced) and the VLAN as a chip
- *  ▍ 192.168.30.64 the address, 11px monospaced, on its own line
- *  ▍ Online · 1G  the state in words, and the link speed
+ * ┌ Faceplate ───────────────────────────────────────────────────────────────┐
+ * │  ●1 ●3 ●5 ●7 …                    the box, seen from the front:           │
+ * │  ●2 ●4 ●6 ●8 …                    LED + number, in physical order        │
+ * └──────────────────────────────────────────────────────────────────────────┘
+ * ┌ Inspection ──────────────────────────────────────────────────────────────┐
+ * │ [1] ● ONLINE  V10  192.168.10.21   uplink to core                        │
+ * │ [2] ● OFFLINE V10  no address      spare                                 │
+ * └──────────────────────────────────────────────────────────────────────────┘
  * ```
  *
- * The status is carried **three ways**: a 3px rail down the left edge, a dot beside the
- * number, and the word itself. Colour is never the only carrier, which is what makes the
- * map readable for someone who cannot separate the hues.
+ * The faceplate is a **map** (mouse and keyboard), the inspection grid is a **table of
+ * cards** sized by the fields it must show. Clicking either selects; both are the same
+ * selection. The faceplate stays complete even when the inspection grid is filtered, so
+ * the operator never loses the sense of the whole switch while looking at one port.
  *
- * ## Two densities, because one cannot do both jobs
+ * ## The faceplate, as hardware
  *
- * The physical face of a 48-port switch is 2 × 24 — that shape is worth keeping, and at
- * that width nothing but a number fits in a cell. So the map has two modes and the
- * operator picks:
+ * A 48-port Catalyst is drawn as 24 columns × 2 rows — the numbers run left to right
+ * along the top row (odd) and back along the bottom (even), exactly as the silkscreen
+ * reads. Each column is one **port pair**: a metal housing, two jacks, two LEDs. The LED
+ * is the link light (green = up, amber = disabled, dark = down), which is the one thing a
+ * physical switch tells you without a console.
  *
- *   - **Detail** (default): cards of at least 96px, so **every field is legible**. The
- *     cards keep the physical reading order — odd numbers first, then even — but wrap to
- *     as many rows as the width allows instead of pretending to be 24 narrow columns.
- *   - **Face**: the exact physical arrangement, 24 narrow cells per row, number + VLAN +
- *     status only. This is the mode for "is anything unplugged on this switch".
+ * ## What each fact is bound to
  *
- * The choice is remembered in `localStorage`, because it is a preference, not a state.
+ * | fact        | faceplate            | inspection grid                  |
+ * | ----------- | -------------------- | -------------------------------- |
+ * | link state  | LED colour + a ring  | a dot, the word, a left rail     |
+ * | port number | the silkscreen       | 32px plate, monospaced           |
+ * | VLAN        | a bar under the jack | `V10` chip in the VLAN's colour  |
+ * | address     | — (it cannot: 23px)  | its own column, monospaced       |
+ * | description | —                    | its own column, truncating       |
  *
- * ## Reading the whole switch before reading one port
- *
- * Above the grid: four counts, and a **proportional status bar** — one bar whose segments
- * are online / offline / disabled / unknown, so the health of the switch is a shape before
- * it is a number. Then a search that filters by port, description, VLAN or address, and
- * the VLAN key, which both explains the colours and highlights one VLAN across the map.
+ * Nothing is claimed twice in the same form: the faceplate is not asked to show an
+ * address, and the grid does not pretend to be the hardware.
  */
 
 export type PortGroup = {
@@ -76,7 +84,7 @@ export function groupKeyOf(name: string): string {
   return match ? match[1] : 'Ports';
 }
 
-/** A numeric label for a port, used as the number printed on the card. */
+/** A numeric label for a port: `GigabitEthernet0/12` → `12`. */
 export function portLabelOf(name: string): string {
   const parts = name.split(/[/:]/);
   return parts[parts.length - 1] || name;
@@ -87,6 +95,18 @@ export function portNumberOf(name: string): number {
   const label = portLabelOf(name);
   const digits = label.match(/\d+/);
   return digits ? Number(digits[0]) : 0;
+}
+
+/**
+ * Is this a copper access port rather than an uplink, a SFP cage or a stack port?
+ *
+ * The faceplate draws pairs for the access ports. An uplink or a fibre module is not
+ * part of that silkscreen — it lives in its own group (`Gi0/49` and above on a 48-port
+ * switch, or `Te1/1/1`) — so it keeps its own group rather than being squeezed into a
+ * pair with a copper port it has nothing to do with.
+ */
+export function isAccessPortName(name: string): boolean {
+  return /^(?:gi|fa|et|eth|gigabit|fastethernet|ethernet)/i.test(name.replace(/[^a-z0-9/.:-]/gi, ''));
 }
 
 export function buildGroups(interfaces: ManagedInterface[]): PortGroup[] {
@@ -107,9 +127,9 @@ export function buildGroups(interfaces: ManagedInterface[]): PortGroup[] {
 }
 
 export type RowLayout = {
-  /** Odd numbers, top row. */
+  /** Odd numbers: the top row of the faceplate. */
   top: ManagedInterface[];
-  /** Even numbers, bottom row. */
+  /** Even numbers: the bottom row of the faceplate. */
   bottom: ManagedInterface[];
 };
 
@@ -124,7 +144,7 @@ export function splitRows(entries: ManagedInterface[]): RowLayout {
   return { top, bottom };
 }
 
-/** The widest row of any group: the one that has to fit in the compact face. */
+/** The widest row of any group: the one that sets how many columns the faceplate draws. */
 export function columnCountOf(groups: PortGroup[]): number {
   return groups.reduce((widest, group) => {
     const rows = splitRows(group.entries);
@@ -135,8 +155,8 @@ export function columnCountOf(groups: PortGroup[]): number {
 /**
  * The VLAN colour for a port, from its slot in the palette.
  *
- * The value is a themed CSS variable, not a fixed hex: the same slot is a bright hue
- * on the dark page and a deeper one on the light page.
+ * A themed CSS variable, not a fixed hex: the same slot is a bright hue on the dark page
+ * and a deeper one on the light page, and the VLAN keeps its identity in both.
  */
 export function vlanColorOf(vlanId: number | null, palette: Record<number, number>): string | null {
   if (vlanId === null) return null;
@@ -173,9 +193,9 @@ export function stateLabelOf(state: PortLinkState): string {
 /**
  * Does this port match a search string?
  *
- * The search covers what an operator actually types when hunting a port: the number
- * (`7`, `gi0/7`), the description on the port, the VLAN, or an address (`30.`).
- * Exported so the matching rule is tested without a browser.
+ * The search covers what an operator types when hunting a port: the number (`7`,
+ * `gi0/7`), the description, the VLAN (`vlan 30` or `30`), or part of an address
+ * (`30.`). Exported so the rule is tested without a browser.
  */
 export function matchesQuery(entry: ManagedInterface, query: string): boolean {
   const needle = query.trim().toLowerCase();
@@ -186,12 +206,18 @@ export function matchesQuery(entry: ManagedInterface, query: string): boolean {
     entry.description,
     entry.vlanId === null ? '' : `vlan ${entry.vlanId}`,
     entry.vlanId === null ? '' : String(entry.vlanId),
-    ...(entry.manual ? [entry.manual.name, entry.manual.ip_address] : []),
+    ...(entry.manual ? [entry.manual.name, entry.manual.ip_address, entry.manual.details] : []),
     ...(entry.addresses ?? []).flatMap((address) => [address.ip, address.label, address.source]),
   ]
     .join(' ')
     .toLowerCase();
   return haystack.includes(needle);
+}
+
+/** `1000` → `1 Gb/s`, `100` → `100 Mb/s`; a speed the switch did not report says nothing. */
+export function speedLabelOf(speedMbps: number | null): string {
+  if (!speedMbps) return '';
+  return speedMbps >= 1000 ? `${speedMbps / 1000} Gb/s` : `${speedMbps} Mb/s`;
 }
 
 const legend: { state: PortLinkState; label: string }[] = [
@@ -204,46 +230,413 @@ const legend: { state: PortLinkState; label: string }[] = [
 /**
  * The status colour of a port, as class names.
  *
- * Written out rather than composed from a template string: Tailwind only emits the
- * classes it can see in the source, and ``bg-${state}`` emits nothing.
+ * Written out rather than composed: Tailwind only emits the classes it can see in the
+ * source, and ``bg-${state}`` emits nothing.
  */
-const STATE_STYLES: Record<PortLinkState, { bar: string; dot: string; text: string; surface: string }> = {
-  up: { bar: 'bg-success', dot: 'bg-success', text: 'text-success', surface: 'border-success/25' },
-  down: { bar: 'bg-muted-foreground/35', dot: 'bg-muted-foreground/45', text: 'text-muted-foreground', surface: 'border-border' },
-  disabled: { bar: 'bg-warning', dot: 'bg-warning', text: 'text-warning', surface: 'border-warning/30' },
-  unknown: { bar: 'bg-border', dot: 'bg-border', text: 'text-muted-foreground', surface: 'border-border' },
+const STATE_STYLES: Record<
+  PortLinkState,
+  { bar: string; dot: string; text: string; led: string; ledGlow: string; ring: string; surface: string }
+> = {
+  up: {
+    bar: 'bg-success',
+    dot: 'bg-success',
+    text: 'text-success',
+    led: 'bg-success',
+    ledGlow: 'shadow-[0_0_6px_var(--success)]',
+    ring: 'ring-success/40',
+    surface: 'border-success/25',
+  },
+  down: {
+    bar: 'bg-muted-foreground/30',
+    dot: 'bg-muted-foreground/45',
+    text: 'text-muted-foreground',
+    led: 'bg-muted-foreground/25',
+    ledGlow: '',
+    ring: 'ring-border',
+    surface: 'border-border',
+  },
+  disabled: {
+    bar: 'bg-warning',
+    dot: 'bg-warning',
+    text: 'text-warning',
+    led: 'bg-warning',
+    ledGlow: 'shadow-[0_0_6px_var(--warning)]',
+    ring: 'ring-warning/40',
+    surface: 'border-warning/30',
+  },
+  unknown: {
+    bar: 'bg-border',
+    dot: 'bg-border',
+    text: 'text-muted-foreground',
+    led: 'bg-border',
+    ledGlow: '',
+    ring: 'ring-border',
+    surface: 'border-border',
+  },
 };
 
-/** `1000` → `1G`, `100` → `100M`; a speed the switch did not report says nothing. */
-function speedLabelOf(speedMbps: number | null): string {
-  if (!speedMbps) return '';
-  if (speedMbps >= 1000) return `${speedMbps / 1000}G`;
-  return `${speedMbps}M`;
+/* ------------------------------------------------------------- the faceplate */
+
+/**
+ * One port on the faceplate: an LED and the number printed on the metal.
+ *
+ * Drawn at the size the hardware has, not at the size of its data: the number is the one
+ * field that must survive being 20px wide, and the LED carries the state. Everything else
+ * about the port is in the inspection grid, where it can be read.
+ */
+function FaceplatePort({
+  entry,
+  vlanColor,
+  dimmed,
+  isSelected,
+  hasFocus,
+  onSelect,
+  onContextMenu,
+}: {
+  entry: ManagedInterface;
+  vlanColor: string | null;
+  dimmed: boolean;
+  isSelected: boolean;
+  /** The port whose row is under the pointer in the grid, or the focused one. */
+  hasFocus: boolean;
+  onSelect: (event: React.MouseEvent) => void;
+  onContextMenu: (event: React.MouseEvent) => void;
+}) {
+  const state = portStateOf(entry);
+  const tone = STATE_STYLES[state];
+  const found = primaryAddressOf(entry);
+  return (
+    <button
+      type="button"
+      data-port={entry.interfaceName}
+      data-state={state}
+      data-vlan={entry.vlanId ?? ''}
+      data-ip={found?.ip ?? ''}
+      aria-pressed={isSelected}
+      aria-label={`Port ${portLabelOf(entry.interfaceName)}, VLAN ${entry.vlanId ?? 'none'}, ${stateLabelOf(state)}${
+        found ? `, address ${found.ip}` : ', no address'
+      }`}
+      title={[
+        entry.interfaceName,
+        entry.description || 'no description',
+        `VLAN ${entry.vlanId ?? '—'}`,
+        stateLabelOf(state),
+        speedLabelOf(entry.speedMbps) || 'speed auto',
+        found ? `${found.ip}${sourceSuffix(found.source)}` : 'no address resolved',
+        'Right-click for actions and details',
+      ].join(' · ')}
+      className={cn(
+        'group/jack relative flex min-w-0 flex-col items-center rounded-[3px] outline-none transition',
+        'focus-visible:ring-2 focus-visible:ring-primary/70',
+        hasFocus && 'ring-1 ring-primary/50',
+        dimmed && 'opacity-30',
+      )}
+      onClick={onSelect}
+      onContextMenu={onContextMenu}
+    >
+      {/* The jack housing: metal, with the jack itself recessed into it. */}
+      <span
+        className={cn(
+          'relative flex w-full flex-col items-center gap-[3px] rounded-[3px] border px-[2px] pb-[3px] pt-[2px] transition-colors',
+          isSelected
+            ? 'border-primary bg-primary/15'
+            : 'border-border/80 bg-secondary/60 group-hover/jack:border-primary/40 group-hover/jack:bg-secondary',
+        )}
+      >
+        {/* The link LED, beside the jack as it is on the hardware. */}
+        <span aria-hidden className={cn('h-[3px] w-full max-w-[14px] rounded-full', tone.led, tone.ledGlow)} />
+        {/* The number on the silkscreen. */}
+        <span
+          className={cn(
+            'w-full truncate text-center font-mono text-[9px] font-semibold leading-none tabular-nums',
+            isSelected ? 'text-primary' : 'text-foreground/75',
+          )}
+        >
+          {portLabelOf(entry.interfaceName)}
+        </span>
+        {/* The VLAN as a hairline under the jack: at this width a colour is all that fits,
+            and the colour is exact because it comes from the VLAN palette. */}
+        <span
+          aria-hidden
+          className="h-[2px] w-full rounded-full"
+          style={{ backgroundColor: vlanColor ?? 'transparent' }}
+        />
+      </span>
+    </button>
+  );
 }
 
 /**
- * The four numbers and the proportional bar.
+ * The faceplate of one group.
  *
- * A single bar of segments answers "how is this switch doing" in the time it takes to
- * look, before any of the 48 cards is read; the counts beside it give the same facts
- * exactly, for the operator who needs the number and not the impression.
+ * A real 48-port switch is 24 columns, each holding a **pair**: the odd number on the top
+ * row, the even number below it, in the same column. That is how the silkscreen reads
+ * (`1 3 5 …` above, `2 4 6 …` below), and drawing it that way means a cable in "port 7"
+ * is found where the hand finds it.
  */
-function Overview({ interfaces }: { interfaces: ManagedInterface[] }) {
+function Faceplate({
+  group,
+  rows,
+  columns,
+  palette,
+  emphasis,
+  selected,
+  focusedPort,
+  onSelect,
+  onContextMenu,
+}: {
+  group: PortGroup;
+  rows: RowLayout;
+  columns: number;
+  palette: Record<number, number>;
+  emphasis: number | null;
+  selected: Set<string>;
+  focusedPort: string;
+  onSelect: (entry: ManagedInterface, event: React.MouseEvent) => void;
+  onContextMenu: (entry: ManagedInterface, event: React.MouseEvent) => void;
+}) {
+  const pairCount = Math.max(rows.top.length, rows.bottom.length);
+  const pairs = Array.from({ length: pairCount }, (_, index) => ({
+    top: rows.top[index] ?? null,
+    bottom: rows.bottom[index] ?? null,
+  }));
+  const jack = (entry: ManagedInterface | null) =>
+    entry ? (
+      <FaceplatePort
+        entry={entry}
+        vlanColor={vlanColorOf(entry.vlanId, palette)}
+        dimmed={emphasis !== null && entry.vlanId !== emphasis}
+        isSelected={selected.has(entry.interfaceName)}
+        hasFocus={focusedPort === entry.interfaceName}
+        onSelect={(event) => onSelect(entry, event)}
+        onContextMenu={(event) => onContextMenu(entry, event)}
+      />
+    ) : (
+      <span aria-hidden className="min-w-0" />
+    );
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+          faceplate
+        </span>
+        <span className="h-px flex-1 bg-border/50" />
+        <span className="font-mono text-[9px] text-muted-foreground/80">
+          {group.entries.length} ports · {pairCount} pairs
+        </span>
+      </div>
+
+      {/* The chassis: one dark surface, the ports sitting in it. */}
+      <div
+        className="relative overflow-hidden rounded-lg border border-border/80 bg-[linear-gradient(180deg,var(--secondary),color-mix(in_srgb,var(--secondary)_70%,var(--background)))] px-2 py-2 shadow-inner"
+        style={{ ['--port-count' as string]: String(columns) }}
+      >
+        {/* The ventilation / label strip along the top of a real chassis: decoration, but
+            it is what makes the panel read as an object instead of a grid of buttons. */}
+        <span
+          aria-hidden
+          className="absolute inset-x-2 top-1 h-px bg-[repeating-linear-gradient(90deg,var(--border)_0_6px,transparent_6px_12px)] opacity-60"
+        />
+        <div
+          className="grid gap-x-1 gap-y-[3px]"
+          style={{ gridTemplateColumns: `repeat(${Math.min(pairCount, 24)}, minmax(0, 1fr))` }}
+        >
+          {pairs.map((pair, index) => (
+            <div key={pair.top?.id ?? pair.bottom?.id ?? index} className="flex min-w-0 flex-col gap-[3px]">
+              {jack(pair.top)}
+              {jack(pair.bottom)}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------- the inspection grid */
+
+/**
+ * One port as a row of a table.
+ *
+ * A table, not a card: the facts of 48 ports only become comparable when they line up in
+ * columns, and the address — the field that decides most questions — gets a column of its
+ * own instead of being squeezed under a number.
+ *
+ * `grid-template-columns` keeps the columns fixed across rows, so an operator can read
+ * down the address column and stop on the one they recognise.
+ */
+function InspectionRow({
+  entry,
+  vlanColor,
+  dimmed,
+  isSelected,
+  onSelect,
+  onContextMenu,
+  onHover,
+}: {
+  entry: ManagedInterface;
+  vlanColor: string | null;
+  dimmed: boolean;
+  isSelected: boolean;
+  onSelect: (event: React.MouseEvent) => void;
+  onContextMenu: (event: React.MouseEvent) => void;
+  onHover: (name: string) => void;
+}) {
+  const state = portStateOf(entry);
+  const tone = STATE_STYLES[state];
+  const found = primaryAddressOf(entry);
+  const number = portLabelOf(entry.interfaceName);
+
+  return (
+    <button
+      type="button"
+      data-row={entry.interfaceName}
+      data-state={state}
+      data-vlan={entry.vlanId ?? ''}
+      data-ip={found?.ip ?? ''}
+      aria-pressed={isSelected}
+      aria-label={`Port ${number}, ${stateLabelOf(state)}, VLAN ${entry.vlanId ?? 'none'}${
+        found ? `, address ${found.ip}` : ', no address'
+      }`}
+      title={[
+        entry.interfaceName,
+        entry.description || 'no description',
+        `VLAN ${entry.vlanId ?? '—'}`,
+        stateLabelOf(state),
+        speedLabelOf(entry.speedMbps) || 'speed auto',
+        found ? `${found.ip}${sourceSuffix(found.source)}` : 'no address resolved',
+        'Right-click for actions and details',
+      ].join(' · ')}
+      className={cn(
+        'group/row relative grid min-w-0 items-center gap-2 rounded-md border px-2 py-1 text-left transition-colors',
+        'hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+        isSelected ? 'border-primary/70 bg-primary/10' : 'border-transparent',
+        dimmed && 'opacity-30',
+      )}
+      style={{
+        gridTemplateColumns: '32px 84px 44px minmax(120px, 1fr) minmax(0, 1.2fr) 58px',
+      }}
+      onClick={onSelect}
+      onContextMenu={onContextMenu}
+      onMouseEnter={() => onHover(entry.interfaceName)}
+      onMouseLeave={() => onHover('')}
+      onFocus={() => onHover(entry.interfaceName)}
+    >
+      {/* The status rail: the state, before any reading. */}
+      <span aria-hidden className={cn('absolute inset-y-1 left-0 w-[3px] rounded-full', tone.bar)} />
+
+      {/* The number plate. */}
+      <span
+        className={cn(
+          'ml-1 flex h-6 items-center justify-center rounded border border-border/70 bg-secondary/70 font-mono text-[12px] font-semibold tabular-nums',
+          isSelected ? 'text-primary' : 'text-foreground',
+        )}
+      >
+        {number}
+      </span>
+
+      {/* The state, in a word and a dot. */}
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', tone.dot)} />
+        <span className={cn('truncate text-[10px] font-medium', tone.text)}>{stateLabelOf(state)}</span>
+      </span>
+
+      {/* The VLAN, in its own colour. */}
+      <span
+        className={cn(
+          'flex h-5 items-center justify-center rounded font-mono text-[10px] font-semibold',
+          vlanColor ? 'text-foreground' : 'border border-dashed border-border text-muted-foreground',
+        )}
+        style={vlanColor ? { backgroundColor: `color-mix(in srgb, ${vlanColor} 22%, transparent)` } : undefined}
+        title={entry.vlanId === null ? 'No VLAN reported for this port' : `VLAN ${entry.vlanId}`}
+      >
+        {entry.vlanId === null ? '—' : `V${entry.vlanId}`}
+      </span>
+
+      {/* The address: the field the panel exists for, so it gets a column and never a
+          truncation to nothing. An absent address says so. */}
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span
+          className={cn(
+            'truncate font-mono text-[11.5px] tabular-nums',
+            found ? 'text-info' : 'text-muted-foreground/60',
+          )}
+        >
+          {found ? found.ip : 'no address'}
+        </span>
+        {found && found.source !== 'manual' && found.source !== 'arp' && (
+          <span className="shrink-0 text-[9px] uppercase tracking-wide text-muted-foreground/80">
+            {found.source === 'camera' || found.source === 'name' ? 'camera' : found.source}
+          </span>
+        )}
+        {found?.label && (
+          <span className="shrink-0 truncate text-[9px] text-muted-foreground">· {found.label}</span>
+        )}
+      </span>
+
+      {/* The description, which is what the operator wrote on the port. */}
+      <span className="truncate text-[10.5px] text-muted-foreground">
+        {entry.description || entry.manual?.name || <span className="text-muted-foreground/50">—</span>}
+      </span>
+
+      {/* The speed. */}
+      <span className="truncate text-right font-mono text-[9.5px] text-muted-foreground">
+        {speedLabelOf(entry.speedMbps) || '—'}
+      </span>
+    </button>
+  );
+}
+
+/** The header of the inspection table: the columns, once. */
+function InspectionHeader() {
+  return (
+    <div
+      className="grid items-center gap-2 px-2 pb-1 pl-3 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground"
+      style={{ gridTemplateColumns: '32px 84px 44px minmax(120px, 1fr) minmax(0, 1.2fr) 58px' }}
+    >
+      <span>#</span>
+      <span>Status</span>
+      <span>VLAN</span>
+      <span>Address</span>
+      <span>Description</span>
+      <span className="text-right">Speed</span>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------------- the summary */
+
+/**
+ * The switch at a glance: four counts and a proportional bar.
+ *
+ * The bar is the shape of the answer — how much of this switch is alive — and the counts
+ * are the same facts exact, for whoever needs the number rather than the impression.
+ */
+function Overview({
+  interfaces,
+  emphasis,
+  onEmphasise,
+}: {
+  interfaces: ManagedInterface[];
+  /** The state being highlighted, if any: clicking a segment filters to it. */
+  emphasis: PortLinkState | null;
+  onEmphasise: (state: PortLinkState | null) => void;
+}) {
   const counts = useMemo(() => {
-    const total = interfaces.length;
     const byState: Record<PortLinkState, number> = { up: 0, down: 0, disabled: 0, unknown: 0 };
     for (const entry of interfaces) byState[portStateOf(entry)] += 1;
     const withAddress = interfaces.filter((entry) => primaryAddressOf(entry) !== null).length;
     const vlans = new Set(interfaces.map((entry) => entry.vlanId).filter((id): id is number => id !== null)).size;
-    return { total, byState, withAddress, vlans };
+    return { total: interfaces.length, byState, withAddress, vlans };
   }, [interfaces]);
 
-  const tiles = [
-    { label: 'Total', value: counts.total, tone: 'text-foreground' },
+  const tiles: { label: string; value: number; tone: string }[] = [
+    { label: 'Ports', value: counts.total, tone: 'text-foreground' },
     { label: 'Online', value: counts.byState.up, tone: 'text-success' },
     { label: 'VLANs', value: counts.vlans, tone: 'text-foreground' },
     {
-      label: 'With an address',
+      label: 'With address',
       value: counts.withAddress,
       tone: counts.withAddress ? 'text-info' : 'text-muted-foreground',
     },
@@ -255,26 +648,41 @@ function Overview({ interfaces }: { interfaces: ManagedInterface[] }) {
         {tiles.map((tile) => (
           <div
             key={tile.label}
-            className="rounded-lg border border-border bg-card px-3 py-2 shadow-sm"
+            className="rounded-lg border border-border bg-card px-3 py-1.5 shadow-sm"
           >
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">{tile.label}</div>
-            <div className={cn('font-mono text-xl font-semibold leading-tight tabular-nums', tile.tone)}>{tile.value}</div>
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {tile.label}
+            </div>
+            <div className={cn('font-mono text-lg font-semibold leading-tight tabular-nums', tile.tone)}>
+              {tile.value}
+            </div>
           </div>
         ))}
       </div>
 
-      {/* The proportional bar: one segment per state, sized by its share. A state with no
-          ports contributes nothing, so the bar is never padded with a zero-width sliver. */}
-      <div className="flex h-2 w-full overflow-hidden rounded-full bg-secondary" role="img" aria-label={statusSummary(counts.byState, counts.total)}>
+      {/* Each segment is a button: clicking it dims every other state, which turns the
+          summary into the filter without adding another control to the toolbar. */}
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-secondary">
         {legend.map((entry) => {
           const count = counts.byState[entry.state];
           if (!count) return null;
+          const active = emphasis === entry.state;
           return (
-            <span
+            <button
               key={entry.state}
-              className={cn('h-full', STATE_STYLES[entry.state].bar)}
-              style={{ width: `${(count / counts.total) * 100}%` }}
+              type="button"
+              aria-pressed={active}
+              aria-label={`${entry.label}: ${count} of ${counts.total} ports. ${
+                active ? 'Stop showing only these.' : 'Show only these.'
+              }`}
+              onClick={() => onEmphasise(active ? null : entry.state)}
               title={`${entry.label}: ${count} of ${counts.total}`}
+              className={cn(
+                'h-full transition-opacity',
+                STATE_STYLES[entry.state].bar,
+                emphasis !== null && !active && 'opacity-40',
+              )}
+              style={{ width: `${(count / counts.total) * 100}%` }}
             />
           );
         })}
@@ -283,145 +691,7 @@ function Overview({ interfaces }: { interfaces: ManagedInterface[] }) {
   );
 }
 
-/** The bar's accessible sentence, so the shape is not the only information. */
-function statusSummary(byState: Record<PortLinkState, number>, total: number): string {
-  return legend
-    .filter((entry) => byState[entry.state] > 0)
-    .map((entry) => `${byState[entry.state]} ${entry.label.toLowerCase()}`)
-    .concat(`of ${total} ports`)
-    .join(', ');
-}
-
-type CardProps = {
-  entry: ManagedInterface;
-  vlanColor: string | null;
-  dimmed: boolean;
-  selection: Selection;
-  order: string[];
-  isSelected: boolean;
-  onSelect: (selection: Selection) => void;
-  onContextMenu: (event: React.MouseEvent, entry: ManagedInterface) => void;
-};
-
-/**
- * One port, as a card.
- *
- * The same component draws both densities: `detail` adds the address and the speed, and
- * the compact face drops everything but the number, the VLAN and the state. Keeping one
- * component means the two modes cannot drift apart in behaviour — selection, the context
- * menu and the tooltip work identically in both.
- */
-function PortCard({ entry, vlanColor, dimmed, selection, order, isSelected, variant, onSelect, onContextMenu }: CardProps & { variant: 'detail' | 'face' }) {
-  const state = portStateOf(entry);
-  const tone = STATE_STYLES[state];
-  const found = primaryAddressOf(entry);
-  const fromCamera = found?.source === 'camera' || found?.source === 'name';
-  const number = portLabelOf(entry.interfaceName);
-  const speed = speedLabelOf(entry.speedMbps);
-  const detail = variant === 'detail';
-
-  return (
-    <button
-      type="button"
-      data-port={entry.interfaceName}
-      data-state={state}
-      data-vlan={entry.vlanId ?? ''}
-      data-ip={found?.ip ?? ''}
-      data-variant={variant}
-      aria-pressed={isSelected}
-      aria-label={`Port ${number}, VLAN ${entry.vlanId ?? 'none'}, ${stateLabelOf(state)}${
-        found ? `, address ${found.ip}` : ', no address'
-      }`}
-      title={[
-        entry.interfaceName,
-        entry.description || 'no description',
-        `VLAN ${entry.vlanId ?? '—'}`,
-        stateLabelOf(state),
-        entry.speedMbps ? `${entry.speedMbps} Mbps` : 'speed auto',
-        found ? `${found.ip}${found.label ? ` (${found.label})` : ''}` : 'no address resolved',
-        'Right-click for actions and details',
-      ].join(' · ')}
-      className={cn(
-        'group relative flex min-w-0 flex-col overflow-hidden rounded-md border bg-card text-left shadow-sm transition',
-        'hover:z-10 hover:-translate-y-px hover:border-primary/60 hover:shadow-md',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-        isSelected ? 'border-primary ring-1 ring-primary/60' : tone.surface,
-        dimmed && 'opacity-25',
-      )}
-      onClick={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
-      onDoubleClick={() => undefined}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        onSelect(contextSelection(selection, entry.interfaceName));
-        onContextMenu(event, entry);
-      }}
-    >
-      {/* The VLAN band: the same colour across every port of a VLAN, so a VLAN is a
-          stripe on the map and a port's VLAN is readable without reading the chip. */}
-      <span aria-hidden className="block h-[3px] w-full" style={{ backgroundColor: vlanColor ?? 'var(--border)' }} />
-      {/* The status rail. */}
-      <span aria-hidden className={cn('absolute bottom-0 left-0 top-[3px] w-[3px]', tone.bar)} />
-
-      <span className={cn('flex min-w-0 flex-col gap-1 pl-2.5 pr-2', detail ? 'py-2' : 'py-1.5')}>
-        <span className="flex min-w-0 items-center justify-between gap-1">
-          <span className="flex min-w-0 items-center gap-1">
-            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', tone.dot)} />
-            <span
-              className={cn(
-                'truncate font-mono font-semibold leading-none text-foreground',
-                detail ? 'text-base' : 'text-[11px]',
-              )}
-            >
-              {number}
-            </span>
-          </span>
-          <span
-            className={cn(
-              'shrink-0 rounded font-mono font-semibold leading-none',
-              detail ? 'px-1 py-0.5 text-[10px]' : 'px-0.5 py-px text-[8px]',
-              vlanColor ? 'text-foreground' : 'text-muted-foreground',
-            )}
-            style={vlanColor ? { backgroundColor: `color-mix(in srgb, ${vlanColor} 20%, transparent)` } : undefined}
-            title={entry.vlanId === null ? 'No VLAN reported for this port' : `VLAN ${entry.vlanId}`}
-          >
-            {entry.vlanId === null ? '—' : `V${entry.vlanId}`}
-          </span>
-        </span>
-
-        {detail && (
-          <>
-            {/* The address, on its own line at a size that can be read: this is the
-                field the map exists to show, and it is never truncated to a gap. */}
-            <span
-              className={cn(
-                'block w-full truncate font-mono text-[11px] leading-tight tabular-nums',
-                found ? 'text-info' : 'text-muted-foreground/60',
-              )}
-              title={found ? `${found.ip}${found.label ? ` · ${found.label}` : ''}` : 'No address resolved for this port'}
-            >
-              {found ? found.ip : 'no address'}
-            </span>
-            <span className="flex min-w-0 items-center gap-1 text-[9px] leading-none">
-              <span className={cn('truncate', tone.text)}>{stateLabelOf(state)}</span>
-              {speed && <span className="text-muted-foreground">· {speed}</span>}
-              {fromCamera && <span className="truncate text-muted-foreground">· camera</span>}
-            </span>
-          </>
-        )}
-      </span>
-    </button>
-  );
-}
-
-/** A section label between rows, so the odd/even reading order is stated, not implied. */
-function RowLabel({ text }: { text: string }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="font-mono text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">{text}</span>
-      <span className="h-px flex-1 bg-border/60" />
-    </div>
-  );
-}
+/* ------------------------------------------------------------------ the panel */
 
 type Props = {
   interfaces: ManagedInterface[];
@@ -431,33 +701,19 @@ type Props = {
   onContextMenu: (entry: ManagedInterface, point: { x: number; y: number }) => void;
 };
 
-/** Where the density preference is remembered. A missing/failing store is not an error. */
-const DENSITY_KEY = 'hf.portMap.density';
-export type PortMapDensity = 'detail' | 'face';
-
-function storedDensity(): PortMapDensity {
-  try {
-    return window.localStorage.getItem(DENSITY_KEY) === 'face' ? 'face' : 'detail';
-  } catch {
-    return 'detail';
-  }
-}
-
 export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu }: Props) {
   void onOpen;
-  // Clicking a VLAN in the key does not select anything by itself: it dims the ports
-  // that are not in that VLAN, so the answer to "where does VLAN 20 live" is the whole
-  // map with one VLAN lit. Clicking the same entry again clears it.
-  const [emphasis, setEmphasis] = useState<number | null>(null);
-  const [density, setDensity] = useState<PortMapDensity>(storedDensity);
+  /** A VLAN to highlight, or a state to isolate; never both, so the map has one question. */
+  const [vlanEmphasis, setVlanEmphasis] = useState<number | null>(null);
+  const [stateEmphasis, setStateEmphasis] = useState<PortLinkState | null>(null);
   const [query, setQuery] = useState('');
+  /** The port under the pointer in the inspection grid, mirrored on the faceplate. */
+  const [hovered, setHovered] = useState('');
 
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const palette = useMemo(() => buildPalette(interfaces), [interfaces]);
   const columns = useMemo(() => columnCountOf(groups), [groups]);
-  // One group at a time, as asked, and the first one starts open so the page is not
-  // a list of collapsed headers on a switch nobody has touched.
   const [openKey, setOpenKey] = useState<string | null>(() => groups[0]?.key ?? null);
   const selected = useMemo(() => new Set(selection.selected), [selection.selected]);
 
@@ -477,97 +733,48 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
     );
   }
 
-  const changeDensity = (next: PortMapDensity) => {
-    setDensity(next);
-    try {
-      window.localStorage.setItem(DENSITY_KEY, next);
-    } catch {
-      /* a browser that refuses storage still gets the mode for this visit */
-    }
+  const visible = (entry: ManagedInterface) =>
+    matchesQuery(entry, query) &&
+    (stateEmphasis === null || portStateOf(entry) === stateEmphasis) &&
+    (vlanEmphasis === null || entry.vlanId === vlanEmphasis);
+
+  const focusPort =
+    hovered ||
+    (selection.selected.length === 1 ? selection.selected[0] : '') ||
+    '';
+
+  const dimmedFor = (entry: ManagedInterface) =>
+    (vlanEmphasis !== null && entry.vlanId !== vlanEmphasis) ||
+    (stateEmphasis !== null && portStateOf(entry) !== stateEmphasis);
+
+  const handleSelect = (entry: ManagedInterface, event: React.MouseEvent) =>
+    onSelect(clickSelection(selection, order, entry.interfaceName, event));
+
+  const handleContext = (entry: ManagedInterface, event: React.MouseEvent) => {
+    event.preventDefault();
+    onSelect(contextSelection(selection, entry.interfaceName));
+    onContextMenu(entry, { x: event.clientX, y: event.clientY });
   };
 
-  const visible = interfaces.filter((entry) => matchesQuery(entry, query));
+  const hidden = interfaces.length - interfaces.filter(visible).length;
 
   return (
     <div className="flex flex-col gap-3">
-      <Overview interfaces={interfaces} />
+      <Overview interfaces={interfaces} emphasis={stateEmphasis} onEmphasise={setStateEmphasis} />
 
-      {/* The toolbar: what the map is showing, how to change it, and how to find one
-          port among 48. */}
+      {/* The toolbar: one search, one VLAN key, and a way back out of every filter. */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-          {legend.map((entry) => (
-            <span key={entry.state} className="flex items-center gap-1.5">
-              <span className={cn('size-2 rounded-sm', STATE_STYLES[entry.state].bar)} />
-              {entry.label}
-            </span>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="relative">
-            <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Find a port, VLAN or address"
-              aria-label="Find a port, VLAN or address"
-              className="h-7 w-48 rounded-md border border-border bg-card pl-7 pr-6 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none focus:ring-1 focus:ring-primary/40"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear the search"
-                onClick={() => setQuery('')}
-                className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <IconX className="size-3" />
-              </button>
-            )}
-          </label>
-
-          {/* The density switch. Two modes, both honest about what they can show. */}
-          <div className="flex items-center rounded-md border border-border bg-card p-0.5" role="group" aria-label="Port density">
-            {(['detail', 'face'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={density === mode}
-                onClick={() => changeDensity(mode)}
-                title={
-                  mode === 'detail'
-                    ? 'Every field legible: number, VLAN, state and address'
-                    : 'The physical face: 24 ports per row, number and VLAN only'
-                }
-                className={cn(
-                  'rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors',
-                  density === mode
-                    ? 'bg-primary/15 text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                )}
-              >
-                {mode === 'detail' ? 'Detail' : 'Face'}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* The VLAN key: a chip in the VLAN's own colour, in front of the count of ports
-          that carry it. Pressing one lights that VLAN and dims the rest. */}
-      {vlanLegend.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">VLAN</span>
           {vlanLegend.map((vlan) => {
             const ports = interfaces.filter((entry) => entry.vlanId === vlan.id).length;
-            const active = emphasis === vlan.id;
+            const active = vlanEmphasis === vlan.id;
             return (
               <button
                 type="button"
                 key={vlan.id}
                 aria-pressed={active}
-                onClick={() => setEmphasis(active ? null : vlan.id)}
+                onClick={() => setVlanEmphasis(active ? null : vlan.id)}
                 title={
                   active
                     ? `Stop highlighting VLAN ${vlan.id}`
@@ -577,64 +784,60 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
                   'flex items-center gap-1 rounded-md border px-1.5 py-0.5 transition-colors',
                   active
                     ? 'border-primary bg-primary/15 text-foreground'
-                    : 'border-border/70 bg-background/60 text-foreground/80 hover:border-primary/50 hover:bg-primary/10',
+                    : 'border-border/70 bg-card text-foreground/80 hover:border-primary/50 hover:bg-primary/10',
                 )}
               >
                 <span className="size-2.5 rounded-sm" style={{ backgroundColor: vlan.color }} />
                 <span className="font-mono text-[10px] font-semibold">{vlan.id}</span>
-                <span className="text-[9px] text-muted-foreground">
-                  {ports} port{ports === 1 ? '' : 's'}
-                </span>
+                <span className="text-[9px] text-muted-foreground">{ports}</span>
               </button>
             );
           })}
-          {emphasis !== null && (
+        </div>
+
+        <div className="flex items-center gap-2">
+          {(vlanEmphasis !== null || stateEmphasis !== null || query) && (
             <button
               type="button"
-              className="ml-1 rounded px-1 text-[9px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              onClick={() => setEmphasis(null)}
+              onClick={() => {
+                setVlanEmphasis(null);
+                setStateEmphasis(null);
+                setQuery('');
+              }}
+              className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
             >
-              clear highlight
+              <IconX className="size-3" /> Clear
             </button>
           )}
+          <label className="relative">
+            <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Port, VLAN, address or description"
+              aria-label="Find a port, VLAN, address or description"
+              className="h-7 w-56 rounded-md border border-border bg-card pl-7 pr-2 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none focus:ring-1 focus:ring-primary/40"
+            />
+          </label>
         </div>
-      )}
+      </div>
 
-      {query && (
+      {hidden > 0 && (
         <p className="text-[11px] text-muted-foreground">
-          {visible.length === 0
-            ? 'No port matches that. Clear the search to see the whole switch.'
-            : `${visible.length} of ${interfaces.length} ports match “${query}”.`}
+          {hidden === interfaces.length
+            ? 'Nothing matches. Clear the filters to see the switch.'
+            : `${interfaces.length - hidden} of ${interfaces.length} ports shown; ${hidden} hidden by the filters.`}
         </p>
       )}
 
       {groups.map((group) => {
         const isOpen = openKey === group.key;
-        const entries = group.entries.filter((entry) => matchesQuery(entry, query));
         const connected = group.entries.filter((entry) => portStateOf(entry) === 'up').length;
-        const rows = splitRows(entries);
-        const shared = {
-          vlanColor: null as string | null,
-          dimmed: false,
-          selection,
-          order,
-        };
-        const card = (entry: ManagedInterface) => (
-          <PortCard
-            key={entry.id}
-            entry={entry}
-            variant={density}
-            vlanColor={vlanColorOf(entry.vlanId, palette)}
-            dimmed={emphasis !== null && entry.vlanId !== emphasis}
-            selection={shared.selection}
-            order={shared.order}
-            isSelected={selected.has(entry.interfaceName)}
-            onSelect={onSelect}
-            onContextMenu={(event, target) => onContextMenu(target, { x: event.clientX, y: event.clientY })}
-          />
-        );
+        const rows = splitRows(group.entries);
+        const shown = group.entries.filter(visible);
         return (
-          <div key={group.key} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+          <section key={group.key} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
             <button
               type="button"
               aria-expanded={isOpen}
@@ -642,7 +845,11 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
               onClick={() => setOpenKey(isOpen ? null : group.key)}
             >
               <span className="flex min-w-0 items-center gap-2">
-                {isOpen ? <IconChevronDown className="size-4 text-muted-foreground" /> : <IconChevronRight className="size-4 text-muted-foreground" />}
+                {isOpen ? (
+                  <IconChevronDown className="size-4 text-muted-foreground" />
+                ) : (
+                  <IconChevronRight className="size-4 text-muted-foreground" />
+                )}
                 <IconStack2 className="size-4 text-primary" />
                 <span className="truncate font-mono text-xs font-semibold">{group.label}</span>
                 <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">
@@ -650,53 +857,77 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
                 </span>
               </span>
               <span className="shrink-0 text-[10px] text-muted-foreground">
-                <span className="font-mono font-semibold text-success">{connected}</span> online
+                <span className="font-mono font-semibold text-success">{connected}</span>/
+                {group.entries.length} online
               </span>
             </button>
 
             {isOpen && (
               <div className="flex flex-col gap-3 border-t border-border/70 px-3 pb-3 pt-2.5">
-                {entries.length === 0 ? (
-                  <p className="py-3 text-center text-[11px] text-muted-foreground">No port in this group matches the search.</p>
-                ) : density === 'detail' ? (
-                  /* Detail: cards wide enough to be read, in the physical order — odd
-                     numbers first, then even — wrapped to the width on offer. */
-                  <>
-                    <RowLabel text="odd ports" />
-                    <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))' }}>
-                      {rows.top.map(card)}
+                {/* The object first: where the cable is. */}
+                <Faceplate
+                  group={group}
+                  rows={rows}
+                  columns={columns}
+                  palette={palette}
+                  emphasis={vlanEmphasis}
+                  selected={selected}
+                  focusedPort={focusPort}
+                  onSelect={handleSelect}
+                  onContextMenu={handleContext}
+                />
+
+                {/* Then the state of the object, in columns that line up. */}
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                      inspection
+                    </span>
+                    <span className="h-px flex-1 bg-border/50" />
+                  </div>
+                  {shown.length === 0 ? (
+                    <p className="py-4 text-center text-[11px] text-muted-foreground">
+                      No port in this group matches the filters.
+                    </p>
+                  ) : (
+                    <div role="table" aria-label={`Ports of ${group.label}`} className="flex flex-col">
+                      <InspectionHeader />
+                      <div className="flex flex-col gap-0.5">
+                        {shown.map((entry) => (
+                          <InspectionRow
+                            key={entry.id}
+                            entry={entry}
+                            vlanColor={vlanColorOf(entry.vlanId, palette)}
+                            dimmed={dimmedFor(entry)}
+                            isSelected={selected.has(entry.interfaceName)}
+                            onSelect={(event) => handleSelect(entry, event)}
+                            onContextMenu={(event) => handleContext(entry, event)}
+                            onHover={setHovered}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    <RowLabel text="even ports" />
-                    <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))' }}>
-                      {rows.bottom.map(card)}
-                    </div>
-                  </>
-                ) : (
-                  /* Face: the exact 2 × 24 arrangement, one narrow cell per port. */
-                  <>
-                    <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-                      {rows.top.map(card)}
-                    </div>
-                    <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-                      {rows.bottom.map(card)}
-                    </div>
-                  </>
-                )}
+                  )}
+                </div>
               </div>
             )}
-          </div>
+          </section>
         );
       })}
 
       <p className="text-[10px] leading-relaxed text-muted-foreground">
-        Every card is one port: the <span className="text-foreground">rail and dot</span> are the link state, the{' '}
-        <span className="text-foreground">band and chip</span> are its VLAN, the large number is the port and the line
-        under it is the address found there. <span className="text-foreground">Detail</span> shows all four fields;{' '}
-        <span className="text-foreground">Face</span> keeps the physical 24-per-row layout for a quick look at what is
-        unplugged. An address marked <span className="text-foreground">camera</span> came from the NVR rather than from
-        the switch. Click to select · Ctrl-click to add · Shift-click for a range · right-click for actions and{' '}
+        The <span className="text-foreground">faceplate</span> is the switch as it looks from the front: one column per
+        pair, the odd number above the even, and the LED is the link. The{' '}
+        <span className="text-foreground">inspection</span> rows below are the same ports as data — number, state, VLAN,
+        address, description and speed — and filtering one never hides the other. Click a status segment or a VLAN chip
+        to isolate it; click <span className="text-foreground">Clear</span> to go back. An address marked{' '}
+        <span className="text-foreground">camera</span> came from the NVR, not from the switch. Click to select ·
+        Ctrl-click to add · Shift-click for a range · right-click for actions and{' '}
         <span className="text-foreground">View details</span>.
       </p>
     </div>
   );
 }
+
+/** Re-exported so the tests and the page can use the same labels without importing the icons. */
+export { legend as PORT_STATE_LEGEND };
