@@ -42,8 +42,16 @@ function startTelnetSwitch(options = {}) {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     let privileged = false;
-    let awaitingUser = true;
+    /**
+     * A vty that uses a **line password** (`line vty 0 4` / `password …` / `login`,
+     * with no `login local`) asks for the password *only* — there is no username
+     * prompt at all. Reported: this is one of the shapes in the field, and a client
+     * that assumes a username prompt sends the username as the password.
+     */
+    const linePasswordOnly = options.linePasswordOnly === true;
+    let awaitingUser = !linePasswordOnly;
     let awaitingPassword = false;
+    let awaitingLinePassword = linePasswordOnly;
     let awaitingEnable = false;
     let pending = '';
 
@@ -52,7 +60,11 @@ function startTelnetSwitch(options = {}) {
     // Real IOS says `User Name:` and some builds print `Login invalid` for a wrong
     // *username* only. `options.prompt` lets a test reproduce either wording.
     const userPrompt = options.userPrompt ?? 'Username: ';
-    socket.write('\r\nUser Access Verification\r\n\r\n' + userPrompt);
+    socket.write(
+      linePasswordOnly
+        ? '\r\nUser Access Verification\r\n\r\nPassword: '
+        : '\r\nUser Access Verification\r\n\r\n' + userPrompt,
+    );
 
     const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
 
@@ -91,7 +103,7 @@ function startTelnetSwitch(options = {}) {
           pending = pending.slice(terminator + length);
           if (ending !== requiredEnding) continue;
           if (candidate) handle(candidate);
-          else if (!awaitingUser && !awaitingPassword && !awaitingEnable) {
+          else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
             socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
           }
         }
@@ -107,7 +119,7 @@ function startTelnetSwitch(options = {}) {
         // Only an idle, logged-in CLI answers an empty line with its prompt. A device
         // waiting at `Password:` (login or enable) says nothing, which is exactly what
         // makes the enable step unambiguous.
-        else if (!awaitingUser && !awaitingPassword && !awaitingEnable) {
+        else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
           socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
         }
         newline = pending.search(/\r\n|\n|\r/);
@@ -119,6 +131,17 @@ function startTelnetSwitch(options = {}) {
       // A telnet server echoes the line it received, which is what makes the echo
       // usable as a delimiter for the answer that follows.
       if (echo) socket.write(line + '\r\n');
+      if (awaitingLinePassword) {
+        if (line !== password) {
+          socket.write('\r\n% Authentication failed\r\n\r\nPassword: ');
+          return;
+        }
+        awaitingLinePassword = false;
+        state.loggedIn = true;
+        socket.write('\r\n');
+        prompt();
+        return;
+      }
       if (awaitingUser) {
         if (line !== username) {
           socket.write('\r\n% Login invalid\r\n\r\n' + userPrompt);

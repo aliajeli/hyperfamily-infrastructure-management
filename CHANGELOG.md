@@ -5,6 +5,37 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Eighth review: a vty with only a line password, and a port map designed around the address
+
+Three changes.
+
+- **A `Password:` prompt with no username is answered with the password.** A Cisco vty with
+  `line vty 0 4` + `password …` + `login` (no `login local`) never prints `Username:` — it
+  asks for the line password only. The client was waiting for a username prompt, so it
+  answered the password prompt with the *username*, and the device replied
+  `% Authentication failed`: a client bug wearing the device's words, and the reported
+  symptom. The prompt itself says which of the two it wants, so when no username was ever
+  asked for, the password is sent. A test names the shape
+  (`tests/support/mock-telnet-server.cjs` `linePasswordOnly`), and the refusal message now
+  says which kind of login it was: *"The device never asked for a username — that is a vty
+  with `password …` and `login`…"*.
+- **The port map is redrawn as a data view with two densities.** See the design note:
+  `design/port-map-design.html` (generated from the real component by
+  `scripts/design-port-map-preview.cjs`).
+  - **Detail** (default): cards of at least 96px, so number, VLAN, state and address are all
+    legible. Physical reading order kept — odd numbers, then even — wrapped to the width
+    available.
+  - **Face**: the exact 2 × 24 physical arrangement, number/VLAN/state only, for "what is
+    unplugged". Why two modes: 48 ports in 2 × 24 at a 1440px screen is **23px per port**,
+    and an IPv4 address needs about 85px to be readable. No type scale fixes that; the
+    layout has to.
+  - A port card carries the VLAN as a top band *and* a tinted chip, the link state as a left
+    rail *and* a dot *and* a word, the port number at 16px monospaced, and the address on
+    its own line — or the words *no address* instead of a blank.
+  - Above the grid: four counts and a **proportional status bar** (the switch's health as a
+    shape before a number), a search over port number/description/VLAN/address, and the VLAN
+    key that highlights one VLAN across the map.
+
 ### Seventh review: the two passwords telnet may need, the cameras found on the switch, and a port map that reads
 
 Four changes reported from use.

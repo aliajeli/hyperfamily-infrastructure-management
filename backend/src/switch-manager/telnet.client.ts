@@ -212,6 +212,13 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     let sentEnable = false;
     let sentEnableSecret = false;
     /** How many times each prompt has been answered, so a repeat is recognised. */
+    /**
+     * True once the device has actually asked for a username.
+     *
+     * A `Password:` prompt with this still false is a line-password login, and the
+     * password belongs there instead of the username.
+     */
+    let askedUser = false;
     let userAnswers = 0;
     let passwordAnswers = 0;
     /** The password that works, once one does; also what the session reports. */
@@ -457,8 +464,18 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
             (rejection
               ? 'The device rejected the stored username or password: ' + rejection.slice(0, 200) + '.'
               : 'The device rejected the stored username or password.') +
-              ' Two passwords were tried (the connection password and the enable secret) and both were refused. ' +
-              'Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
+              ' Two passwords were tried (the connection password and the enable secret) and both were refused.' +
+              /**
+               * What the device asked for, which is the clue that separates a wrong
+               * password from a wrong *kind* of login: a vty with `password …` and
+               * `login` never asks for a username, and telling the operator that is
+               * what turns this message into an action.
+               */
+              (askedUser
+                ? ' The device asked for a username as well, so this is the account, not the login style.'
+                : ' The device never asked for a username — that is a vty with `password …` and `login`,' +
+                  ' which ignores the username and checks only that one line password.') +
+              ' Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
               'and the vty lines must accept telnet (`transport input telnet` or `all`).',
             'auth',
           ),
@@ -493,6 +510,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       if (atPassword && (step === 'password' || step === 'enable-secret')) lastAsked = step === 'password' ? 'password' : 'enable';
 
       if (atUser && step === 'user') {
+        askedUser = true;
         userAnswers += 1;
         consumed = raw.length;
         step = 'password';
@@ -500,7 +518,20 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         armAnswerWatch();
         return;
       }
-      if (atPassword && step === 'password') {
+      /**
+       * A `Password:` the device asks *before* it ever asked for a username.
+       *
+       * Reported, again: `% Authentication failed` with a password that works. One
+       * mechanical cause is a vty that uses a **line password** — `line vty 0 4` +
+       * `password …` + `login`, with no `login local` — which asks for the password
+       * only: there is no `Username:` prompt at all. This client was waiting for a
+       * username, so it answered the password prompt with the *username*, and the device
+       * refused it. The prompt itself says which of the two it wants, so the password is
+       * sent when no username was ever asked for. Nothing is guessed: when the device
+       * asked for a username, that is still what is sent.
+       */
+      const askedPasswordOnly = step === 'user' && !askedUser;
+      if (atPassword && (step === 'password' || askedPasswordOnly)) {
         passwordAnswers += 1;
         consumed = raw.length;
         step = 'prompt';

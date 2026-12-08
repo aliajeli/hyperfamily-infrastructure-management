@@ -190,6 +190,8 @@ test('telnet: a password rejected after the username is reported as an auth erro
       }),
       (error) => {
         assert.equal(error.kind, 'auth');
+        // This device did ask for a username, so the message must not claim otherwise.
+        assert.match(error.message, /asked for a username/i);
         return true;
       },
     );
@@ -331,6 +333,62 @@ test('telnet: both secrets refused reports both, not one', async () => {
         assert.equal(error.kind, 'auth');
         assert.match(error.message, /Two passwords were tried/i);
         assert.match(error.message, /transport input telnet/i);
+        // The device asked for a username here, so the message says so instead of
+        // blaming the login style.
+        assert.match(error.message, /asked for a username/i);
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});
+
+/**
+ * A vty that asks for a **line password** and nothing else.
+ *
+ * This is the shape `line vty 0 4` + `password …` + `login` produces on IOS, and it is
+ * one of the most common ways a correct password is refused by a client: the device
+ * never prints `Username:`, so a client that always sends the username first sends it as
+ * the password. `% Authentication failed` is then a *client* bug wearing the device's
+ * words, which is exactly what was reported.
+ */
+test('telnet: a vty that asks only for the line password logs in with that password', async () => {
+  const device = await startTelnetSwitch({ linePasswordOnly: true, password: 'line-pass' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const opened = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'lahijali',
+      password: 'line-pass',
+      readyTimeoutMs: 15000,
+    });
+    const result = await opened.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    // The username was never sent as a password: the device only ever received the
+    // password, then the command.
+    assert.deepEqual(device.state.input, ['line-pass', 'show version']);
+    opened.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: a wrong line password is reported as an auth error, not as a timeout', async () => {
+  const device = await startTelnetSwitch({ linePasswordOnly: true, password: 'line-pass' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: 'lahijali',
+        password: 'wrong',
+        readyTimeoutMs: 15000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'auth');
         return true;
       },
     );
