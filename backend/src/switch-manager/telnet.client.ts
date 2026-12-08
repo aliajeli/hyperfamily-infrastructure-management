@@ -44,6 +44,17 @@ export type TelnetOptions = {
   password: string;
   readyTimeoutMs?: number;
   /**
+   * Try the other password once if the device refuses the first.
+   *
+   * Reported, twice: telnet still says the credentials are wrong. A device answers a
+   * credential it received but did not accept with `% Authentication failed` — and the
+   * *same* answer for a password that never arrived intact (a stray control byte, the
+   * enable secret saved in the password field, an old password that was replaced). One
+   * retry with the enable secret as the password turns that into a working session
+   * instead of an error the operator cannot act on, and it is reported as such.
+   */
+  alternatePassword?: string;
+  /**
    * The privileged-mode secret.
    *
    * Supplied here — not by the caller after the session opens — because telnet has
@@ -203,6 +214,9 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     /** How many times each prompt has been answered, so a repeat is recognised. */
     let userAnswers = 0;
     let passwordAnswers = 0;
+    /** The password that works, once one does; also what the session reports. */
+    let passwordUsed = options.password;
+    let triedAlternatePassword = false;
     /**
      * The line ending, and whether it was already tried the other way.
      *
@@ -242,7 +256,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
               socket.write(options.username + lineEnding);
             } else if (lastAsked === 'password') {
               step = 'prompt';
-              socket.write(options.password + lineEnding);
+              socket.write(passwordUsed + lineEnding);
             } else if (lastAsked === 'enable') {
               step = 'enable-secret';
               socket.write('enable' + lineEnding);
@@ -321,7 +335,9 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
      * leaves this module; `raw` keeps the real text because the login logic needs it.
      */
     const masked = (text: string) =>
-      [options.password, options.enableSecret ?? ''].filter(Boolean).reduce((safe, secret) => safe.split(secret).join('********'), text);
+      [options.password, options.alternatePassword ?? '', options.enableSecret ?? '']
+        .filter(Boolean)
+        .reduce((safe, secret) => safe.split(secret).join('********'), text);
 
     const push = (text: string) => {
       if (!text) return;
@@ -395,15 +411,55 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         }
         // The device's own line, not the prompt that follows it: the message is what an
         // operator compares against the switch configuration.
-        rejection =
+        const deviceLine =
           tail
             .split(/\r?\n/)
             .map((line) => line.trim())
             .find((line) => line && REJECTION.test(line)) ?? '';
+        /**
+         * One retry with the other stored secret.
+         *
+         * The device answered — it received *something* — but refused it. The most
+         * common reason in this product is that the connection password and the
+         * privileged secret were swapped when they were saved, or that the password was
+         * changed on the switch and the new one was typed into the enable field. Trying
+         * the other secret once costs one login attempt and turns a dead end into a
+         * working session; whichever one works is remembered for the rest of the
+         * session, so commands are not sent on a half-finished login.
+         */
+        if (!triedAlternatePassword && options.alternatePassword && options.alternatePassword !== passwordUsed) {
+          triedAlternatePassword = true;
+          passwordUsed = options.alternatePassword;
+          passwordAnswers = 0;
+          consumed = raw.length;
+          /**
+           * The retry starts from whatever the device is showing *now*: a refused
+           * password usually sends it back to `Username:`, some builds keep the
+           * password prompt. The answer is written immediately rather than waiting for
+           * another prompt, because the prompt that triggers the retry is already in
+           * the text being read.
+           */
+          if (USER_PROMPT_ANYWHERE.test(tail)) {
+            step = 'password';
+            lastAsked = 'user';
+            socket.write(options.username + lineEnding);
+          } else {
+            step = 'prompt';
+            lastAsked = 'password';
+            socket.write(passwordUsed + lineEnding);
+          }
+          armAnswerWatch();
+          return;
+        }
+        rejection = deviceLine;
         fail(
           new TelnetError(
-            (rejection ? 'The device rejected the stored username or password: ' + rejection.slice(0, 200) + '.' : 'The device rejected the stored username or password.') +
-              ' Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user.',
+            (rejection
+              ? 'The device rejected the stored username or password: ' + rejection.slice(0, 200) + '.'
+              : 'The device rejected the stored username or password.') +
+              ' Two passwords were tried (the connection password and the enable secret) and both were refused. ' +
+              'Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
+              'and the vty lines must accept telnet (`transport input telnet` or `all`).',
             'auth',
           ),
         );
@@ -448,7 +504,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         passwordAnswers += 1;
         consumed = raw.length;
         step = 'prompt';
-        socket.write(options.password + lineEnding);
+        socket.write(passwordUsed + lineEnding);
         armAnswerWatch();
         return;
       }
@@ -517,7 +573,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
 
     /** Diagnostics with the secrets masked, at the one point they leave the module. */
     const redact = (text: string) =>
-      [options.password, options.enableSecret ?? '']
+      [options.password, options.alternatePassword ?? '', options.enableSecret ?? '']
         .filter(Boolean)
         .reduce((masked, secret) => masked.split(secret).join('********'), text);
 

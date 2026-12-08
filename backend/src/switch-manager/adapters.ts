@@ -111,6 +111,14 @@ export type Adapter = {
     runningConfig?: string;
     /** The forwarding table, in the form the vendor prints it. */
     macTable?: string;
+    /**
+     * The switch's own IP-to-MAC table.
+     *
+     * A switch that routes knows which address belongs to which learned MAC, and that
+     * is the only layer-3 fact it can supply about a port. Read in the same session as
+     * the forwarding table, so the two are known to belong together.
+     */
+    arpTable?: string;
   };
   parseIdentify?: (output: string) => { model: string; version: string };
   parseInterfaces?: (output: string) => ParsedInterface[];
@@ -118,6 +126,7 @@ export type Adapter = {
   parseVlans?: (output: string) => ParsedVlan[];
   parseStats?: (output: string) => InterfaceStats;
   parseMacTable?: (output: string) => ParsedMacEntry[];
+  parseArpTable?: (output: string) => { ip: string; mac: string }[];
   /** Commands that set `setting` on `interfaceName`, in a form the CLI accepts. */
   buildPortCommands?: (interfaceName: string, setting: PortSetting) => string[];
   /**
@@ -429,6 +438,37 @@ const ciscoInterfacesBrief = (output: string): ParsedInterface[] => {
  * platforms that place it elsewhere. The rows are therefore located by the MAC
  * address and the rest is read around it, rather than by column position.
  */
+/**
+ * `show ip arp` / `show arp` / `display arp`, parsed into address pairs.
+ *
+ * A switch that routes prints `Protocol Address Age (min) Hardware Addr Type Interface`
+ * (`Internet 192.168.10.21 3 001b.2f3a.4c5d ARPA Vlan20`). The address and the hardware
+ * address are the only two columns that matter here; the interface is a VLAN, which is
+ * already known from the port. Some builds put the age in the middle, so the row is
+ * matched by shape rather than by column position.
+ */
+export function genericArpTable(output: string): { ip: string; mac: string }[] {
+  const rows: { ip: string; mac: string }[] = [];
+  const seen = new Set<string>();
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^(Protocol|Internet Address|Address|Interface:|---)/i.test(line)) continue;
+    const ipMatch = line.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+    const macMatch = line.match(/([0-9a-f]{4}[.:-][0-9a-f]{4}[.:-][0-9a-f]{4}|[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{12})/i);
+    if (!ipMatch || !macMatch) continue;
+    const ip = ipMatch[1];
+    const mac = normalizeMac(macMatch[1]);
+    if (!mac || /^(ff:ff:ff:ff:ff:ff|00:00:00:00:00:00|01:00:5e|33:33)/.test(mac)) continue;
+    if (ip.endsWith('.255') || ip.endsWith('.0')) continue;
+    const key = ip + '|' + mac;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({ ip, mac });
+  }
+  return rows;
+}
+
 const ciscoMacTable = (output: string): ParsedMacEntry[] => {
   const result: ParsedMacEntry[] = [];
   const seen = new Set<string>();
@@ -597,6 +637,7 @@ export const ciscoIos: Adapter = {
     stats: (name) => 'show interfaces ' + name,
     runningConfig: 'show running-config',
     macTable: 'show mac address-table',
+    arpTable: 'show ip arp',
   },
   parseIdentify: (output) => ({
     // The product line ('Cisco IOS Software') is not the model. The model is the
@@ -612,6 +653,7 @@ export const ciscoIos: Adapter = {
   parseInterfaces: ciscoInterfaces,
   parseInterfacesFallback: ciscoInterfacesBrief,
   parseMacTable: ciscoMacTable,
+  parseArpTable: genericArpTable,
   parseVlans: (output) => {
     // `show vlan brief`: VLAN  Name  Status  Ports...
     const result: ParsedVlan[] = [];

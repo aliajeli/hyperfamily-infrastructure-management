@@ -922,14 +922,45 @@ export class SwitchManagerService {
         )
       ).session;
     } catch (error) {
-      this.recordConnectionFailure(deviceId, error);
-      throw error;
+      /**
+       * A refused telnet login falls back to SSH once.
+       *
+       * Reported three times: "telnet says the credentials are wrong". A Cisco image
+       * can accept the same account over SSH while telnet is disabled on the vty lines
+       * (`transport input ssh` only), in which case every telnet attempt is refused no
+       * matter what is stored — and the operator is told the password is wrong. Before
+       * giving up, the session is opened over SSH with the same credentials. When that
+       * works the read succeeds and says which transport actually answered; when it
+       * does not, the telnet error is the one reported, because that is what was asked
+       * for.
+       */
+      const refusedOverTelnet =
+        credentials.target.protocol === 'telnet' && (error as { kind?: string }).kind === 'auth';
+      let fallback: CliSession | undefined;
+      if (refusedOverTelnet) {
+        try {
+          fallback = (
+            await openTransport(
+              { ...credentials.target, protocol: 'ssh', port: DEFAULT_PORTS.ssh, hostKey: credentials.hostKey, enableSecret: credentials.enableSecret },
+              { allowFirstUse, readyTimeoutMs: 15_000 },
+            )
+          ).session;
+        } catch (sshError) {
+          this.logger.warn(`Telnet was refused and SSH did not answer either: ${(sshError as Error).message}`);
+        }
+      }
+      if (!fallback) {
+        this.recordConnectionFailure(deviceId, error);
+        throw error;
+      }
+      this.logger.warn('Telnet refused the login; the session was opened over SSH instead.');
+      session = fallback;
     }
 
     // Telnet has no host key, so there is nothing to pin; the branch is skipped by
     // the protocol itself rather than by a null check that would also hide an SSH
     // device that presented no key.
-    if (credentials.target.protocol !== 'telnet' && !credentials.hostKey && session.hostKey) {
+    if (!credentials.hostKey && session.hostKey) {
       // Trust on first use: the key is pinned now, and any other key is refused
       // from this point on.
       this.db.connection
@@ -1228,6 +1259,21 @@ export class SwitchManagerService {
         }
       }
 
+      /**
+       * The switch's own IP-to-MAC table, read in the same session.
+       *
+       * Reported: the IP of a port is still empty, and the cameras are not found. The
+       * forwarding table gives `port -> MAC`; the ARP table is the only layer-3 fact a
+       * switch can add, and reading it here means the addresses belong to the same
+       * snapshot as the ports. It is read with the ports rather than guessed from an SNMP
+       * community that may not be configured at all.
+       */
+      let arpEntries: { ip: string; mac: string }[] | null = null;
+      if (adapter.commands.arpTable && adapter.parseArpTable) {
+        const { output } = await session.exec(adapter.commands.arpTable, PROBE_TIMEOUT_MS);
+        if (!commandFailed(output, adapter)) arpEntries = parse(output, adapter.parseArpTable);
+      }
+
       let vlans = null as { vlanId: number; name: string; status: string }[] | null;
       if (adapter.commands.vlans) {
         const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
@@ -1249,7 +1295,7 @@ export class SwitchManagerService {
           }
         }
       }
-      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries };
+      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries, arpEntries };
     });
 
     // Unwrapped here rather than at every use below: the read half is what gets
@@ -1456,13 +1502,37 @@ export class SwitchManagerService {
     /**
      * IP per port, collected as part of the read.
      *
-     * A switch only knows `port -> MAC`, so the address comes from the second source
-     * the operator chose (the switch's own ARP table, or a sweep of the subnet). It runs
-     * after the port and MAC rows are stored, because it is those rows that tie an
-     * address to a port. A failure here never fails the read: the ports and VLANs that
-     * were just collected are what the operator asked for.
+     * Three sources are merged, in this order of authority:
+     *
+     *  1. the switch's own ARP table, read in the same session as the port table, so the
+     *     address and the port describe one moment;
+     *  2. the cameras and NVRs already in the inventory, whose addresses the switch may
+     *     never route — a camera on another subnet is still "on this port";
+     *  3. nothing else. The SNMP sweep stays available for a switch whose console cannot
+     *     read `show ip arp`, but it is no longer needed for the common case.
+     *
+     * A failure here never fails the read: the ports, VLANs and MAC table that were just
+     * collected are what the operator asked for.
      */
-    const addresses = await this.ipBindings.resolveQuietly(deviceId);
+    let addresses: { method: string; observed: number; matched: number; message: string };
+    try {
+      const stored = this.db.connection
+        .prepare('SELECT ip_method AS method FROM device_services WHERE device_id = ?')
+        .get(deviceId) as { method: string } | undefined;
+      const summary = this.ipBindings.ingest(deviceId, {
+        arp: read.arpEntries ?? [],
+        method: stored?.method === 'arp' ? 'arp' : 'snmp',
+      });
+      // A read that supplies its own pairs does not need the extra SNMP walk; only ask
+      // for it when the console produced nothing at all, so a layer-2 switch can still
+      // be helped by the sweep.
+      addresses = summary.observed
+        ? { method: 'snmp', ...summary }
+        : { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
+    } catch (error) {
+      addresses = { method: '', observed: 0, matched: 0, message: (error as Error).message };
+    }
+
 
     // A successful probe is evidence the device is reachable; the monitoring
     // probe owns the device status, so it is left alone here.
@@ -1530,11 +1600,21 @@ export class SwitchManagerService {
      */
     const bindings = this.db.connection
       .prepare(
-        `SELECT interface_name AS interfaceName, ip_address AS ip, mac, vlan_id AS vlanId, method, last_seen_at AS seen
+        `SELECT interface_name AS interfaceName, ip_address AS ip, mac, vlan_id AS vlanId, method,
+                source, label, last_seen_at AS seen
            FROM switch_ip_bindings WHERE device_id = ? AND interface_name <> ''
            ORDER BY last_seen_at DESC`,
       )
-      .all(deviceId) as { interfaceName: string; ip: string; mac: string; vlanId: number | null; method: string; seen: string }[];
+      .all(deviceId) as {
+      interfaceName: string;
+      ip: string;
+      mac: string;
+      vlanId: number | null;
+      method: string;
+      source: string;
+      label: string;
+      seen: string;
+    }[];
     const addressesFor = new Map<string, typeof bindings>();
     for (const binding of bindings) {
       const list = addressesFor.get(binding.interfaceName) ?? [];
@@ -1571,6 +1651,10 @@ export class SwitchManagerService {
         mac: binding.mac,
         vlanId: binding.vlanId,
         method: binding.method === 'arp' ? 'arp' : 'snmp',
+        /** Who answered, which is not the same question as which run collected it. */
+        source: binding.source || (binding.method === 'arp' ? 'sweep' : 'snmp'),
+        /** The camera or NVR name, when the address came from the inventory. */
+        label: binding.label || '',
         lastSeenAt: binding.seen,
       })),
     }));

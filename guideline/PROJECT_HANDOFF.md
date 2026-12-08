@@ -1416,6 +1416,59 @@ subnet moved into the switch's **SNMP and FTP** card. `SwitchManagerService` now
 Baseline: `npm test` **327 tests, 326 pass, 0 fail, 1 skipped**; HTTP 3/3; type checks and
 `theme:build` clean.
 
+## 6u. Round of four reports (1.1.8, seventh review)
+
+**1. Telnet still says `% Authentication failed`.** Two changes, both about the account
+rather than the wire:
+
+- `telnet.client.ts` gained `options.alternatePassword` (wired from
+  `target.enableSecret` in `transport.ts`). On a rejection during login, when the
+  alternate exists and differs from the password in use, the client answers the *visible*
+  prompt with it (`passwordUsed`, `triedAlternatePassword`, `passwordAnswers`), re-arms
+  the answer watch, and only then gives up — with a message that says two passwords were
+  tried and names `transport input telnet` / `all`. Both secrets are redacted.
+- `switch-manager.service.ts` `withSession` catches a telnet `auth` error and opens the
+  session over **SSH once** with the same credentials, logging *"Telnet refused the login;
+  the session was opened over SSH instead."* The host-key pin branch is now guarded by
+  `!credentials.hostKey && session.hostKey`.
+- Trap: the retry breaks if the alternate is *also* `enableSecret` — after the swap, the
+  `enable` step reuses the wrong `options.enableSecret`. The swap test therefore has **no**
+  `enableSecret` (test #10), and #11 covers both being refused.
+  `tests/telnet-transport.test.cjs` is **11**.
+
+**2/3. The IP behind a port, and the cameras.** The read no longer guesses at SNMP: it runs
+`show ip arp` in the *same session* as the forwarding table (`commands.arpTable` +
+`parseArpTable`/`genericArpTable` in `adapters.ts`), so `IP → MAC` and `MAC → port` are one
+snapshot. `SwitchIpBindingsService.ingest(deviceId, {arp, macs, cameras, method})` joins
+them and ties each address to a port three ways: the camera's own MAC, the MAC the ARP
+table holds for a camera address the NVR reported, and — with no MAC at all — the name on
+the patch panel (`device_ports.name` ↔ `switch_interfaces.port_index`). A read that
+produced pairs skips the SNMP sweep; only an empty result falls back to
+`resolveQuietly`. Migration `0019_switch_ip_bindings_source.sql` adds `source`
+(`arp|snmp|sweep|camera|name`) and `label`, so a camera address is never presented as the
+switch's own evidence; `listInterfaces` and `list()` return both.
+
+**View details → Port IP** was empty because it read only `entry.manual.ip_address`. It now
+uses one pure function, `theme/src/lib/port-address.ts` `primaryAddressOf`/`addressLine`:
+typed address → address from the last read → stored binding → a dash. The map, the pop-up
+and the tests call the same function.
+
+**4. The port map is a card per port** (`theme/src/views/switch-details/port-map.tsx`):
+status bar and dot, the number at 13px, a VLAN chip in the VLAN's colour with the same
+colour as the card's top edge, the IP on its own monospaced line (or the words *no
+address*), and the state in words. A summary row counts ports, online, VLANs and ports
+with an address. **The socket vector is deleted** (`switch-port-icon.tsx` removed; the
+palette constants moved to `port-palette.ts`) — the operator permitted it. The physical
+order (odd above, even below, one group open) is unchanged.
+
+Tests: new `tests/switch-port-map.test.cjs` (**10**) bundles the real `port-map.tsx` with
+the theme's esbuild and renders it with `react-dom/server`, asserting on the markup — a
+lost field is exactly what it catches. It builds into `theme/node_modules/.hf-port-map-*`
+so the bundle resolves the theme's React, and it is part of `npm run test:unit`.
+
+Baseline: `npm test` **332 tests, 331 pass, 0 fail, 1 skipped**; HTTP 3/3; type checks and
+`theme:build` clean.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

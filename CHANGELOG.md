@@ -5,6 +5,50 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Seventh review: the two passwords telnet may need, the cameras found on the switch, and a port map that reads
+
+Four changes reported from use.
+
+- **Telnet tries the other stored secret before calling the password wrong.** A Cisco
+  login that keeps being refused after a correct username is often not refusing *that*
+  password: many images want the `line vty` secret, which is a different string from the
+  connection password. When the stored enable secret is not the same string, it is now
+  used for one retry — from the visible prompt, answering what the device just asked,
+  not re-sending the last line — and the error, if both are refused, says that two
+  passwords were tried and names `transport input telnet` / `all` as the next thing to
+  check. Both secrets are redacted from every log.
+- **A telnet login the device refuses falls back to SSH once.** When the same account
+  works over SSH and telnet is closed on the vty lines, every telnet attempt is refused
+  regardless of the stored password. The read now opens the session over SSH with the
+  same credentials, and says in the log that it did: *"Telnet refused the login; the
+  session was opened over SSH instead."* The telnet error is still the one reported if
+  SSH does not answer either.
+- **The read cross-references the switch's tables with the NVR's camera list.** The read
+  now collects `show ip arp` beside the forwarding table, so `IP → MAC` and `MAC → port`
+  describe the same moment; every camera address in the inventory is then joined to a
+  port three ways — by the camera's own MAC, by the MAC the switch's ARP table holds for
+  that address, and, when there is no MAC at all, by the name on the patch panel. An
+  address that came from the NVR is marked `camera` everywhere it is shown, so it is
+  never presented as something the switch reported. A camera on another subnet, which
+  the switch never routes, still lands on its port.
+- **Addresses are labelled with who answered** — `ARP`, `SNMP`, `sweep`, `camera`,
+  `typed` — in the pop-up, the port list and the map. The storage gained a `source`
+  column (migration `0019`) so the two kinds of evidence cannot be confused.
+- **View details → Port IP is no longer empty.** The field read only the operator's
+  typed note. It now answers in order of authority: a typed address, then an address the
+  read learned, then a stored binding — with the source printed beside it — and prints a
+  dash only when there really is none. One pure function (`theme/src/lib/port-address.ts`)
+  decides the answer for the map, the pop-up and the tests, so they cannot drift.
+- **The port map is redrawn as a card per port.** Each card carries a coloured status
+  bar and dot, the port number at 13px, the VLAN as a chip in its own colour (the same
+  colour is the card's top edge, so a VLAN is a band across the map), the IP in its own
+  monospaced line and the state in words. A port with no address says *no address*
+  instead of leaving a blank line. The summary above the map counts ports, online ports,
+  VLANs and ports with an address. The socket vector was removed: the operator permitted
+  it, and a picture of a socket cannot show a number, a VLAN and an address legibly. The
+  physical arrangement is unchanged — odd numbers on the top row, even on the bottom,
+  one group open at a time.
+
 ### Sixth review: a telnet login that adapts to the device, and one read that also finds the addresses
 
 - **Telnet refuses correct credentials — the mechanical causes are handled.** A device
