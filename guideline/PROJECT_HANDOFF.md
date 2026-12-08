@@ -1479,6 +1479,49 @@ Two traps this test cost a CI run to learn:
 Baseline: `npm test` **332 tests, 331 pass, 0 fail, 1 skipped**; HTTP 3/3; type checks and
 `theme:build` clean.
 
+## 6v. Round of two reports (1.1.8, eighth review)
+
+**Telnet: `% Authentication failed` with a correct password — the line-password vty.**
+
+The device asks only `Password:` — the shape `line vty 0 4` + `password …` + `login`
+produces, with no `login local` — and `telnet.client.ts` was waiting for a username prompt,
+so it answered the *password* prompt with the *username*. The device refused it and said
+`% Authentication failed`, which reads as a wrong password. Fixed with `askedUser`: a
+`Password:` prompt seen while `step === 'user'` **and no username was ever asked for** is a
+line password, and the password is sent. Nothing is guessed — when the device did ask for a
+username, the username is still what is sent. The refusal message now also states which
+login style it saw.
+
+Fixture: `tests/support/mock-telnet-server.cjs` takes `linePasswordOnly: true` (no username
+prompt, `% Authentication failed` on a wrong line password). `tests/telnet-transport.test.cjs`
+is **13**: #12 logs in through a line-password vty and asserts the device received only
+`['line-pass', 'show version']` — proof the username was never sent as a password; #13
+reports a wrong line password as `kind: 'auth'` rather than a timeout.
+
+**Port map: designed as a data view** (`theme/src/views/switch-details/port-map.tsx`).
+
+The constraint that shapes it: 48 ports in 2 × 24 within ~1100px is **23px per port**, and an
+IPv4 address needs ~85px. So two densities, remembered in `localStorage`
+(`hf.portMap.density`):
+
+- `detail` (default) — `repeat(auto-fill, minmax(96px, 1fr))`, physical order (odd row, then
+  even row), every field legible;
+- `face` — `repeat(columns, minmax(0, 1fr))`, the exact 2 × 24 face, number/VLAN/state only.
+
+One `PortCard` component draws both (`variant: 'detail' | 'face'`), so selection, the context
+menu and the tooltip cannot drift. Card anatomy: VLAN band on the top edge + tinted `V##`
+chip, status rail on the left + dot + the word, port number at 16px monospaced, address on its
+own line (`no address` when absent). Above the grid: four counts, a proportional status bar
+with an `aria-label` sentence, a search (`matchesQuery`, exported and tested over number,
+description, `vlan N`, VLAN id and address), and the VLAN key.
+
+`design/port-map-design.html` is a shareable drawing of the new map — it renders the **real**
+component twice with a 48-port fixture and inlines the theme's compiled CSS. Regenerate with
+`node scripts/design-port-map-preview.cjs` after `npm run theme:build`.
+
+Baseline: `npm test` **348 tests, 347 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc` and
+`theme:build` clean.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

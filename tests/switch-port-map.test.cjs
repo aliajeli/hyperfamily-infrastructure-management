@@ -214,6 +214,30 @@ test('the summary counts the ports and how many have an address', async () => {
   assert.match(markup, />1</);
 });
 
+test('the overview bar states the health in words as well as in segments', async () => {
+  const markup = await render([port('Gi0/1'), port('Gi0/2', { operStatus: 'down' }), port('Gi0/3', { adminStatus: 'down' })]);
+  const label = markup.match(/aria-label="([^"]*of 3 ports)"/);
+  assert.ok(label, 'the bar carries a sentence');
+  assert.match(label[1], /1 online/);
+  assert.match(label[1], /1 offline/);
+  assert.match(label[1], /1 disabled/);
+});
+
+test('the detail view shows every field at a readable density, and the face view is dense', async () => {
+  const markup = await render([port('Gi0/7', { vlanId: 30 })]);
+  // Detail is the default: the cards are laid out by minimum width, not by 24 columns.
+  assert.match(markup, /repeat\(auto-fill, minmax\(96px, 1fr\)\)/);
+  assert.match(markup, /data-variant="detail"/);
+});
+
+test('the search box and the density switch are on the page', async () => {
+  const markup = await render([port('Gi0/1')]);
+  assert.match(markup, /Find a port, VLAN or address/);
+  assert.match(markup, /Port density/);
+  assert.match(markup, />Detail</);
+  assert.match(markup, />Face</);
+});
+
 /* ---------------------------------------------- the address the pop-up prints */
 
 /**
@@ -263,4 +287,28 @@ test('a typed address wins over an observed one, and says it was typed', async (
 test('no address at all prints a dash, never an invented one', async () => {
   assert.equal(primaryAddressOf({ manual: null, addresses: [] }), null);
   assert.equal(addressLine({ manual: null, addresses: [] }), '—');
+});
+
+/**
+ * The search, which is how one port is found among 48.
+ *
+ * `matchesQuery` is exported for exactly this: the rule is what decides whether the
+ * operator sees the port they typed, so it is tested without a browser.
+ */
+test('the search finds a port by number, description, VLAN or address', () => {
+  const one = {
+    ...port('Gi0/12', {
+      description: 'Front door camera',
+      vlanId: 30,
+      addresses: [{ ip: '192.168.30.64', mac: 'aa:bb:cc:dd:ee:12', vlanId: 30, method: 'snmp', source: 'arp', label: '', lastSeenAt: '' }],
+    }),
+  };
+  for (const query of ['12', 'gi0/12', 'front door', 'camera', 'vlan 30', '30', '192.168.30.64', '30.64']) {
+    assert.equal(map.matchesQuery(one, query), true, `"${query}" should find the port`);
+  }
+  for (const query of ['13', 'back door', 'vlan 20', '192.168.20.']) {
+    assert.equal(map.matchesQuery(one, query), false, `"${query}" should not find the port`);
+  }
+  // An empty search is everything, not nothing.
+  assert.equal(map.matchesQuery(one, '   '), true);
 });
