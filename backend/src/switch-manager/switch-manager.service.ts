@@ -22,6 +22,7 @@ import {
   capabilitiesOf,
   commandFailed,
   detectAdapter,
+  runFirstAccepted,
 } from './adapters';
 import { SwitchIpBindingsService } from '../snmp/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
@@ -934,6 +935,21 @@ export class SwitchManagerService {
        * does not, the telnet error is the one reported, because that is what was asked
        * for.
        */
+      /**
+       * A telnet login refused while the *device's own* authentication backend is
+       * unreachable is not a wrong password.
+       *
+       * Reported with a real configuration: `aaa authentication login telnet group
+       * tacacs+ local` plus `line vty 0 4 / login authentication telnet`. Every telnet
+       * login is then checked against the TACACS+ server first; when that server cannot be
+       * reached, the login fails before the local account is ever consulted, and the
+       * device says `% Authentication failed`. SSH on the same box may use a different
+       * method list (`aaa authentication login ssh group tacacs+ local`, or the default),
+       * so it is worth trying — and worth saying why, because the fix is on the network,
+       * not in the stored password.
+       */
+      const refusal = (error as Error).message;
+      const aaaSuspect = /tacacs|radius|aaa|authentication backend/i.test(refusal);
       const refusedOverTelnet =
         credentials.target.protocol === 'telnet' && (error as { kind?: string }).kind === 'auth';
       let fallback: CliSession | undefined;
@@ -953,7 +969,11 @@ export class SwitchManagerService {
         this.recordConnectionFailure(deviceId, error);
         throw error;
       }
-      this.logger.warn('Telnet refused the login; the session was opened over SSH instead.');
+      this.logger.warn(
+        (aaaSuspect
+          ? 'Telnet refused the login and the device names an authentication server (TACACS+/RADIUS); '
+          : 'Telnet refused the login; ') + 'the session was opened over SSH instead.',
+      );
       session = fallback;
     }
 
@@ -1251,11 +1271,38 @@ export class SwitchManagerService {
        * green. It is read here, next to the port table, and stored as a snapshot.
        */
       let macEntries: ParsedMacEntry[] | null = null;
-      if (adapter.commands.macTable && adapter.parseMacTable && adapter.capabilities.has('macTable')) {
-        const { output } = await session.exec(adapter.commands.macTable, PROBE_TIMEOUT_MS);
-        if (!commandFailed(output, adapter)) {
-          const parsed = parse(output, adapter.parseMacTable);
+      /**
+       * The forwarding table, under whichever name this release answers to.
+       *
+       * Reported on a Catalyst running 12.2: the table exists, but `show mac address-table`
+       * is not a command on that release — the read was sending a name the device rejects
+       * and storing "no entries". The accepted command is kept in `macCommand` so the read
+       * can say which one it used.
+       */
+      let macCommand = '';
+      let macNote = '';
+      if (adapter.parseMacTable && adapter.capabilities.has('macTable')) {
+        const accepted = await runFirstAccepted(
+          session,
+          [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])],
+          adapter,
+          PROBE_TIMEOUT_MS,
+        );
+        if (accepted) {
+          macCommand = accepted.command;
+          const parsed = parse(accepted.output, adapter.parseMacTable);
           if (parsed) macEntries = parsed;
+          else macNote = `'${accepted.command}' answered, but nothing in the reply looked like a MAC table.`;
+        } else {
+          /**
+           * Every name was refused. Saying so is the point: the previous behaviour stored
+           * an empty table and reported nothing, which looked like a switch with no
+           * addresses behind its ports instead of a read that failed its command.
+           */
+          macNote =
+            'The forwarding table could not be read: ' +
+            [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])].filter(Boolean).join(' and ') +
+            ' were both refused by the device.';
         }
       }
 
@@ -1269,9 +1316,17 @@ export class SwitchManagerService {
        * community that may not be configured at all.
        */
       let arpEntries: { ip: string; mac: string }[] | null = null;
-      if (adapter.commands.arpTable && adapter.parseArpTable) {
-        const { output } = await session.exec(adapter.commands.arpTable, PROBE_TIMEOUT_MS);
-        if (!commandFailed(output, adapter)) arpEntries = parse(output, adapter.parseArpTable);
+      if (adapter.parseArpTable) {
+        const accepted = await runFirstAccepted(
+          session,
+          [adapter.commands.arpTable, ...(adapter.commands.arpTableAlternatives ?? [])],
+          adapter,
+          PROBE_TIMEOUT_MS,
+        );
+        if (accepted) {
+          const parsed = parse(accepted.output, adapter.parseArpTable);
+          if (parsed) arpEntries = parsed;
+        }
       }
 
       let vlans = null as { vlanId: number; name: string; status: string }[] | null;
@@ -1295,7 +1350,7 @@ export class SwitchManagerService {
           }
         }
       }
-      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries, arpEntries };
+      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries, macCommand, macNote, arpEntries };
     });
 
     // Unwrapped here rather than at every use below: the read half is what gets
@@ -1563,6 +1618,9 @@ export class SwitchManagerService {
       vlans: result.vlans?.length ?? null,
       /** Rows in the forwarding table, null when the vendor does not offer one. */
       macEntries: result.macEntries?.length ?? null,
+      /** The command that produced the forwarding table, and why it may be empty. */
+      macSourceCommand: result.macCommand,
+      macNote: result.macNote,
       statisticsCollected: Object.keys(result.stats).length,
       /** Which command produced the port list, and what the other one said. */
       portSourceCommand: result.portSourceCommand,

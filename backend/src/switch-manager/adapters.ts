@@ -119,6 +119,19 @@ export type Adapter = {
      * the forwarding table, so the two are known to belong together.
      */
     arpTable?: string;
+    /**
+     * The same capability under the names other releases use.
+     *
+     * Reported on a 12.2 Catalyst: `show mac address-table` is not a command there (it
+     * arrived in 12.2(25)SE), and on some distributions the same table is
+     * `show mac-address-table`. A vendor adapter knows its product family, not the exact
+     * release on the wire, so a command is tried in order and the first one the device
+     * accepts is used — the alternative, guessing one name, is what produced an empty
+     * forwarding table on a switch that has one.
+     */
+    macTableAlternatives?: string[];
+    arpTableAlternatives?: string[];
+    vlanAlternatives?: string[];
   };
   parseIdentify?: (output: string) => { model: string; version: string };
   parseInterfaces?: (output: string) => ParsedInterface[];
@@ -637,6 +650,12 @@ export const ciscoIos: Adapter = {
     stats: (name) => 'show interfaces ' + name,
     runningConfig: 'show running-config',
     macTable: 'show mac address-table',
+    /**
+     * IOS 12.2 and the older 12.2SE trains only know `show mac-address-table`; the
+     * space-separated form arrived later and is now the documented one. Both are offered,
+     * preferred order first, so one adapter serves every Catalyst in a mixed estate.
+     */
+    macTableAlternatives: ['show mac-address-table'],
     arpTable: 'show ip arp',
   },
   parseIdentify: (output) => ({
@@ -1197,6 +1216,30 @@ export function detectAdapter(banner: string): Adapter {
 }
 
 /** True when the CLI output contains a rejection for the vendor. */
+/**
+ * Run the first command of a candidate list that the device accepts.
+ *
+ * An old IOS rejects a command it does not know with `% Invalid input` (or
+ * `% Unrecognized command`), which is caught by `commandFailed`; anything else — a table,
+ * an empty answer, a prompt — is accepted. The command that worked is returned with the
+ * output so it can be recorded in the read's result and shown to the operator: a read that
+ * silently used `show mac-address-table` on one switch and `show mac address-table` on
+ * another is a read nobody can reproduce.
+ */
+export async function runFirstAccepted(
+  session: { exec: (command: string, timeoutMs?: number) => Promise<{ output: string }> },
+  commands: (string | undefined)[],
+  adapter: Adapter,
+  timeoutMs?: number,
+): Promise<{ command: string; output: string } | null> {
+  for (const command of commands) {
+    if (!command) continue;
+    const { output } = await session.exec(command, timeoutMs);
+    if (!commandFailed(output, adapter)) return { command, output };
+  }
+  return null;
+}
+
 export function commandFailed(output: string, adapter: Adapter): boolean {
   return adapter.errorPatterns.some((pattern) => pattern.test(output));
 }

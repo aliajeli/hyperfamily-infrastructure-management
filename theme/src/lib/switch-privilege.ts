@@ -45,11 +45,25 @@ export function describeProbe(result: SwitchProbeResult, hasEnableSecret: boolea
       : ` Addresses: ${result.addresses.observed} found, ${result.addresses.matched} tied to a port` +
         ` (${result.addresses.method === 'arp' ? 'subnet sweep' : 'SNMP table'}).`
     : '';
+  /**
+   * The forwarding table is reported, including when it could not be read.
+   *
+   * Reported: a switch with no addresses shown on any port. Two separate reasons existed,
+   * and one of them was a command the release does not have — which used to be silence.
+   * The read now says which command produced the table, or which ones were refused.
+   */
+  const macs = result.macNote
+    ? ` Forwarding table: ${result.macNote}`
+    : result.macEntries === null || result.macEntries === undefined
+      ? ''
+      : ` Forwarding table: ${result.macEntries} entries` +
+        `${result.macSourceCommand ? ` from \`${result.macSourceCommand}\`` : ''}.`;
   return (
     `${result.adapterLabel}${result.model ? ` · ${result.model}` : ''}: ` +
     `${result.interfaces ?? 0} interfaces, ${result.vlans ?? 0} VLANs read in ${result.durationMs} ms` +
     (result.mode ? ` over ${result.mode === 'shell' ? 'an interactive shell' : 'the exec channel'}` : '') +
     '.' +
-    addresses
+    addresses +
+    macs
   );
 }

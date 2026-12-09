@@ -938,3 +938,32 @@ test.describe('ssh client', () => {
     }
   });
 });
+
+/**
+ * The MAC-table note, which is how a refused command stops being silent.
+ *
+ * Reported: black-box "it cannot read the information". On IOS 12.2 the forwarding table
+ * command does not exist; before this, the read stored an empty table and said nothing. The
+ * result now carries the command that worked, or a sentence naming the ones that were
+ * refused, and the address pass can no longer be blamed for an empty table it never got.
+ */
+test('a refused forwarding-table command is reported, not stored as an empty table', async () => {
+  const { ciscoIos, runFirstAccepted } = require('../backend-dist/switch-manager/adapters.js');
+  const refuser = { exec: async () => ({ output: "% Invalid input detected at '^' marker." }) };
+  const accepted = await runFirstAccepted(
+    refuser,
+    [ciscoIos.commands.macTable, ...(ciscoIos.commands.macTableAlternatives ?? [])],
+    ciscoIos,
+  );
+  assert.equal(accepted, null, 'no name was accepted');
+
+  // A device that answers, with a table.
+  const responder = (output) => ({ exec: async () => ({ output }) });
+  const found = await runFirstAccepted(
+    responder('Vlan    Mac Address       Type        Ports\n  50    001b.2f3a.4c5d    DYNAMIC     Fa0/1\n'),
+    [ciscoIos.commands.macTable, ...(ciscoIos.commands.macTableAlternatives ?? [])],
+    ciscoIos,
+  );
+  assert.equal(found?.command, 'show mac address-table');
+  assert.equal(ciscoIos.parseMacTable(found.output).length, 1);
+});

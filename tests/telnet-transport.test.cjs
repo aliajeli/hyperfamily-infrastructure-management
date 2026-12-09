@@ -396,3 +396,44 @@ test('telnet: a wrong line password is reported as an auth error, not as a timeo
     await device.close();
   }
 });
+
+/**
+ * The forwarding table on a release that does not have `show mac address-table`.
+ *
+ * Reported with a real `show running-config`: a Catalyst on **12.2**, where the table is
+ * `show mac-address-table`. The read sent the modern name, the device answered
+ * `% Invalid input`, and the result was stored as "no MAC entries" — so no port ever got an
+ * address and nothing said why. The adapter now offers both names and the accepted one is
+ * recorded.
+ */
+test('telnet: the forwarding table is read under the name the release knows', async () => {
+  const device = await startTelnetSwitch({ legacyMacTable: true, enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  const { ciscoIos, runFirstAccepted } = require(join(__dirname, '..', 'backend-dist', 'switch-manager', 'adapters.js'));
+  try {
+    const opened = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      enableSecret: 'enable-secret',
+      readyTimeoutMs: 15000,
+    });
+    const accepted = await runFirstAccepted(
+      opened,
+      [ciscoIos.commands.macTable, ...(ciscoIos.commands.macTableAlternatives ?? [])],
+      ciscoIos,
+      15000,
+    );
+    assert.ok(accepted, 'one of the names was accepted');
+    assert.equal(accepted.command, 'show mac-address-table', 'the 12.2 name is the one that worked');
+    assert.match(accepted.output, /001b\.2f3a\.4c5d/);
+    // And the accepted command really produced parseable rows.
+    const rows = ciscoIos.parseMacTable(accepted.output);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].interfaceName, 'Fa0/1');
+    opened.close();
+  } finally {
+    await device.close();
+  }
+});
