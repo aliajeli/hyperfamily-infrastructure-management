@@ -55,6 +55,17 @@ export type TelnetOptions = {
    */
   alternatePassword?: string;
   /**
+   * Accept the login the operator just typed into the terminal, when it asked for a username
+   * that could not be stored.
+   *
+   * Reported: the form now (correctly) lets a telnet switch be saved with no account — but this
+   * device's vty really does ask for one, and the answer was a dead end. The terminal is the
+   * place where the account is already known and already proven: the operator typed it. This
+   * flag lets the session use those credentials instead of refusing them, so the terminal opens,
+   * and the account can then be saved from the same session.
+   */
+  recoveredCredentials?: boolean;
+  /**
    * The privileged-mode secret.
    *
    * Supplied here — not by the caller after the session opens — because telnet has
@@ -87,6 +98,27 @@ export type TelnetSession = {
    * runner reads this so it never probes for one.
    */
   transport: 'telnet';
+  /**
+   * The account the device accepted at login, when one was used.
+   *
+   * Empty on a password-only vty. It exists so the terminal can offer to **save** the account
+   * the operator typed, instead of asking for it again — and so a read taken from that session
+   * reports who it logged in as.
+   */
+  loginUsername: string;
+  /**
+   * Tell the login handshake what the operator typed at a username prompt.
+   *
+   * Only used in the recovery path: the empty-username case waits for the operator instead of
+   * refusing, and the password that follows is then answered by the same state machine.
+   */
+  noteTypedAccount(username: string): void;
+  /** True once the login is done, so the bridge will not keep hand-holding a settled session. */
+  loginSettled(): boolean;
+  /** True while the login is waiting for the operator's account at `Username:`. */
+  waitingForAccount(): boolean;
+  /** A reason the login could not proceed, when it already knows one. */
+  loginFailure(): string;
 };
 
 export type TelnetShellChannel = {
@@ -225,6 +257,21 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
      * password belongs there instead of the username.
      */
     let askedUser = false;
+    /**
+     * The username the device accepted, when it asked for one.
+     *
+     * Only meaningful for the recovery path (see `recoveredCredentials`): it is what the operator
+     * typed into the terminal, and it is handed back so it can be stored rather than retyped.
+     */
+    let acceptedUsername = '';
+    /**
+     * The recovery path is waiting for the operator to type the username at this prompt.
+     *
+     * Nothing is written by the login state machine in that case: the input comes from the
+     * terminal, one keystroke at a time, and `noteTypedAccount()` tells this handshake what it
+     * was so the password step that follows can be answered by the state machine.
+     */
+    let waitingForTypedAccount = false;
     let userAnswers = 0;
     let passwordAnswers = 0;
     /** The password that works, once one does; also what the session reports. */
@@ -320,12 +367,34 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     let enableRejected = false;
     let privileged = false;
     let settled = false;
+    /**
+     * The session was already handed to the caller while the login was still open.
+     *
+     * Reported: the terminal could not open on a `login local` vty at all — the promise only
+     * resolves once the login is done, and the login needs the account typed *into that very
+     * screen*, so the screen waited two minutes for a keystroke it never got. The recovery
+     * login therefore delivers the session as soon as it is waiting for the operator, and the
+     * rest of the handshake runs on the already-delivered object.
+     */
+    let delivered = false;
+    /** Why the login did not finish, once it is too late for a rejection to say so. */
+    let loginFailureText = '';
 
     const fail = (error: TelnetError) => {
       if (settled) return;
       settled = true;
       if (answerTimer) clearTimeout(answerTimer);
+      clearTimeout(timer);
       socket.destroy();
+      /**
+       * A login that fails after the session was delivered has nobody left to reject: the
+       * terminal is already attached. The reason is kept for `loginFailure()` so the screen can
+       * say what happened instead of staying silent.
+       */
+      if (delivered) {
+        loginFailureText = error.message;
+        return;
+      }
       reject(error);
     };
 
@@ -364,10 +433,21 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       return `The device did not answer the telnet connection in time (it went quiet while ${where}).${hint}`;
     };
 
-    const timer = setTimeout(
+    /**
+     * The login timeout, in one place.
+     *
+     * A recovery login hands the session to the terminal *before* it is finished, so this timer
+     * is armed twice and cancelled once: when the session is handed over, the operator is given
+     * the whole patience again from the moment the account was typed.
+     */
+    let timer = setTimeout(
       () => fail(new TelnetError(silentReason(), 'timeout')),
       readyTimeout,
     );
+    const restartTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new TelnetError(silentReason(), 'timeout')), readyTimeout);
+    };
 
     const filter = telnetFilter((verb, option) => {
       const reply = telnetReply(verb, option);
@@ -411,6 +491,24 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       settled = true;
       if (answerTimer) clearTimeout(answerTimer);
       clearTimeout(timer);
+      // Delivered early (recovery login): the caller already holds this session.
+      if (delivered) return;
+      resolve(buildSession());
+    };
+
+    /**
+     * Hand the session over while the login is still waiting for the operator's account.
+     *
+     * The channel has to exist before the password prompt arrives, because the keystrokes that
+     * answer `Username:` come from that channel. Everything the caller reads later
+     * (`loginSettled`, `loginUsername`, `loginFailure`) is a live read of this closure, so the
+     * partially finished handshake keeps working on the delivered session.
+     */
+    const deliverForRecovery = () => {
+      if (delivered) return;
+      delivered = true;
+      if (answerTimer) clearTimeout(answerTimer);
+      clearTimeout(timer);
       resolve(buildSession());
     };
 
@@ -425,6 +523,16 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * accepted the username, and the operator was sent to re-enter credentials that
        * were correct. Each step now gets the text it is actually answering.
        */
+      /**
+       * While the operator is typing the account, the handshake stays out of the way.
+       *
+       * The device's `Username:` prompt is answered from the keyboard in the terminal, byte
+       * for byte. Acting on the prompt here would answer it a second time — with the empty
+       * stored username — and the account the operator typed would be reported as one that was
+       * never asked for. `noteTypedAccount()` resumes the handshake at the password step.
+       */
+      if (waitingForTypedAccount) return;
+
       const tail = raw.slice(consumed);
       if (!tail.trim()) return;
 
@@ -488,9 +596,24 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
            * the text being read.
            */
           if (USER_PROMPT_ANYWHERE.test(tail)) {
-            step = 'password';
-            lastAsked = 'user';
-            socket.write(options.username + lineEnding);
+            /**
+             * Only an account that exists is resent.
+             *
+             * A password-only vty that refuses the password asks for it again, sometimes with
+             * a `Username:` line in the text being read (a reused buffer, or a banner). Sending
+             * an empty username there would answer the password prompt with a blank line and
+             * report the retry as "an account was tried" when no account exists.
+             */
+            if (options.username) {
+              step = 'password';
+              lastAsked = 'user';
+              acceptedUsername = options.username;
+              socket.write(options.username + lineEnding);
+            } else {
+              step = 'prompt';
+              lastAsked = 'password';
+              socket.write(passwordUsed + lineEnding);
+            }
           } else {
             step = 'prompt';
             lastAsked = 'password';
@@ -514,7 +637,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
                * step obvious, and it differs per setup: an account (username + password), a
                * line password (no username), and the enable secret as the only retry.
                */
-              (askedUser && options.username
+              (askedUser && acceptedUsername
                 ? ' An account was tried (username and password) and refused.'
                 : askedUser
                   ? ' The device asked for a username, but none is stored: this vty needs an account, so add one above.'
@@ -589,22 +712,45 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
          */
         if (!options.username) {
           /**
-           * The device wants an account and none is stored: say so at once.
+           * The device wants an account and none is stored.
            *
            * Reported: with telnet, the form asked for a username because the client would
            * answer an empty one — which a `login local` vty refuses, and which a
            * password-only vty never asks for. Waiting out the timeout here would report
            * "the device went quiet", which is the wrong fault: the fix is one field in the
            * form, so the message names it.
+           *
+           * The terminal takes the other branch. There the operator has *just typed* the
+           * account in front of us, so refusing to use it made the one screen that can solve
+           * this the one screen that could not: the login typed at the terminal is used, and
+           * handed back with the session so it can be stored.
            */
-          fail(
-            new TelnetError(
-              'The device asked for a username, but none is stored for this switch: this vty needs an account.',
-              'auth',
-            ),
-          );
+          if (!options.recoveredCredentials) {
+            fail(
+              new TelnetError(
+                'The device asked for a username, but none is stored for this switch: this vty needs an account.' +
+                  ' Open the terminal on this switch and log in by hand — the account you type there can then be saved.',
+                'auth',
+              ),
+            );
+            return;
+          }
+          // Recovery: take what the operator typed. Nothing is sent here — the shell bridge
+          // answers the prompt with the operator's own input, and this handshake only reads
+          // the password that follows.
+          waitingForTypedAccount = true;
+          /** The terminal is opened *now*: the account it waits for is typed on that screen. */
+          deliverForRecovery();
           return;
         }
+        /**
+         * The account that is being sent is remembered.
+         *
+         * It is what the terminal reports so the operator can save it, and what a read reports
+         * as the login it used. A password-only vty never reaches this branch, so its value
+         * stays empty — which is the honest answer there.
+         */
+        acceptedUsername = options.username;
         socket.write(options.username + lineEnding);
         armAnswerWatch();
         return;
@@ -718,6 +864,63 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * used to cost this transport 8 seconds per read before any command was sent.
        */
       transport: 'telnet' as const,
+      /** Read live: the recovery login learns the account after this object was handed over. */
+      get loginUsername() {
+        return acceptedUsername;
+      },
+      noteTypedAccount: (username: string) => {
+        /**
+         * The account the operator typed is the account, full stop: it is marked accepted and
+         * the password prompt that follows is answered by this handshake with the stored
+         * password. Nothing is validated here — the device is the one that decides.
+         */
+        if (!waitingForTypedAccount) return;
+        waitingForTypedAccount = false;
+        acceptedUsername = username.slice(0, 120);
+        askedUser = true;
+        step = 'password';
+        /**
+         * Everything received so far is behind us.
+         *
+         * The `Username:` prompt and the echo of what was typed are part of the same stream, and
+         * the password prompt comes after them. The next thing to answer is that password.
+         */
+        /**
+         * If the device has *already* asked for the password, that prompt is answered now.
+         *
+         * In the terminal the account is typed and echoed, and the device usually prints
+         * `Password:` in the same breath — before the operator's Enter reaches this handshake.
+         * Consuming that text would leave the login waiting for a prompt that already arrived,
+         * so the stream is rewound to the password prompt when there is one and the answer is
+         * sent immediately.
+         */
+        // The prompt is matched case-insensitively, like everywhere else (`Password:`).
+        const passwordAt = [
+          ...raw.matchAll(new RegExp(PASSWORD_PROMPT_ANYWHERE.source, PASSWORD_PROMPT_ANYWHERE.flags + 'g')),
+        ].pop();
+        consumed = passwordAt?.index ?? raw.length;
+        armAnswerWatch();
+        answerLogin();
+        /**
+         * A fresh patience for the answer that follows.
+         *
+         * The operator may sit at the login prompt for as long as they like — that is not the
+         * device going quiet. Once the account is in, the password step gets the full timeout
+         * from this moment.
+         */
+        restartTimer();
+      },
+      loginSettled: () => loggedIn,
+      /**
+       * True while the login is waiting for the operator to type the account.
+       *
+       * The terminal uses this to decide whether keystrokes belong on the wire: before the
+       * account they do (that is the login), and after it they do not, because the console
+       * answers the password that follows with the stored one — sending the operator's typing
+       * as well would answer the same prompt twice.
+       */
+      waitingForAccount: () => waitingForTypedAccount,
+      loginFailure: () => (settled && !loggedIn ? loginFailureText || 'The login did not complete.' : ''),
       exec: (command, timeoutMs = 20_000) =>
         execOnStream(writeLine, execTextHandlers, command, timeoutMs),
       shell: async (columns) => {

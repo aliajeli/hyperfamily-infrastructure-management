@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -29,6 +30,7 @@ import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type ExecResult, type SshSession, type SshShellChannel, openSshSession, runInShell } from './ssh.client';
 import { DEFAULT_PROMPT, openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
 import { DEFAULT_PORTS, normaliseProtocol, openTransport, type CliSession } from './transport';
+import { TelnetError } from './telnet.client';
 
 type Input = Record<string, unknown>;
 
@@ -50,6 +52,27 @@ function enableSecretOf(row: unknown): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Turn a transport failure into the answer the operator can read.
+ *
+ * Reported: a telnet vty that asks for an account answered `{"statusCode":500,
+ * "message":"Internal server error"}`. The client's sentence — the one that names the
+ * missing account and says to log in at the terminal — was written, logged, and then
+ * dropped by the framework, because `TelnetError` and `SshError` are not HTTP
+ * exceptions. Every message this service builds is meant to be shown, so a transport
+ * failure leaves as a 400 carrying that message.
+ *
+ * Anything that is already an HTTP exception, or not an error at all, is passed
+ * through untouched: this must not turn a `BadRequestException` into a different one.
+ */
+function asHttpFailure(error: unknown): unknown {
+  if (error instanceof HttpException) return error;
+  if (error instanceof TelnetError || error instanceof SshError) {
+    return new BadRequestException(error.message);
+  }
+  return error;
 }
 
 /**
@@ -1022,7 +1045,7 @@ export class SwitchManagerService {
       }
       if (!fallback) {
         this.recordConnectionFailure(deviceId, error);
-        throw error;
+        throw asHttpFailure(error);
       }
       this.logger.warn(
         (aaaSuspect
@@ -1068,7 +1091,7 @@ export class SwitchManagerService {
     } catch (error) {
       session.close();
       this.recordConnectionFailure(deviceId, error);
-      throw error;
+      throw asHttpFailure(error);
     }
     if (credentials.execMode === 'auto') {
       // Remember the measurement so the next read does not repeat the probe. This

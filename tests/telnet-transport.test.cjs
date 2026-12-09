@@ -601,3 +601,80 @@ test('telnet: a device that needs a username says so when none is stored', async
     await device.close();
   }
 });
+
+/**
+ * The recovery login: an account the console does not have, typed at the terminal.
+ *
+ * Reported: "The device asked for a username, but none is stored for this switch: this vty
+ * needs an account." — and the terminal, which is the one screen where that account can be
+ * typed, could not be opened at all: the session promise only resolved once the login was
+ * done, and the login was waiting for a keystroke on the screen that had not opened yet. In
+ * recovery mode the session is handed over *at* the username prompt, the account comes from
+ * the keyboard, and everything the console does know (the stored password) still answers the
+ * prompt that follows.
+ */
+test('telnet: a recovery login opens at the username prompt and finishes from the keyboard', async () => {
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      // Nothing stored, and that is exactly why this login is held open.
+      username: '',
+      password: 'switch-pass',
+      readyTimeoutMs: 15000,
+      recoveredCredentials: true,
+    });
+    // Handed over *before* the login is finished — otherwise nobody could ever type the account.
+    assert.equal(session.loginSettled(), false);
+    assert.equal(session.waitingForAccount(), true);
+    const channel = await session.shell(120, 32);
+
+    // The operator types the account, and the stored password answers the prompt after it.
+    channel.write('admin\r\n');
+    session.noteTypedAccount('admin');
+    const deadline = Date.now() + 10_000;
+    while (!session.loginSettled() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(session.loginSettled(), true, 'the login must finish once the account is typed');
+    // The account the device accepted is reported back, so the terminal can offer to save it.
+    assert.equal(session.loginUsername, 'admin');
+    assert.deepEqual(device.state.input.slice(0, 2), ['admin', 'switch-pass']);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: a recovery login whose stored password is refused says why, and stays usable', async () => {
+  const device = await startTelnetSwitch();
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: '',
+      password: 'not-the-password',
+      readyTimeoutMs: 9000,
+      recoveredCredentials: true,
+    });
+    const channel = await session.shell(120, 32);
+    channel.write('admin\r\n');
+    session.noteTypedAccount('admin');
+    const deadline = Date.now() + 10_000;
+    while (!session.loginFailure() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // The session was already handed over, so the reason is reported rather than thrown: the
+    // terminal says what the device said instead of staying silent.
+    assert.equal(session.loginSettled(), false);
+    assert.match(session.loginFailure(), /refused|rejected/i);
+    // The stream is still there for the operator to finish the login by hand.
+    assert.match(session.transcript(), /Username/i);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});

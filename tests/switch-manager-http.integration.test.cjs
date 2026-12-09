@@ -285,6 +285,109 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* ------------------- a telnet vty that asks for an account, solved in the terminal */
+
+  /**
+   * The dead end the operator reported, turned into a path.
+   *
+   * A telnet switch saved with no username, whose vty *does* ask for one. The console cannot log
+   * in by itself — and must not pretend otherwise — but the terminal is where the account is
+   * typed by the operator, and that account then becomes the stored one.
+   */
+  {
+    const accountSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(accountSwitch);
+    const accountSwitchId = '88888888-8888-4888-8888-888888888888';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(accountSwitchId, branchId, 'Account switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${accountSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: '', password: 'switch-pass', protocol: 'telnet', sshPort: accountSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+    });
+
+    // A plain read cannot get in, and says so — the account is the only missing thing.
+    const refused = await call(`/api/v1/switch-manager/switches/${accountSwitchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false },
+    });
+    assert.ok(refused.status >= 400, `a login with no account must fail, got ${refused.status}`);
+    assert.match(JSON.stringify(refused.body), /username|account/i);
+
+    // The terminal opens in recovery mode, so the operator can type the account.
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: accountSwitchId, columns: 120, rows: 32 },
+    });
+    /**
+     * The terminal opens *while* the login is unfinished.
+     *
+     * Reported: this call used to block for the whole login timeout, because the session only
+     * resolved once the login was done — and the login was waiting for an account that could
+     * only be typed on the screen that had not opened yet. Opening is now immediate.
+     */
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+
+    // A read before the login is finished says so instead of typing `show version` at the prompt.
+    const tooEarly = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(tooEarly.status, 400, JSON.stringify(tooEarly.body));
+    assert.match(tooEarly.body.message, /still at its login prompt/i);
+
+    // The account the operator types at the terminal is the account the device accepts.
+    // (The session's own login state machine is fed through `input`, exactly as the websocket
+    // does; the device in this fixture asks for a username first.)
+    const term = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actor = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+
+    // Saving before the login finished is refused rather than storing nothing.
+    const premature = await call(`/api/v1/terminal/sessions/${opened.body.id}/login-account`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(premature.status, 400, JSON.stringify(premature.body));
+    assert.match(premature.body.message, /login prompt/i);
+
+    /*
+     * The operator types the account — and only the account.
+     *
+     * Everything the console *does* know (the stored password, `enable`, the enable secret) is
+     * answered by the login state machine itself; the keystrokes that follow the account are not
+     * put on the wire, so the same prompt is never answered twice.
+     */
+    term.input(opened.body.id, actor.id, 'admin\r');
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    // The device answers the credentials it was given, which proves the typed account was used.
+    assert.deepEqual(accountSwitch.state.input.slice(0, 2), ['admin', 'switch-pass']);
+
+    const account = await call(`/api/v1/terminal/sessions/${opened.body.id}/login-account`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(account.status, 201, JSON.stringify(account.body));
+    assert.equal(account.body.username, 'admin');
+
+    // …and now the ordinary read works, because the account is stored.
+    const read = await call(`/api/v1/switch-manager/switches/${accountSwitchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false },
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.equal(read.body.interfaces, 2);
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   // A preview before any credentials or detection must be refused, not attempted.

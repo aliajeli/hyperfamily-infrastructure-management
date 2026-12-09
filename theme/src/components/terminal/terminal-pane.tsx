@@ -98,6 +98,15 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
    */
   const [read, setRead] = useState<TerminalRead | null>(null);
   const [readBusy, setReadBusy] = useState(false);
+  const [accountSaved, setAccountSaved] = useState('');
+  const saveAccount = useCallback(async () => {
+    try {
+      const saved = await api.terminal.saveLoginAccount(session.id);
+      setAccountSaved(saved.username);
+    } catch (cause) {
+      setAccountSaved(cause instanceof Error ? `not saved: ${cause.message}` : 'not saved');
+    }
+  }, [session.id]);
   const readSwitch = useCallback(async () => {
     setReadBusy(true);
     setRead(null);
@@ -346,6 +355,20 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {/* A switch session gets one extra action: read the device over this session. */}
+          {/*
+            A telnet vty that asked for an account the switch did not have: the account was typed
+            here, so it can be stored from here instead of being retyped in the form.
+          */}
+          {session.deviceId && session.protocol === 'telnet' && state === 'open' && (
+            <button
+              type="button"
+              className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              title="Save the username this session logged in with, so the console can log in by itself"
+              onClick={() => void saveAccount()}
+            >
+              Save username
+            </button>
+          )}
           {session.kind !== 'local' && session.deviceId && (
             <button
               type="button"
@@ -414,6 +437,14 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
             </span>
           )}
           <span className="text-muted-foreground"> The switch pages are updated.</span>
+        </div>
+      )}
+
+      {accountSaved && (
+        <div className="border-b border-border/70 bg-secondary/30 px-2 py-1 text-[10px] text-muted-foreground">
+          {accountSaved.startsWith('not saved')
+            ? `The username could not be saved: ${accountSaved.replace(/^not saved: /, '')}`
+            : `Saved the username “${accountSaved}”. The console can log in by itself from now on.`}
         </div>
       )}
 

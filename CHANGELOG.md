@@ -5,6 +5,40 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Sixteenth review: the account the device asks for is typed in the terminal
+
+Reported with the message in hand: *“The device asked for a username, but none is stored for this
+switch: this vty needs an account.”* The message was right and the way out did not work — the
+terminal, which is the one screen where that account exists, could not open. Its session only
+resolved once the login was finished, and the login was waiting for a keystroke on the screen that
+had not opened yet. Two minutes passed and the operator was told the device had gone quiet.
+
+- **The recovery session is handed over at the prompt.** A telnet login with no stored account no
+  longer resolves only when the login ends: it resolves the moment the device prints `Username:`,
+  so the screen is there to type into. The handshake then finishes on the same session, and the
+  timeout is re-armed from the keystroke, so waiting at a login prompt is never read as a device
+  that stopped answering.
+- **Only the account is typed on the wire.** The password, `enable` and the enable secret are
+  answered by the login state machine from what is stored — sending the operator's keystrokes as
+  well would answer the same prompt twice. Typed text is held until the device actually asks, so a
+  line typed ahead of the greeting is not read as a command.
+- **The account comes back and can be stored.** *Save username* in the terminal header saves the
+  account the device accepted, and the ordinary read works from then on. It refuses while the login
+  is unfinished, and says when there is no account to save (a line-password vty), instead of
+  storing nothing.
+- **A login that stops says why.** If the stored password is refused during a recovery login the
+  session cannot reject — it is already open — so the reason is recorded and reported by *Read
+  switch* and *Save username* (“This terminal could not log in: …”), and the screen stays a usable
+  telnet client for finishing by hand.
+- **A transport failure is no longer an opaque 500.** `{"statusCode":500,"message":"Internal server
+  error"}` was what the operator got from a probe on this switch: the client's own sentence —
+  the one naming the missing account — was logged and then dropped, because a transport error is
+  not an HTTP exception. Both `TelnetError` and `SshError` now leave as a 400 carrying that
+  sentence, and nothing else is remapped.
+- **The reported account is the one that was sent.** A stored account is recorded as the login's
+  username (so a read can say who it logged in as), and the rejection message only claims “an
+  account was tried” when an account was actually sent.
+
 ### Fifteenth review: the connection type comes first, and telnet does not ask for a username
 
 Reported, with the rejection message in hand: *ask the connection type first, and when telnet is

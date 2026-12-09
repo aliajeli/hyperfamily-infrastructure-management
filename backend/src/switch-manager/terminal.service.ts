@@ -43,6 +43,44 @@ type Runtime = {
   listeners: Set<(message: unknown) => void>;
   lastActivityMs: number;
   close: (reason: string) => void;
+  /**
+   * A telnet login that is waiting for the operator to type the account.
+   *
+   * Reported: a telnet vty that asks for a username could not be reached at all once the form
+   * stopped demanding one — the client refused before the terminal could help. In the terminal
+   * the operator types the account and the password themselves, so the handshake is held open
+   * and the keystrokes are routed to it; once the device accepts them, the account is known and
+   * can be saved from that same session.
+   */
+  login?: {
+    pendingAccount: boolean;
+    typed: string;
+    /** The account the device accepted, empty when none was needed or none worked. */
+    username: string;
+    /** True once the login is done, so the bridge stops intercepting keystrokes. */
+    done: boolean;
+    /** Feed the operator's keystrokes to the login while it is unfinished. */
+    noteInput?: (data: string) => void;
+    /**
+     * Bytes typed before the device asked anything.
+     *
+     * The terminal opens the moment the login starts, and the greeting arrives a few
+     * milliseconds later. An operator (or a fast paste) can type ahead of it; those bytes are
+     * held here and put on the wire as soon as the device prints `Username:`, so they answer
+     * the prompt they were meant for instead of being read as a command.
+     */
+    pendingWire?: string;
+    session: SshSession & {
+      transport?: string;
+      loginUsername?: string;
+      noteTypedAccount?: (username: string) => void;
+      loginSettled?: () => boolean;
+      /** Why the login stopped, once it stopped for good. */
+      loginFailure?: () => string;
+      /** True while the login waits for the operator to type the account. */
+      waitingForAccount?: () => boolean;
+    };
+  };
 };
 
 /** A scrollback kept in memory per session; a reattach replays at most this much. */
@@ -292,19 +330,33 @@ export class TerminalService implements OnModuleInit {
 
     let session: SshSession;
     try {
-      session = (
-        await openTransport(
-          {
-            host: target.ip,
-            port: target.port,
-            username: target.username,
-            password: target.password,
-            protocol: target.protocol,
-            hostKey: target.hostKey,
-          },
-          { allowFirstUse: !target.hostKey },
-        )
-      ).session;
+      /**
+       * Telnet logins are started in *recovery* mode: a device that asks for an account the
+       * console does not have must not be refused here, because this is the screen where the
+       * operator can type it. The shell channel is opened first, so what the device says at the
+       * prompt is on screen and the keystrokes have somewhere to go.
+       */
+      const telnetRecovery = target.protocol === 'telnet';
+      let opened: { session: SshSession; bridge: NonNullable<Runtime['login']> } | null = null;
+      if (telnetRecovery) {
+        opened = await this.openTelnetForTerminal(target, runtime);
+        session = opened.session;
+        runtime.login = opened.bridge;
+      } else {
+        session = (
+          await openTransport(
+            {
+              host: target.ip,
+              port: target.port,
+              username: target.username,
+              password: target.password,
+              protocol: target.protocol,
+              hostKey: target.hostKey,
+            },
+            { allowFirstUse: !target.hostKey },
+          )
+        ).session;
+      }
     } catch (error) {
       runtime.log?.end();
       /**
@@ -367,6 +419,164 @@ export class TerminalService implements OnModuleInit {
 
     this.register(runtime);
     return runtime;
+  }
+
+  /**
+   * A telnet terminal that can complete its own login from the keyboard.
+   *
+   * Reported, twice: telnet would not let the console in — first because the form demanded an
+   * account, then, once it stopped demanding one, because the device asked for an account the
+   * console did not have. The terminal is the one place where that account exists: the operator
+   * knows it and types it. So the telnet login here is opened in *recovery* mode:
+   *
+   *   - the session is created with `recoveredCredentials`, so it does not refuse an empty
+   *     username but waits;
+   *   - the shell channel is opened immediately, so the device's prompts are on screen;
+   *   - while the login is unfinished, keystrokes go to the login state machine as well as to
+   *     the screen. The username is collected here (a line at a time) and passed back with
+   *     `noteTypedAccount()`; the password, if the device asks for one after the account, is the
+   *     stored one and is answered by the same state machine;
+   *   - the account the device accepted is kept on the runtime, so `saveLoginAccount()` can store
+   *     it and the next read needs no hand-holding.
+   *
+   * A password typed by the operator would be simpler, but it would be a second secret to hold in
+   * memory and log; the stored password is the one thing we already have, and the account is the
+   * one thing we do not.
+   */
+  private async openTelnetForTerminal(
+    target: { ip: string; port: number; username: string; password: string; hostKey: { algorithm: string; base64: string } | null },
+    runtime: Runtime,
+  ): Promise<{
+    session: SshSession;
+    bridge: NonNullable<Runtime['login']>;
+  }> {
+    const opened = await openTransport(
+      {
+        host: target.ip,
+        port: target.port,
+        username: target.username,
+        password: target.password,
+        protocol: 'telnet',
+        hostKey: target.hostKey,
+      },
+      /**
+       * The login resolves at a prompt. On a password-only vty that happens without the
+       * operator; on a `login local` vty it waits at `Username:` and the bridge below supplies
+       * the answer from the keyboard.
+       */
+      { allowFirstUse: true, recoveredCredentials: true, readyTimeoutMs: 120_000 },
+    );
+    const session = opened.session;
+    const channel = await session.shell(120, 32);
+    const telnet = session as unknown as {
+      loginUsername?: string;
+      noteTypedAccount?: (username: string) => void;
+      loginSettled?: () => boolean;
+      loginFailure?: () => string;
+      waitingForAccount?: () => boolean;
+    };
+    const bridge: NonNullable<Runtime['login']> = {
+      pendingAccount: false,
+      typed: '',
+      username: '',
+      done: false,
+      session: session as NonNullable<Runtime['login']>['session'],
+    };
+    /**
+     * The account is typed into the terminal, so it is captured from the operator's own input
+     * rather than asked for again: one line ends the account, and the stored password follows.
+     */
+    bridge.pendingWire = '';
+    /**
+     * Answer `Username:` with what the operator typed, once the device actually asks.
+     *
+     * Nothing is written ahead of the prompt: a line sent before it would be read as a command
+     * by the device. Once the prompt is here, the buffered line goes on the wire (the screen
+     * shows it, and the device answers it) and the login state machine is told which account it
+     * was, so it can answer the password that follows with the stored one.
+     */
+    const pump = () => {
+      if (bridge.done || !telnet.waitingForAccount?.()) return;
+      const buffered = bridge.pendingWire ?? '';
+      const end = buffered.search(/[\r\n]/);
+      if (end === -1) return;
+      const line = buffered.slice(0, end).trim();
+      // Everything up to and including the line's ending is answered; the rest waits its turn.
+      let rest = buffered.slice(end);
+      rest = rest.replace(/^[\r\n]+/, '');
+      bridge.pendingWire = rest;
+      if (!line) {
+        pump();
+        return;
+      }
+      channel.write(line + '\r\n');
+      telnet.noteTypedAccount?.(line);
+    };
+    channel.onData(() => pump());
+    /**
+     * The prompt may already be here.
+     *
+     * The session is handed over the moment the login reaches `Username:`, so the greeting is
+     * usually in the stream before this screen exists — nothing new would arrive to trigger the
+     * pump, and a typed account would sit in the buffer while the device waited.
+     */
+    pump();
+
+    const noteInput = (data: string) => {
+      if (bridge.done) return;
+      /**
+       * While the login is unfinished the typed bytes wait for the prompt instead of going
+       * straight out: a line written before `Username:` arrives is read by the device as a
+       * command. Once the login is finished or has failed, the keystrokes are not buffered at
+       * all — the caller writes them to the channel, because the screen is a plain telnet
+       * client by then.
+       */
+      if (telnet.loginSettled?.() || telnet.loginFailure?.()) return;
+      bridge.pendingWire = (bridge.pendingWire ?? '') + data.slice(0, 4096);
+      /** The prompt is usually already on screen, so a complete line goes out at once. */
+      pump();
+    };
+    /**
+     * The session tells us when it is in. Until then the channel is not a shell yet — a read
+     * taken before that would type into a login prompt — so the mark is read lazily, when the
+     * operator presses the read button.
+     */
+    bridge.noteInput = noteInput;
+    bridge.session = session as NonNullable<Runtime['login']>['session'];
+    return { session, bridge };
+  }
+
+  /**
+   * The account a telnet terminal managed to log in with, so it can be stored.
+   *
+   * Refused, with the step it is stuck on, while the login is still open: saving an empty
+   * account there would write nothing and leave the operator believing it was stored. A
+   * password-only login legitimately has no account, and that is said in its own words.
+   */
+  loginAccount(sessionId: string, actorId: string): { username: string; deviceId: string } {
+    const runtime = this.requireOwned(sessionId, actorId);
+    const login = runtime.login;
+    if (!login) {
+      throw new BadRequestException('Only a telnet session logs in with an account typed in the terminal.');
+    }
+    const settled = login.session.loginSettled?.() ?? login.done;
+    if (!settled) {
+      const failure = login.session.loginFailure?.() ?? '';
+      throw new BadRequestException(
+        failure
+          ? `This terminal could not log in: ${failure}`
+          : 'This terminal is still at its login prompt: finish the login in the terminal (type the account, then the password), then save it.',
+      );
+    }
+    const accepted = login.session.loginUsername ?? '';
+    if (!accepted) {
+      throw new BadRequestException(
+        'This login used a line password, so the device never asked for a username — there is no account to save.',
+      );
+    }
+    login.done = true;
+    login.username = accepted;
+    return { username: accepted, deviceId: runtime.info.deviceId ?? '' };
   }
 
   private openLocal(actor: { id: string; username: string }, clientIp: string, shell: ShellName, columns: number, rows: number): Runtime {
@@ -596,6 +806,36 @@ export class TerminalService implements OnModuleInit {
       }
       runtime.pty?.write(bounded);
     } else {
+      /**
+       * While a telnet login is unfinished, the keystrokes are also fed to it.
+       *
+       * This is the recovery path: the device asked for an account the console did not have, the
+       * operator types it here, and the login state machine takes that account and answers the
+       * password that follows with the stored one. The bytes still go to the channel, so the
+       * screen shows exactly what was typed.
+       */
+      const login = runtime.login;
+      if (login && !login.done) {
+        /**
+         * Only the account is typed on the wire.
+         *
+         * The device's `Username:` prompt is answered by the operator, because that is the one
+         * thing the console does not know. Everything after it — the password, `enable`, the
+         * enable secret — is answered by the login state machine itself; sending the
+         * operator's keystrokes too would answer the same prompt twice. If the login has
+         * already *finished or failed*, nothing is held back: the screen is then a plain telnet
+         * client, which is what makes a device that did not accept the stored password usable
+         * by hand.
+         */
+        const finished = login.session.loginSettled?.() ?? false;
+        const failed = Boolean(login.session.loginFailure?.());
+        if (finished || failed) {
+          runtime.channel?.write(bounded);
+          return;
+        }
+        login.noteInput?.(bounded);
+        return;
+      }
       runtime.channel?.write(bounded);
     }
   }
@@ -649,6 +889,31 @@ export class TerminalService implements OnModuleInit {
       throw new BadRequestException('A read needs a switch session, not a local shell.');
     }
     if (!runtime.channel) throw new BadRequestException('This session has no open channel.');
+    /**
+     * A read on a telnet session whose login the operator completed by hand: the account is now
+     * known, so the session is marked done and the read proceeds. An incomplete login is refused
+     * with the step it is stuck on, instead of typing `show version` into a password prompt.
+     */
+    if (runtime.login && !runtime.login.done) {
+      const settled = runtime.login.session.loginSettled?.() ?? false;
+      if (!settled) {
+        /**
+         * A login that *stopped* is reported in the device's own terms.
+         *
+         * "Still at its login prompt" is only true while the login is still running; a refused
+         * password or a device that went quiet has a reason, and that reason is what the
+         * operator needs, not an invitation to keep typing.
+         */
+        const failure = runtime.login.session.loginFailure?.() ?? '';
+        throw new BadRequestException(
+          failure
+            ? `This terminal could not log in: ${failure}`
+            : 'This terminal is still at its login prompt: finish the login in the terminal, then read the switch.',
+        );
+      }
+      runtime.login.done = true;
+      runtime.login.username = runtime.login.session.loginUsername ?? '';
+    }
     return {
       deviceId: runtime.info.deviceId,
       deviceName: runtime.info.deviceName,

@@ -1563,6 +1563,67 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6y. The account the device asks for is typed in the terminal (1.1.8, sixteenth review)
+
+Reported, verbatim: *"The device asked for a username, but none is stored for this switch: this vty
+needs an account."* The message was correct; the way out it pointed at did not work.
+
+What was actually broken, in order of discovery:
+
+1. **`transport.ts` dropped the new session members.** `openTransport()` builds a `CliSession` from
+   the telnet session by hand; it forwarded `privileged`, `privilege`, `transcript` and the three
+   channel methods, but not `loginSettled` / `loginUsername` / `noteTypedAccount` / `loginFailure` /
+   `waitingForAccount`. So `readTarget()` saw `loginSettled === undefined`, treated *every* telnet
+   terminal — including the password-only one — as stuck at its login prompt and refused the read
+   with a 400. `CliSession` now declares these, and they are forwarded. `loginUsername` is a
+   **getter**, not a copied value: the recovery login learns the account after the session was
+   handed over.
+2. **The recovery login could never open.** `openTelnetSession()` only resolved when the login
+   finished; the login waited at `Username:` for the operator; the operator was waiting for the
+   screen. Two minutes later the terminal reported a silent device. The session is now `resolve()`d
+   at that moment (`deliverForRecovery()`), `settle()` and `fail()` check `delivered` so a handover
+   never resolves twice, a failure after handover records `loginFailureText` instead of rejecting,
+   and `noteTypedAccount()` re-arms the login timeout (with `restartTimer()`), so sitting at a
+   prompt is not a device that went quiet.
+3. **The handshake answered the prompt itself.** With `waitingForTypedAccount` set, `answerLogin()`
+   returned early — otherwise it would have sent the *empty* stored username and settled the login
+   as a line-password one (`waitingForAccount()` was still true, `loginSettled()` was already true).
+   `noteTypedAccount()` now rewinds `consumed` to the `Password:` prompt if the device already
+   printed it (matched with `PASSWORD_PROMPT_ANYWHERE.flags`, which is case-insensitive — the first
+   version built the regex without flags and matched nothing) and calls `answerLogin()`.
+4. **Keystrokes.** `TerminalService.openTelnetForTerminal()` buffers typed text in
+   `bridge.pendingWire` and a `pump()` (called from `noteInput` and from the channel's own `onData`,
+   and once at open, because the greeting often arrives *before* the bridge exists) writes one
+   complete line to the channel and hands it to `noteTypedAccount()` — only while
+   `waitingForAccount()`. After that, `input()` writes straight to the channel when the login is
+   `loginSettled()` or `loginFailure()`, i.e. the screen is a plain telnet client again.
+5. **The reason a login failed is now reportable** (`loginFailure()`), and used by `readTarget()`
+   and `loginAccount()`: "still at its login prompt" only while the login is running; otherwise
+   "This terminal could not log in: <device's reason>".
+6. **`loginAccount()` refuses rather than saving nothing** — unfinished login, or a line-password
+   vty with no account to save — and the controller no longer duplicates that check.
+7. **The 500.** A probe on that switch answered `{"statusCode":500,"message":"Internal server
+   error"}`: `TelnetError` / `SshError` are not HTTP exceptions, so the framework replaced the
+   sentence the client wrote. `asHttpFailure()` in `switch-manager.service.ts` maps exactly those two
+   to a `BadRequestException` with the same message, at the two places a session is opened
+   (`openTelnetSession` failure, and `openDeviceRunner` failure), and passes everything else through.
+8. **A stored account is remembered as sent** (`acceptedUsername = options.username`) so a read can
+   report who it logged in as; a refused retry no longer sends an empty username or claims "an
+   account was tried" when none existed.
+
+Tests: `tests/telnet-transport.test.cjs` **21** (new: a recovery login is handed over at the
+`Username:` prompt, `waitingForAccount()` is true, the typed account + stored password complete the
+login and `loginUsername` is `admin`; a recovery login whose stored password is refused reports
+`loginFailure()` and leaves the stream usable). `tests/switch-manager-http.integration.test.cjs`
+(the account-vty block now asserts the terminal opens at once, that a read before the login finishes
+is a 400 with "still at its login prompt", that saving before the login finishes is a 400, that the
+device received exactly `['admin', 'switch-pass']`, that `login-account` returns `admin`, and that
+the ordinary probe works afterwards). The test also had `SELECT id FROM users` — the table is
+`app_users`.
+
+Baseline: `npm test` **359 tests, 358 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc --noEmit`,
+`backend:build`, `theme:build` clean. Fixture-tested only — no hardware.
+
 ## 6s. Telnet is a password-only login by default (1.1.8, fifteenth review)
 
 Reported, verbatim: *ask for the connection type first, and when telnet is chosen do not ask for a
