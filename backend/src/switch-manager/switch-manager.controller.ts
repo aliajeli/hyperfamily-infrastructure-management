@@ -159,6 +159,15 @@ export class SwitchManagerController {
     return this.switches.probe(deviceId, actorOf(request).id, { refreshStats: input.refreshStats === true });
   }
 
+  /**
+   * Test the connection step by step: log in, privileged mode, one command, the port table.
+   * Read-only, no SNMP, nothing written to the device.
+   */
+  @Post('switches/:deviceId/test')
+  test(@Param('deviceId') deviceId: string) {
+    return this.switches.testConnection(deviceId);
+  }
+
   /** Step one: build the commands, change nothing. */
   @Post('switches/:deviceId/operations/preview')
   preview(@Param('deviceId') deviceId: string, @Body() body: unknown) {

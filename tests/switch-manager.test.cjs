@@ -967,3 +967,42 @@ test('a refused forwarding-table command is reported, not stored as an empty tab
   assert.equal(found?.command, 'show mac address-table');
   assert.equal(ciscoIos.parseMacTable(found.output).length, 1);
 });
+
+/**
+ * A console read never needs SNMP.
+ *
+ * Reported: "can this be read over telnet/SSH without SNMP at all?" It can — the console
+ * session already gives the ports, the VLANs, the forwarding table and `show ip arp`. The
+ * read used to walk SNMP anyway whenever the console happened to return no ARP pairs, which
+ * made a telnet-only switch look as if part of it depended on SNMP. With the ARP method (and
+ * with no stored choice at all) nothing may be sent to port 161 during a read.
+ */
+test.describe('read without SNMP', () => {
+  test.it('does not walk SNMP when the console supplies the addresses, and reports the method', async () => {
+    const device = await mockSwitch({ password: 'switch-pass', responses: deviceResponses(), banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
+      // The ARP method is the honest default for a console read, and it must be what a
+      // read that found its own addresses reports.
+      db.connection
+        .prepare('INSERT INTO device_services (device_id, updated_at, ip_method) VALUES (?,?,?) ON CONFLICT(device_id) DO UPDATE SET ip_method = excluded.ip_method')
+        .run(switchId, new Date().toISOString(), 'arp');
+      // A community is stored, which is exactly the trap: with one stored, the SNMP walk
+      // used to run even when nothing needed it.
+      db.connection
+        .prepare("UPDATE device_services SET snmp_community_ciphertext = 'x', snmp_community_iv = 'x', snmp_community_tag = 'x' WHERE device_id = ?")
+        .run(switchId);
+
+      const result = await service.probe(switchId, '', { refreshStats: false });
+
+      assert.equal(result.addresses.method, 'arp', 'the read says its addresses came from the console');
+      assert.equal(result.addresses.observed, 2);
+      // No SNMP agent exists in this fixture, so a walk would have produced a complaint;
+      // the message must be the console's own, not an SNMP error.
+      assert.equal(/snmp|community|timeout/i.test(result.addresses.message), false, result.addresses.message);
+    } finally {
+      await device.close();
+    }
+  });
+});

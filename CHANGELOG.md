@@ -5,6 +5,26 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twelfth review: a read needs no SNMP, and a failure says which step failed
+
+Reported twice in one message: *telnet still fails* — and *can this not be read over telnet
+without SNMP at all?* Two answers, one of them a correction in the code.
+
+- **A console read never depends on SNMP.** The read collects the port table, the VLANs, the
+  forwarding table and `show ip arp` over the same telnet/SSH session, and uses those addresses.
+  It *was* still walking SNMP whenever the console returned no ARP pairs — so a switch read
+  only over telnet could look as if part of it needed SNMP, and a stored community made that
+  walk happen silently. Now the SNMP walk runs only when the operator has explicitly chosen the
+  SNMP method in the switch's settings; the ARP method (and a switch nobody has configured)
+  sends nothing to port 161. The read's own report says `method: arp` when the console supplied
+  the addresses.
+- **A failed connection now names the step that failed.** Settings gained *Test connection*: it
+  logs in, checks privileged mode, runs one harmless read-only command (`show clock`), then
+  `show version` and `show interfaces status`, and reports each step with the device's own words
+  and how long it took. The summary sentence points at the failing step — an account problem, an
+  unreachable device, an unprivileged session (no enable secret), or a command the release does
+  not have. It is read-only, needs no SNMP, and sends nothing that changes the switch.
+
 ### Eleventh review: no exec channel on telnet, and no MAC hunt
 
 Two corrections, one of them a withdrawal of the previous round's scope.

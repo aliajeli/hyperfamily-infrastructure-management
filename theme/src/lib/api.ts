@@ -137,6 +137,17 @@ export type SwitchPort = {
  */
 export type IpAddressSource = 'arp' | 'snmp' | 'sweep' | 'camera' | 'name';
 
+/** One step of a connection test, with the device's own words. */
+export type ConnectionTest = {
+  deviceId: string;
+  protocol: string;
+  host: string;
+  port: number;
+  ok: boolean;
+  message: string;
+  steps: { step: string; ok: boolean; detail: string; durationMs: number }[];
+};
+
 export type IpBinding = {
   mac: string;
   ipAddress: string;
@@ -917,6 +928,15 @@ export const api = {
       ),
     detail: (deviceId: string) =>
       request<SwitchDetail>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}`),
+    /**
+     * Test the connection step by step: log in, privileged mode, one command, the port
+     * table. Read-only; nothing is written to the device and nothing needs SNMP.
+     */
+    testConnection: (deviceId: string) =>
+      request<ConnectionTest>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/test`,
+        json('POST', {}),
+      ),
     interfaces: (deviceId: string) =>
       request<ManagedInterface[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/interfaces`),
     vlans: (deviceId: string) =>

@@ -1563,6 +1563,42 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6v. No SNMP on a console read, and a step-by-step connection test (1.1.8, twelfth review)
+
+Reported: "telnet still fails", and "can it not be read over telnet without SNMP?"
+
+**The SNMP dependency is gone from a read.** `probe()` merged three sources for IP-per-port and,
+whenever the console returned no ARP pairs, fell back to `ipBindings.resolveQuietly()` — an SNMP
+walk. With a community stored, that walk ran on every such read, so a switch read only over
+telnet could genuinely depend on port 161. Now:
+
+- the stored `ip_method` decides: `arp` (or no row at all) means the console's own `show ip arp`
+  is the only source, and nothing is sent to 161;
+- `snmp` means the operator asked for the SNMP walk, and only then does it run;
+- the read reports `addresses.method` so the page can say where the addresses came from.
+
+Test: `tests/switch-manager.test.cjs` **48** (new: with a community *stored* and the ARP method
+chosen, a read reports `method: arp`, two addresses, and no SNMP complaint — the fixture has no
+agent at all).
+
+**A connection test that names the failing step.** `POST /api/v1/switch-manager/switches/:id/test`
+(`testConnection()` in `switch-manager.service.ts`) walks the same path a read walks:
+
+1. reach the device and log in (telnet or SSH, the stored protocol);
+2. privileged mode — from the session's own `privilege` record, never a second `enable` attempt;
+3. `show clock` — proves the device answers commands at all;
+4. `show version` — proves the adapter can identify it;
+5. `show interfaces status` — proves the port table can be read.
+
+Each step reports `ok`, the device's own words and its duration; the first failure stops the
+walk and becomes the summary sentence. It writes nothing to the device and needs no SNMP. The
+Settings tab shows it as *Test connection*, and the outcome is recorded in `switch_operations`.
+Test: `tests/switch-manager-http.integration.test.cjs` (the route returns five steps, all green
+against the fixture, with `show version` in the detail).
+
+Baseline: `npm test` **353 tests, 352 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`, `theme:build`
+clean. Fixture-tested only — no hardware.
+
 ## 6w. Telnet transport, and the withdrawn camera-MAC work (1.1.8, eleventh review)
 
 **Withdrawn:** the previous round read each camera's MAC at the NVR check (migration 0020,
