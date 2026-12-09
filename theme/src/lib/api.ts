@@ -716,6 +716,27 @@ export type CommandSnippet = {
   createdAt: string;
 };
 
+/** What a read taken from an open terminal session collected. */
+export type TerminalRead = {
+  deviceId: string;
+  deviceName: string;
+  adapter: string;
+  adapterLabel: string;
+  model: string;
+  version: string;
+  interfaces: number | null;
+  vlans: number | null;
+  macEntries: number | null;
+  macSourceCommand: string;
+  macNote: string;
+  portSourceCommand: string;
+  portNote: string;
+  problem: string;
+  privileged: boolean;
+  durationMs: number;
+  addresses: { method: string; observed: number; matched: number; message: string };
+};
+
 export type TerminalSession = {
   id: string;
   kind: 'local' | 'ssh';
@@ -1055,6 +1076,15 @@ export const api = {
       request<TerminalSession>('/api/v1/terminal/sessions', json('POST', input)),
     close: (id: string) => request<{ success: boolean }>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}`, json('DELETE')),
     /** The websocket URL for a session; the session cookie travels with it. */
+    /**
+     * Read the switch over this terminal session.
+     *
+     * The session is the operator's own — already logged in, already in `enable` — so this is
+     * the path that works when the console cannot log in by itself. The commands and the
+     * storage are identical to a normal read.
+     */
+    readSession: (id: string) =>
+      request<TerminalRead>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}/read`, json('POST', {})),
     socketUrl: (id: string) => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${protocol}//${window.location.host}/api/v1/terminal/socket?sessionId=${encodeURIComponent(id)}`;

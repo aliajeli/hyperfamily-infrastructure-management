@@ -5,6 +5,27 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Fourteenth review: read the switch over the terminal session you are already in
+
+Asked for directly: *open the terminal from the app, log in, run `enable`, then press one button
+and collect the switch's data from that session.* It is the only path that works when the login
+itself is the obstacle — the operator can solve it by hand (a TACACS+ fallback, a slow `enable`, a
+vty quirk), and the read then uses a session already proven to work instead of opening a second
+one that would fail the same way.
+
+- The terminal's header gained **Read switch**. It runs the *same* read the console runs by
+  itself — `show version`, the port table (with its fallback), the forwarding table under
+  whichever name the release answers to, `show vlan brief`, `show ip arp`, and the states — over
+  the session's own channel, and stores the result in the same tables. Every page (port map, MAC
+  table, IP per port, activity) shows it exactly as if the console had connected on its own,
+  because it is the same code: `readDevice()` and `storeDeviceRead()` are now shared by both
+  paths instead of living inside `probe()`.
+- The result is reported in the pane: ports, VLANs, MAC entries, addresses, the command that
+  produced the port list, and any note about a table the device refused.
+- Safety: a local shell is refused (it is not a switch), a session that is closed or belongs to
+  another account is refused before any command is sent, and the read is read-only — it sends
+  the same `show` commands a probe sends and nothing else.
+
 ### Thirteenth review: a login that waits for an auth server is given time — and named
 
 Reported with the connection test's own output: *telnet went quiet at the login for 15 s*, on the

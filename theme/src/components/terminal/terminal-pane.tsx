@@ -9,10 +9,12 @@ import {
   IconChevronDown,
   IconClipboardCopy,
   IconEraser,
+  IconDatabaseImport,
+  IconLoader2,
   IconSearch,
   IconX,
 } from '@tabler/icons-react';
-import { api, type TerminalSession } from '@/lib/api';
+import { api, type TerminalRead, type TerminalSession } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -85,6 +87,47 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [attempt, setAttempt] = useState(0);
+  /**
+   * A read taken from this very session.
+   *
+   * Reported requirement: log in by hand, run `enable`, then press a button and have the
+   * console collect the switch's data over the session that is already open — the only path
+   * that works when the login itself is what the console cannot do. The read runs the normal
+   * adapter commands on this channel, so the result is stored exactly like any other read and
+   * every page shows it; what is shown here is a summary, so the operator sees it succeeded.
+   */
+  const [read, setRead] = useState<TerminalRead | null>(null);
+  const [readBusy, setReadBusy] = useState(false);
+  const readSwitch = useCallback(async () => {
+    setReadBusy(true);
+    setRead(null);
+    try {
+      const result = await api.terminal.readSession(session.id);
+      setRead(result);
+    } catch (cause) {
+      setRead({
+        deviceId: session.deviceId ?? '',
+        deviceName: session.deviceName,
+        adapter: '',
+        adapterLabel: '',
+        model: '',
+        version: '',
+        interfaces: null,
+        vlans: null,
+        macEntries: null,
+        macSourceCommand: '',
+        macNote: '',
+        portSourceCommand: '',
+        portNote: '',
+        problem: cause instanceof Error ? cause.message : 'The read failed.',
+        privileged: false,
+        durationMs: 0,
+        addresses: { method: '', observed: 0, matched: 0, message: '' },
+      });
+    } finally {
+      setReadBusy(false);
+    }
+  }, [session.deviceId, session.deviceName, session.id]);
 
   const write = useCallback((text: string) => {
     terminal.current?.write(text);
@@ -302,6 +345,19 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {/* A switch session gets one extra action: read the device over this session. */}
+          {session.kind !== 'local' && session.deviceId && (
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15"
+              title="Read the switch over this session (ports, VLANs, MAC table, addresses)"
+              onClick={() => void readSwitch()}
+              disabled={readBusy || state !== 'open'}
+            >
+              {readBusy ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconDatabaseImport className="size-3.5" />}
+              Read switch
+            </button>
+          )}
           {state === 'closed' || state === 'failed' ? (
             <button
               type="button"
@@ -338,6 +394,28 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
           </button>
         </div>
       </div>
+
+      {read && (
+        <div
+          className={cn(
+            'border-b border-border/70 px-2 py-1 text-[10px]',
+            read.problem ? 'bg-error/10 text-error' : 'bg-success/10 text-success',
+          )}
+        >
+          {read.problem ? (
+            <span>{read.problem}</span>
+          ) : (
+            <span>
+              Read in {(read.durationMs / 1000).toFixed(1)} s: {read.interfaces ?? 0} ports, {read.vlans ?? 0} VLANs
+              {read.macEntries !== null ? `, ${read.macEntries} MAC entries` : ''}
+              {read.addresses.observed ? `, ${read.addresses.observed} addresses (${read.addresses.matched} on a port)` : ''}.
+              {read.portNote ? ` ${read.portNote}` : ''}
+              {read.macNote ? ` ${read.macNote}` : ''}
+            </span>
+          )}
+          <span className="text-muted-foreground"> The switch pages are updated.</span>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="flex items-center gap-1 border-b border-border/70 bg-secondary/20 px-2 py-1">
