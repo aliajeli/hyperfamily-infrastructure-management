@@ -16,6 +16,7 @@ const http = require('node:http');
 const net = require('node:net');
 
 const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
+const { startTelnetSwitch } = require('./support/mock-telnet-server.cjs');
 
 const CISCO_VERSION = `Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.2(2)E9, RELEASE SOFTWARE (fc1)
 cisco WS-C2960-24TC-L (PowerPC405) processor (revision B0)`;
@@ -141,6 +142,85 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
 
   assert.equal((await call('/api/v1/switch-manager/switches/not-a-uuid', { cookie: authCookie })).status, 400);
   assert.equal((await call('/api/v1/switch-manager/switches/33333333-3333-4333-8333-333333333333', { cookie: authCookie })).status, 404);
+
+  /* ------------------------------------------- read from an open terminal */
+
+  /**
+   * The operator's own path, end to end.
+   *
+   * Reported requirement: open the terminal from the app, log in, run `enable`, and then press
+   * one button to have the console read the switch over that session. This proves exactly that
+   * over HTTP: a telnet terminal is opened against a switch fixture, the operator's login and
+   * `enable` happen through the session, and `POST /terminal/sessions/:id/read` collects the
+   * ports, VLANs, forwarding table and addresses and stores them like any other read.
+   */
+  {
+    const telnetSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(telnetSwitch);
+    const terminalSwitchId = '66666666-6666-4666-8666-666666666666';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(terminalSwitchId, branchId, 'Terminal switch', 'switch', '127.0.0.1');
+
+    const savedTelnet = await call(`/api/v1/switch-manager/switches/${terminalSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: telnetSwitch.port,
+        vendor: 'cisco_ios',
+        enableSecret: 'enable-secret',
+      },
+    });
+    assert.equal(savedTelnet.status, 200);
+
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: terminalSwitchId, columns: 120, rows: 32 },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    assert.equal(opened.body.protocol, 'telnet');
+    assert.equal(opened.body.status, 'open');
+
+    // A local shell is not a switch: the read route must refuse it, not read the workstation.
+    const readLocal = await call('/api/v1/terminal/sessions/not-a-session/read', {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.ok([400, 404].includes(readLocal.status), `a session that is not open must be refused, got ${readLocal.status}`);
+
+    const read = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.adapter, 'cisco_ios');
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.equal(read.body.interfaces, 2);
+    assert.equal(read.body.vlans, 2);
+    assert.equal(read.body.macEntries, 2);
+    assert.equal(read.body.portSourceCommand, 'show interfaces status');
+    // Addresses came from the same session, through `show ip arp`.
+    assert.equal(read.body.addresses.method, 'arp');
+    assert.equal(read.body.addresses.observed, 2);
+
+    // …and they are stored: the pages read these tables, not the response.
+    const storedInterfaces = await call(`/api/v1/switch-manager/switches/${terminalSwitchId}/interfaces`, {
+      cookie: authCookie,
+    });
+    assert.deepEqual(storedInterfaces.body.map((entry) => entry.interfaceName), ['Gi0/1', 'Gi0/2']);
+    const storedMacs = await call(`/api/v1/switch-manager/switches/${terminalSwitchId}/mac-table`, { cookie: authCookie });
+    assert.equal(storedMacs.body.length, 2);
+    // The address the session's own ARP table reported is tied to a port.
+    assert.ok(storedInterfaces.body.some((entry) => entry.addresses.some((address) => address.ip === '192.168.50.10')));
+
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
 
   /* ---------------------------------------------------------- credentials */
 

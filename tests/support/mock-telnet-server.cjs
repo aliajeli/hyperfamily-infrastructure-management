@@ -233,6 +233,21 @@ function startTelnetSwitch(options = {}) {
         prompt();
         return;
       }
+      /**
+       * The modern name, on a device that has it.
+       *
+       * `legacyMacTable` covers the 12.2 box; without it the fixture must still be a switch
+       * that learns MACs, otherwise a read over this session collects no forwarding table and
+       * the terminal-read test would be asserting the wrong thing.
+       */
+      if (line === 'show mac address-table') {
+        socket.write('          Mac Address Table\r\n-------------------------------------------\r\n');
+        socket.write('Vlan    Mac Address       Type        Ports\r\n----    -----------       --------    -----\r\n');
+        socket.write('  50    001b.2f3a.4c5d    DYNAMIC     Gi0/1\r\n');
+        socket.write('  50    001b.2f3a.4c5e    DYNAMIC     Gi0/2\r\n');
+        prompt();
+        return;
+      }
       if (line === 'terminal length 0') {
         socket.write('');
         prompt();
@@ -248,6 +263,20 @@ function startTelnetSwitch(options = {}) {
         socket.write('Port      Name               Status       Vlan       Duplex  Speed Type\r\n');
         socket.write('Gi0/1     uplink             connected    10         a-full  a-100 10/100/1000BaseTX\r\n');
         socket.write('Gi0/2     desk               notconnect   20         auto    auto  10/100/1000BaseTX\r\n');
+        prompt();
+        return;
+      }
+      /**
+       * The switch's own IP-to-MAC table.
+       *
+       * Without it, a read over this session would collect ports and VLANs but no addresses,
+       * and the test that proves a terminal read is stored exactly like any other read would
+       * have nothing to check.
+       */
+      if (line.startsWith('show ip arp')) {
+        socket.write('Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n');
+        socket.write('Internet  192.168.50.10          12  001b.2f3a.4c5d  ARPA   Vlan50\r\n');
+        socket.write('Internet  192.168.50.20           3  001b.2f3a.4c5e  ARPA   Vlan50\r\n');
         prompt();
         return;
       }

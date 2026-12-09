@@ -247,7 +247,26 @@ export class SwitchManagerController {
 @Controller('api/v1/terminal')
 @UseGuards(SessionGuard)
 export class TerminalController {
-  constructor(private readonly terminals: TerminalService) {}
+  constructor(
+    private readonly terminals: TerminalService,
+    private readonly switches: SwitchManagerService,
+  ) {}
+
+  /**
+   * Read the switch over a terminal session that is already open.
+   *
+   * Reported requirement: open the terminal, log in, `enable`, then press one button and have
+   * the console collect the switch's data from *that* session. The read is the same one the
+   * console would run itself — same commands, same parsers, same storage — so every page shows
+   * it identically; the difference is that the session is the operator's, already logged in
+   * and already privileged, which is the only way past a login the client cannot perform.
+   */
+  @Post('sessions/:id/read')
+  read(@Param('id') id: string, @Req() request: Request) {
+    const actor = actorOf(request);
+    const target = this.terminals.readTarget(id, actor.id);
+    return this.switches.readFromTerminal(target.deviceId, actor.id, target, { refreshStats: false });
+  }
 
   @Get('sessions')
   sessions(@Req() request: Request) {

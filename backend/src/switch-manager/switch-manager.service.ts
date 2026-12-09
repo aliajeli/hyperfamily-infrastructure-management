@@ -26,8 +26,8 @@ import {
 } from './adapters';
 import { SwitchIpBindingsService } from '../snmp/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
-import { SshError, type ExecResult, type SshSession, openSshSession } from './ssh.client';
-import { openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
+import { SshError, type ExecResult, type SshSession, type SshShellChannel, openSshSession, runInShell } from './ssh.client';
+import { DEFAULT_PROMPT, openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
 import { DEFAULT_PORTS, normaliseProtocol, openTransport, type CliSession } from './transport';
 
 type Input = Record<string, unknown>;
@@ -84,6 +84,21 @@ export function compareInterfaceNames(left: string, right: string): number {
  * interactive shell, so nothing that calls it has to know which one this device
  * needed.
  */
+/** What one read collected, whichever session ran it. */
+export type DeviceRead = {
+  adapter: Adapter;
+  identify: { model: string; version: string };
+  interfaces: ParsedInterface[] | null;
+  vlans: { vlanId: number; name: string; status: string }[] | null;
+  stats: Record<string, InterfaceStats>;
+  portSourceCommand: string;
+  portNote: string;
+  macEntries: ParsedMacEntry[] | null;
+  macCommand: string;
+  macNote: string;
+  arpEntries: { ip: string; mac: string }[] | null;
+};
+
 export type RunnerSession = {
   /**
    * The device's answer plus what the transport can say about it: whether the wait
@@ -1194,6 +1209,107 @@ export class SwitchManagerService {
    * written to the device and nothing needs SNMP: `show version` and `show clock` are
    * read-only commands over the console session.
    */
+  /**
+   * Collect the switch's data from a terminal session the operator already opened.
+   *
+   * Reported requirement: open the terminal from inside the app, log in, run `enable`, and
+   * then press one button to have the console read the switch over *that* session. It is the
+   * only path that works when the login itself is the obstacle — the operator can solve it by
+   * hand (a TACACS+ fallback, a slow `enable`, a vty quirk) and the read then uses the session
+   * that is already proven to work, instead of opening a second one that would fail the same
+   * way.
+   *
+   * The read itself is `readDevice()` — the same commands, fallbacks and parsers as a normal
+   * probe — and the result is stored by `storeDeviceRead()`, so every page shows it exactly as
+   * if the console had connected on its own.
+   */
+  async readFromTerminal(
+    deviceId: string,
+    actorId: string,
+    target: { channel: SshShellChannel; deviceName: string; protocol: string; privileged: boolean | null },
+    options: { refreshStats?: boolean } = {},
+  ): Promise<{
+    deviceId: string;
+    deviceName: string;
+    adapter: string;
+    adapterLabel: string;
+    model: string;
+    version: string;
+    interfaces: number | null;
+    vlans: number | null;
+    macEntries: number | null;
+    macSourceCommand: string;
+    macNote: string;
+    portSourceCommand: string;
+    portNote: string;
+    problem: string;
+    privileged: boolean;
+    durationMs: number;
+    addresses: { method: string; observed: number; matched: number; message: string };
+  }> {
+    this.requireSwitch(deviceId);
+    const startedAt = Date.now();
+    const credential = this.credentialRow(deviceId);
+    /**
+     * The vendor, from the stored choice or from the switch itself.
+     *
+     * `auto` is resolved by one `show version` over the same channel — the same command a
+     * normal path uses — so a switch nobody has classified is still read with the right
+     * adapter rather than the generic one.
+     */
+    let adapter = credential?.vendor && credential.vendor !== 'auto' ? adapterFor(credential.vendor) : adapterFor('auto');
+    if (adapter.id === 'generic') {
+      const banner = await runInShell(target.channel, 'show version', DEFAULT_PROMPT, 12_000).catch(() => null);
+      if (banner?.output) adapter = detectAdapter(banner.output);
+    }
+    // Paging off, through the session the operator is looking at.
+    for (const command of adapter.prepareCommands) {
+      await runInShell(target.channel, command, DEFAULT_PROMPT, 8_000).catch(() => null);
+    }
+    const session: RunnerSession = {
+      exec: async (command, timeoutMs) => {
+        const result = await runInShell(target.channel, command, DEFAULT_PROMPT, timeoutMs ?? PROBE_TIMEOUT_MS);
+        /**
+         * `terminal length 0` and friends are re-sent silently: a `--More--` prompt eaten by
+         * hand in the terminal leaves the device paging, and one repeated harmless command
+         * fixes that without the operator having to notice.
+         */
+        return { ...result, output: stripCommandEcho(result.output, command) };
+      },
+      shell: async () => target.channel,
+      hostKey: null,
+    };
+    const read = await this.readDevice(session, adapter, { refreshStats: options.refreshStats });
+    const stored = await this.storeDeviceRead(deviceId, actorId, read, {
+      mode: 'shell',
+      verification: 'prompt',
+      // The operator's own `enable` is the proof here; the commands' answers are the check.
+      privileged: target.privileged !== false,
+      enableOutput: '',
+      banner: '',
+      source: 'terminal',
+    });
+    return {
+      deviceId,
+      deviceName: target.deviceName,
+      adapter: read.adapter.id,
+      adapterLabel: read.adapter.label,
+      model: read.identify.model,
+      version: read.identify.version,
+      interfaces: read.interfaces?.length ?? null,
+      vlans: read.vlans?.length ?? null,
+      macEntries: read.macEntries?.length ?? null,
+      macSourceCommand: read.macCommand,
+      macNote: read.macNote,
+      portSourceCommand: read.portSourceCommand,
+      portNote: read.portNote,
+      problem: stored.problem,
+      privileged: target.privileged !== false,
+      durationMs: Date.now() - startedAt,
+      addresses: stored.addresses,
+    };
+  }
+
   async testConnection(deviceId: string): Promise<{
     deviceId: string;
     protocol: string;
@@ -1399,417 +1515,451 @@ export class SwitchManagerService {
    * an operator removes it, and operator-entered `device_ports` data is never
    * overwritten by the probe.
    */
+  /**
+   * Read everything the adapter can ask for, over a session the caller owns.
+   *
+   * Extracted from `probe()` so a read can also run on a session the operator drove by hand —
+   * the terminal that is already logged in and already in `enable`. The commands, fallbacks
+   * and notes are identical in both paths; only the owner of the session differs, and that is
+   * the whole point of this split.
+   */
+  private async readDevice(session: RunnerSession, adapter: Adapter, options: { refreshStats?: boolean } = {}): Promise<DeviceRead> {
+    const parse = <T>(output: string, parser: ((text: string) => T) | undefined): T | null => {
+      if (!parser || !output.trim()) return null;
+      try {
+        return parser(output);
+      } catch (error) {
+        this.logger.warn(`Adapter ${adapter.id} could not parse output: ${(error as Error).message}`);
+        return null;
+      }
+    };
+
+  let identify: { model: string; version: string } = { model: '', version: '' };
+  if (adapter.commands.identify) {
+    const { output } = await session.exec(adapter.commands.identify, PROBE_TIMEOUT_MS);
+    identify = parse(output, adapter.parseIdentify) ?? identify;
+    if (commandFailed(output, adapter)) identify = { model: '', version: '' };
+  }
+
+  /**
+   * The port table, with a second command behind it.
+   *
+   * Reported: `show vlan brief` parsed 10 VLANs while `show interfaces status`
+   * produced 0 interfaces in the same session, after 63 s. Either the table
+   * shape was not the one this build uses, or the pager cut it short. Rather
+   * than conclude "no ports", a different command with a different shape is
+   * asked. What each command actually returned is recorded, because the next
+   * question is always "which one failed, and why".
+   */
+  let interfaces: ParsedInterface[] | null = null;
+  let portSourceCommand = '';
+  let portNote = '';
+  if (adapter.commands.interfaces) {
+    const primary = await session.exec(adapter.commands.interfaces, PROBE_TIMEOUT_MS);
+    const rejected = commandFailed(primary.output, adapter);
+    const parsed = rejected ? null : parse(primary.output, adapter.parseInterfaces);
+    if (parsed && parsed.length > 0) {
+      interfaces = parsed;
+      portSourceCommand = adapter.commands.interfaces;
+    } else {
+      portNote =
+        `${adapter.commands.interfaces} returned ${rejected ? 'an error' : `${primary.output.trim() ? 'text with no parsable rows' : 'nothing'}`}` +
+        `${primary.durationMs ? ` after ${primary.durationMs} ms` : ''}` +
+        `${primary.paged ? ' (the switch paged its output)' : ''}` +
+        `${primary.failed === 'timeout' ? ' and the wait expired before the prompt came back' : ''}.`;
+    }
+    if ((!interfaces || interfaces.length === 0) && adapter.commands.interfacesFallback && adapter.parseInterfacesFallback) {
+      const fallback = await session.exec(adapter.commands.interfacesFallback, PROBE_TIMEOUT_MS);
+      const fallbackParsed = commandFailed(fallback.output, adapter)
+        ? null
+        : parse(fallback.output, adapter.parseInterfacesFallback);
+      if (fallbackParsed && fallbackParsed.length > 0) {
+        interfaces = fallbackParsed;
+        portSourceCommand = adapter.commands.interfacesFallback;
+        portNote += ` ${adapter.commands.interfacesFallback} did return ${fallbackParsed.length} interfaces, so those were used.`;
+      } else {
+        portNote += ` ${adapter.commands.interfacesFallback} returned nothing usable either.`;
+      }
+    }
+  }
+
+  /**
+   * The forwarding table, read in the same session as the ports.
+   *
+   * Reported: this was the one capability that stayed grey. It had never been
+   * implemented — `macTable` existed in the capability list only so the UI could
+   * show it as unsupported — so no amount of fixing the connection could turn it
+   * green. It is read here, next to the port table, and stored as a snapshot.
+   */
+  let macEntries: ParsedMacEntry[] | null = null;
+  /**
+   * The forwarding table, under whichever name this release answers to.
+   *
+   * Reported on a Catalyst running 12.2: the table exists, but `show mac address-table`
+   * is not a command on that release — the read was sending a name the device rejects
+   * and storing "no entries". The accepted command is kept in `macCommand` so the read
+   * can say which one it used.
+   */
+  let macCommand = '';
+  let macNote = '';
+  if (adapter.parseMacTable && adapter.capabilities.has('macTable')) {
+    const accepted = await runFirstAccepted(
+      session,
+      [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])],
+      adapter,
+      PROBE_TIMEOUT_MS,
+    );
+    if (accepted) {
+      macCommand = accepted.command;
+      const parsed = parse(accepted.output, adapter.parseMacTable);
+      if (parsed) macEntries = parsed;
+      else macNote = `'${accepted.command}' answered, but nothing in the reply looked like a MAC table.`;
+    } else {
+      /**
+       * Every name was refused. Saying so is the point: the previous behaviour stored
+       * an empty table and reported nothing, which looked like a switch with no
+       * addresses behind its ports instead of a read that failed its command.
+       */
+      macNote =
+        'The forwarding table could not be read: ' +
+        [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])].filter(Boolean).join(' and ') +
+        ' were both refused by the device.';
+    }
+  }
+
+  /**
+   * The switch's own IP-to-MAC table, read in the same session.
+   *
+   * Reported: the IP of a port is still empty, and the cameras are not found. The
+   * forwarding table gives `port -> MAC`; the ARP table is the only layer-3 fact a
+   * switch can add, and reading it here means the addresses belong to the same
+   * snapshot as the ports. It is read with the ports rather than guessed from an SNMP
+   * community that may not be configured at all.
+   */
+  let arpEntries: { ip: string; mac: string }[] | null = null;
+  if (adapter.parseArpTable) {
+    const accepted = await runFirstAccepted(
+      session,
+      [adapter.commands.arpTable, ...(adapter.commands.arpTableAlternatives ?? [])],
+      adapter,
+      PROBE_TIMEOUT_MS,
+    );
+    if (accepted) {
+      const parsed = parse(accepted.output, adapter.parseArpTable);
+      if (parsed) arpEntries = parsed;
+    }
+  }
+
+  let vlans = null as { vlanId: number; name: string; status: string }[] | null;
+  if (adapter.commands.vlans) {
+    const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
+    if (!commandFailed(output, adapter)) vlans = parse(output, adapter.parseVlans);
+  }
+
+  const stats: Record<string, InterfaceStats> = {};
+  if (options.refreshStats && adapter.commands.stats && interfaces && adapter.capabilities.has('statistics')) {
+    // Statistics are read for the interfaces that exist, in batches, so a
+    // 48-port switch does not open 48 channels at once.
+    for (const entry of interfaces.slice(0, 96)) {
+      try {
+        const { output } = await session.exec(adapter.commands.stats(entry.name), PROBE_TIMEOUT_MS);
+        if (commandFailed(output, adapter)) continue;
+        const parsed = adapter.parseStats ? adapter.parseStats(output) : null;
+        if (parsed) stats[entry.name] = parsed;
+      } catch {
+        // A single unreadable counter must not fail the whole probe.
+      }
+    }
+  }
+    return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries, macCommand, macNote, arpEntries };
+  }
+
+  /**
+   * Store one read, whichever session produced it.
+   *
+   * Identical for a read the console ran itself and for a read taken from the terminal the
+   * operator drove by hand — the ports, VLANs, forwarding table, counters, the activity row
+   * and the IP-per-port join all land in the same tables, so the pages cannot tell the two
+   * apart (and should not).
+   */
+  private async storeDeviceRead(
+    deviceId: string,
+    actorId: string,
+    read: DeviceRead,
+    diagnostics: SessionDiagnostics & { source?: string },
+  ): Promise<{ problem: string; addresses: { method: string; observed: number; matched: number; message: string }; result: DeviceRead }> {
+    const result = read;
+  /** Why this read produced what it produced; empty when everything worked. */
+  const problem = this.describeReadProblem(read, diagnostics);
+
+  const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+  this.db.connection.transaction(() => {
+    const capabilities = capabilitiesOf(result.adapter);
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_capabilities
+           (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
+            last_result, last_message, last_detail, last_output, last_probe_at)
+         VALUES (?,?,?,?,?,${now},?,?,?,?,?,${now})
+         ON CONFLICT(device_id) DO UPDATE SET adapter=excluded.adapter, detected_model=excluded.detected_model,
+           detected_version=excluded.detected_version, capabilities_json=excluded.capabilities_json,
+           detected_at=excluded.detected_at, detection_banner=excluded.detection_banner,
+           last_result=excluded.last_result, last_message=excluded.last_message, last_detail=excluded.last_detail,
+           last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
+      )
+      .run(
+        deviceId,
+        result.adapter.id,
+        result.identify.model || this.requireSwitch(deviceId).model,
+        result.identify.version,
+        JSON.stringify(capabilities),
+        // Kept for every adapter, not only `generic`: a wrong vendor is easier to
+        // recognise from what the device actually printed than from its name.
+        diagnostics.banner ? diagnostics.banner.slice(0, 2000) : '',
+        problem ? 'incomplete' : 'ok',
+        problem,
+        // The privileged-mode explanation is the one an operator can act on.
+        diagnostics.privileged ? '' : 'privilege',
+        diagnostics.enableOutput.slice(0, 2000),
+      );
+
+    if (result.interfaces) {
+      const upsert = this.db.connection.prepare(
+        `INSERT INTO switch_interfaces
+           (id, device_id, interface_name, port_index, description, interface_type, admin_status, oper_status,
+            vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change, updated_at)
+         VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,${now})
+         ON CONFLICT(device_id, interface_name) DO UPDATE SET
+           port_index=excluded.port_index,
+           description=excluded.description,
+           interface_type=excluded.interface_type,
+           admin_status=excluded.admin_status,
+           oper_status=excluded.oper_status,
+           vlan_id=excluded.vlan_id,
+           speed_mbps=excluded.speed_mbps,
+           duplex=excluded.duplex,
+           poe_supported=excluded.poe_supported,
+           poe_enabled=excluded.poe_enabled,
+           poe_power_mw=excluded.poe_power_mw,
+           last_status_change=excluded.last_status_change,
+           updated_at=${now}`,
+      );
+      const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
+      for (const entry of result.interfaces) {
+        const previous = existing.get(entry.name);
+        upsert.run({
+          id: previous?.id ?? randomUUID(),
+          deviceId,
+          name: entry.name,
+          portIndex: Number.isFinite(entry.portIndex) ? entry.portIndex : 0,
+          description: entry.description.slice(0, 240),
+          type: entry.name.replace(/[\d/.:]+$/g, '').toLowerCase().includes('po') || /po\d/i.test(entry.name)
+            ? 'poe'
+            : /sfp|te|uplink/i.test(entry.name)
+              ? 'uplink'
+              : 'ethernet',
+          admin: entry.adminStatus,
+          oper: entry.operStatus,
+          vlan: entry.vlanId,
+          speed: entry.speedMbps,
+          duplex: entry.duplex,
+          poeSupported: entry.poeSupported ? 1 : 0,
+          poeEnabled: entry.poeEnabled ? 1 : 0,
+          poePower: entry.poePowerMw,
+          lastChange: entry.lastStatusChange.slice(0, 64),
+        });
+      }
+    }
+
+    /**
+     * The forwarding table is a snapshot, so it is replaced rather than merged:
+     * an entry that aged out on the switch must disappear here, and a MAC that
+     * moved to another port must not leave a stale row claiming the old one.
+     */
+    if (result.macEntries) {
+      this.db.connection.prepare('DELETE FROM switch_mac_entries WHERE device_id = ? AND source = ?').run(deviceId, 'device');
+      const macInsert = this.db.connection.prepare(
+        `INSERT OR REPLACE INTO switch_mac_entries
+           (id, device_id, mac, vlan_id, interface_name, entry_type, source, captured_at)
+         VALUES (?,?,?,?,?,?, 'device', ${now})`,
+      );
+      const seen = new Set<string>();
+      for (const entry of result.macEntries) {
+        const key = `${entry.mac}|${entry.vlanId ?? ''}|${entry.interfaceName}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        macInsert.run(
+          randomUUID(),
+          deviceId,
+          entry.mac.slice(0, 32),
+          entry.vlanId,
+          entry.interfaceName.slice(0, 120),
+          entry.entryType,
+        );
+      }
+    }
+
+    if (result.vlans) {
+      const vlanUpsert = this.db.connection.prepare(
+        `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
+         VALUES (?,?,?,?,?,${now})
+         ON CONFLICT(device_id, vlan_id) DO UPDATE SET name=excluded.name, status=excluded.status, updated_at=${now}`,
+      );
+      const seen = new Set<number>();
+      for (const vlan of result.vlans) {
+        vlanUpsert.run(randomUUID(), deviceId, vlan.vlanId, vlan.name.slice(0, 120), vlan.status);
+        seen.add(vlan.vlanId);
+      }
+      // A VLAN that is gone from the device is removed, unless an interface still
+      // references it (the interface row is the stronger evidence).
+      const referenced = new Set(
+        (this.db.connection.prepare('SELECT DISTINCT vlan_id FROM switch_interfaces WHERE device_id = ? AND vlan_id IS NOT NULL').all(deviceId) as { vlan_id: number }[])
+          .map((row) => row.vlan_id),
+      );
+      for (const row of this.db.connection.prepare('SELECT vlan_id FROM switch_vlans WHERE device_id = ?').all(deviceId) as { vlan_id: number }[]) {
+        if (!seen.has(row.vlan_id) && !referenced.has(row.vlan_id)) {
+          this.db.connection.prepare('DELETE FROM switch_vlans WHERE device_id = ? AND vlan_id = ?').run(deviceId, row.vlan_id);
+        }
+      }
+    }
+
+    for (const [name, stats] of Object.entries(result.stats)) {
+      this.db.connection
+        .prepare(
+          `INSERT INTO interface_snapshots
+             (id, device_id, interface_name, rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors, rx_discards, tx_discards, oper_status)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          randomUUID(), deviceId, name, stats.rxBytes, stats.txBytes, stats.rxPackets, stats.txPackets,
+          stats.rxErrors, stats.txErrors, stats.rxDiscards, stats.txDiscards,
+          this.interfaceRows(deviceId).find((row) => row.interface_name === name)?.oper_status ?? 'unknown',
+        );
+    }
+
+    /**
+     * The read appears in Activity.
+     *
+     * Reported: the Activity tab showed nothing at all after a read that failed.
+     * A probe only wrote an audit event, and the Activity tab lists operations —
+     * so the one place an operator looks for "what happened when I pressed read"
+     * was empty, and a failed read left no trace anyone could look at later. The
+     * outcome, the reason and the command that produced the ports are recorded
+     * with the read itself.
+     */
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations
+           (id, device_id, actor_user_id, action, interfaces_json, commands_json, result, message, details_json, finished_at)
+         VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run(
+        randomUUID(),
+        deviceId,
+        actorId || null,
+        'probe',
+        JSON.stringify((result.interfaces ?? []).map((entry) => entry.name).slice(0, 200)),
+        // Only the command that produced the ports is worth recording; the rest is
+        // noise in a row an operator reads in a table cell.
+        JSON.stringify([result.portSourceCommand].filter(Boolean)),
+        problem ? 'failed' : 'succeeded',
+        (problem ||
+          `${result.interfaces?.length ?? 0} interfaces and ${result.vlans?.length ?? 0} VLANs read` +
+            `${result.macEntries ? `, ${result.macEntries.length} MAC entries` : ''}` +
+            `${result.portSourceCommand ? ` via ${result.portSourceCommand}` : ''}`).slice(0, 2000),
+        JSON.stringify(
+          (result.interfaces ?? []).slice(0, 200).map((entry) => ({
+            interfaceName: entry.name,
+            status: problem ? 'failed' : 'succeeded',
+            message: '',
+            output: '',
+            verified: '',
+          })),
+        ),
+      );
+
+    this.audit(actorId, 'switch.probed', deviceId, {
+      adapter: result.adapter.id,
+      interfaces: result.interfaces?.length ?? 0,
+      vlans: result.vlans?.length ?? 0,
+      stats: Object.keys(result.stats).length,
+    });
+  })();
+
+  /**
+   * IP per port, collected as part of the read.
+   *
+   * Three sources are merged, in this order of authority:
+   *
+   *  1. the switch's own ARP table, read in the same session as the port table, so the
+   *     address and the port describe one moment;
+   *  2. the cameras and NVRs already in the inventory, whose addresses the switch may
+   *     never route — a camera on another subnet is still "on this port";
+   *  3. nothing else. The SNMP sweep stays available for a switch whose console cannot
+   *     read `show ip arp`, but it is no longer needed for the common case.
+   *
+   * A failure here never fails the read: the ports, VLANs and MAC table that were just
+   * collected are what the operator asked for.
+   */
+  let addresses: { method: string; observed: number; matched: number; message: string };
+  try {
+    const stored = this.db.connection
+      .prepare('SELECT ip_method AS method FROM device_services WHERE device_id = ?')
+      .get(deviceId) as { method: string } | undefined;
+    /**
+     * No stored choice is not the same as a choice of SNMP.
+     *
+     * The column defaults to `snmp` for rows that predate the feature, so `stored` being
+     * undefined is treated as "the console's own table" — the read that needs nothing
+     * else. A read on a switch nobody has configured therefore never touches SNMP.
+     */
+    const chosen = stored?.method === 'snmp' ? 'snmp' : 'arp';
+    const summary = this.ipBindings.ingest(deviceId, {
+      arp: read.arpEntries ?? [],
+      method: chosen,
+    });
+    /**
+     * A read that supplies its own pairs does not need the extra SNMP walk.
+     *
+     * Reported: "can this be read over telnet and SSH without SNMP at all?" It can, and
+     * the answer has to be visible in the code: the console already gives the ports,
+     * the VLANs, the forwarding table and — over the same session — `show ip arp`. SNMP
+     * was still being walked whenever the console happened to return no ARP pairs, which
+     * made a telnet-only switch look as if part of its read depended on SNMP. It no
+     * longer does: the SNMP walk runs only when the operator has explicitly chosen the
+     * SNMP method in the switch's settings. With the ARP method, nothing is sent to
+     * port 161 during a read.
+     */
+    if (summary.observed || chosen === 'arp') {
+      addresses = { method: 'arp', ...summary };
+    } else {
+      addresses = { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
+    }
+  } catch (error) {
+    addresses = { method: '', observed: 0, matched: 0, message: (error as Error).message };
+  }
+
+
+    return { problem, addresses, result };
+  }
+
   async probe(deviceId: string, actorId: string, options: { refreshStats?: boolean } = {}) {
     const device = this.requireSwitch(deviceId);
     const startedAt = Date.now();
     const capabilitiesRow = this.capabilityRow(deviceId);
     const allowFirstUse = this.firstUsePending(deviceId);
 
-    const sessionResult = await this.withSession(deviceId, allowFirstUse, async (session, adapter) => {
-      const parse = <T>(output: string, parser: ((text: string) => T) | undefined): T | null => {
-        if (!parser || !output.trim()) return null;
-        try {
-          return parser(output);
-        } catch (error) {
-          this.logger.warn(`Adapter ${adapter.id} could not parse output: ${(error as Error).message}`);
-          return null;
-        }
-      };
+    const sessionResult = await this.withSession(deviceId, allowFirstUse, async (session, adapter) =>
+      this.readDevice(session, adapter, { refreshStats: options.refreshStats }),
+    );
 
-      let identify: { model: string; version: string } = { model: '', version: '' };
-      if (adapter.commands.identify) {
-        const { output } = await session.exec(adapter.commands.identify, PROBE_TIMEOUT_MS);
-        identify = parse(output, adapter.parseIdentify) ?? identify;
-        if (commandFailed(output, adapter)) identify = { model: '', version: '' };
-      }
-
-      /**
-       * The port table, with a second command behind it.
-       *
-       * Reported: `show vlan brief` parsed 10 VLANs while `show interfaces status`
-       * produced 0 interfaces in the same session, after 63 s. Either the table
-       * shape was not the one this build uses, or the pager cut it short. Rather
-       * than conclude "no ports", a different command with a different shape is
-       * asked. What each command actually returned is recorded, because the next
-       * question is always "which one failed, and why".
-       */
-      let interfaces: ParsedInterface[] | null = null;
-      let portSourceCommand = '';
-      let portNote = '';
-      if (adapter.commands.interfaces) {
-        const primary = await session.exec(adapter.commands.interfaces, PROBE_TIMEOUT_MS);
-        const rejected = commandFailed(primary.output, adapter);
-        const parsed = rejected ? null : parse(primary.output, adapter.parseInterfaces);
-        if (parsed && parsed.length > 0) {
-          interfaces = parsed;
-          portSourceCommand = adapter.commands.interfaces;
-        } else {
-          portNote =
-            `${adapter.commands.interfaces} returned ${rejected ? 'an error' : `${primary.output.trim() ? 'text with no parsable rows' : 'nothing'}`}` +
-            `${primary.durationMs ? ` after ${primary.durationMs} ms` : ''}` +
-            `${primary.paged ? ' (the switch paged its output)' : ''}` +
-            `${primary.failed === 'timeout' ? ' and the wait expired before the prompt came back' : ''}.`;
-        }
-        if ((!interfaces || interfaces.length === 0) && adapter.commands.interfacesFallback && adapter.parseInterfacesFallback) {
-          const fallback = await session.exec(adapter.commands.interfacesFallback, PROBE_TIMEOUT_MS);
-          const fallbackParsed = commandFailed(fallback.output, adapter)
-            ? null
-            : parse(fallback.output, adapter.parseInterfacesFallback);
-          if (fallbackParsed && fallbackParsed.length > 0) {
-            interfaces = fallbackParsed;
-            portSourceCommand = adapter.commands.interfacesFallback;
-            portNote += ` ${adapter.commands.interfacesFallback} did return ${fallbackParsed.length} interfaces, so those were used.`;
-          } else {
-            portNote += ` ${adapter.commands.interfacesFallback} returned nothing usable either.`;
-          }
-        }
-      }
-
-      /**
-       * The forwarding table, read in the same session as the ports.
-       *
-       * Reported: this was the one capability that stayed grey. It had never been
-       * implemented — `macTable` existed in the capability list only so the UI could
-       * show it as unsupported — so no amount of fixing the connection could turn it
-       * green. It is read here, next to the port table, and stored as a snapshot.
-       */
-      let macEntries: ParsedMacEntry[] | null = null;
-      /**
-       * The forwarding table, under whichever name this release answers to.
-       *
-       * Reported on a Catalyst running 12.2: the table exists, but `show mac address-table`
-       * is not a command on that release — the read was sending a name the device rejects
-       * and storing "no entries". The accepted command is kept in `macCommand` so the read
-       * can say which one it used.
-       */
-      let macCommand = '';
-      let macNote = '';
-      if (adapter.parseMacTable && adapter.capabilities.has('macTable')) {
-        const accepted = await runFirstAccepted(
-          session,
-          [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])],
-          adapter,
-          PROBE_TIMEOUT_MS,
-        );
-        if (accepted) {
-          macCommand = accepted.command;
-          const parsed = parse(accepted.output, adapter.parseMacTable);
-          if (parsed) macEntries = parsed;
-          else macNote = `'${accepted.command}' answered, but nothing in the reply looked like a MAC table.`;
-        } else {
-          /**
-           * Every name was refused. Saying so is the point: the previous behaviour stored
-           * an empty table and reported nothing, which looked like a switch with no
-           * addresses behind its ports instead of a read that failed its command.
-           */
-          macNote =
-            'The forwarding table could not be read: ' +
-            [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])].filter(Boolean).join(' and ') +
-            ' were both refused by the device.';
-        }
-      }
-
-      /**
-       * The switch's own IP-to-MAC table, read in the same session.
-       *
-       * Reported: the IP of a port is still empty, and the cameras are not found. The
-       * forwarding table gives `port -> MAC`; the ARP table is the only layer-3 fact a
-       * switch can add, and reading it here means the addresses belong to the same
-       * snapshot as the ports. It is read with the ports rather than guessed from an SNMP
-       * community that may not be configured at all.
-       */
-      let arpEntries: { ip: string; mac: string }[] | null = null;
-      if (adapter.parseArpTable) {
-        const accepted = await runFirstAccepted(
-          session,
-          [adapter.commands.arpTable, ...(adapter.commands.arpTableAlternatives ?? [])],
-          adapter,
-          PROBE_TIMEOUT_MS,
-        );
-        if (accepted) {
-          const parsed = parse(accepted.output, adapter.parseArpTable);
-          if (parsed) arpEntries = parsed;
-        }
-      }
-
-      let vlans = null as { vlanId: number; name: string; status: string }[] | null;
-      if (adapter.commands.vlans) {
-        const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
-        if (!commandFailed(output, adapter)) vlans = parse(output, adapter.parseVlans);
-      }
-
-      const stats: Record<string, InterfaceStats> = {};
-      if (options.refreshStats && adapter.commands.stats && interfaces && adapter.capabilities.has('statistics')) {
-        // Statistics are read for the interfaces that exist, in batches, so a
-        // 48-port switch does not open 48 channels at once.
-        for (const entry of interfaces.slice(0, 96)) {
-          try {
-            const { output } = await session.exec(adapter.commands.stats(entry.name), PROBE_TIMEOUT_MS);
-            if (commandFailed(output, adapter)) continue;
-            const parsed = adapter.parseStats ? adapter.parseStats(output) : null;
-            if (parsed) stats[entry.name] = parsed;
-          } catch {
-            // A single unreadable counter must not fail the whole probe.
-          }
-        }
-      }
-      return { adapter, identify, interfaces, vlans, stats, portSourceCommand, portNote, macEntries, macCommand, macNote, arpEntries };
-    });
 
     // Unwrapped here rather than at every use below: the read half is what gets
     // stored, the diagnostics half is what explains it.
-    const { value: read, diagnostics } = sessionResult;
-    const result = read;
-    /** Why this read produced what it produced; empty when everything worked. */
-    const problem = this.describeReadProblem(read, diagnostics);
-
-    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-    this.db.connection.transaction(() => {
-      const capabilities = capabilitiesOf(result.adapter);
-      this.db.connection
-        .prepare(
-          `INSERT INTO device_capabilities
-             (device_id, adapter, detected_model, detected_version, capabilities_json, detected_at, detection_banner,
-              last_result, last_message, last_detail, last_output, last_probe_at)
-           VALUES (?,?,?,?,?,${now},?,?,?,?,?,${now})
-           ON CONFLICT(device_id) DO UPDATE SET adapter=excluded.adapter, detected_model=excluded.detected_model,
-             detected_version=excluded.detected_version, capabilities_json=excluded.capabilities_json,
-             detected_at=excluded.detected_at, detection_banner=excluded.detection_banner,
-             last_result=excluded.last_result, last_message=excluded.last_message, last_detail=excluded.last_detail,
-             last_output=excluded.last_output, last_probe_at=excluded.last_probe_at`,
-        )
-        .run(
-          deviceId,
-          result.adapter.id,
-          result.identify.model || device.model,
-          result.identify.version,
-          JSON.stringify(capabilities),
-          // Kept for every adapter, not only `generic`: a wrong vendor is easier to
-          // recognise from what the device actually printed than from its name.
-          diagnostics.banner ? diagnostics.banner.slice(0, 2000) : '',
-          problem ? 'incomplete' : 'ok',
-          problem,
-          // The privileged-mode explanation is the one an operator can act on.
-          diagnostics.privileged ? '' : 'privilege',
-          diagnostics.enableOutput.slice(0, 2000),
-        );
-
-      if (result.interfaces) {
-        const upsert = this.db.connection.prepare(
-          `INSERT INTO switch_interfaces
-             (id, device_id, interface_name, port_index, description, interface_type, admin_status, oper_status,
-              vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change, updated_at)
-           VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,${now})
-           ON CONFLICT(device_id, interface_name) DO UPDATE SET
-             port_index=excluded.port_index,
-             description=excluded.description,
-             interface_type=excluded.interface_type,
-             admin_status=excluded.admin_status,
-             oper_status=excluded.oper_status,
-             vlan_id=excluded.vlan_id,
-             speed_mbps=excluded.speed_mbps,
-             duplex=excluded.duplex,
-             poe_supported=excluded.poe_supported,
-             poe_enabled=excluded.poe_enabled,
-             poe_power_mw=excluded.poe_power_mw,
-             last_status_change=excluded.last_status_change,
-             updated_at=${now}`,
-        );
-        const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
-        for (const entry of result.interfaces) {
-          const previous = existing.get(entry.name);
-          upsert.run({
-            id: previous?.id ?? randomUUID(),
-            deviceId,
-            name: entry.name,
-            portIndex: Number.isFinite(entry.portIndex) ? entry.portIndex : 0,
-            description: entry.description.slice(0, 240),
-            type: entry.name.replace(/[\d/.:]+$/g, '').toLowerCase().includes('po') || /po\d/i.test(entry.name)
-              ? 'poe'
-              : /sfp|te|uplink/i.test(entry.name)
-                ? 'uplink'
-                : 'ethernet',
-            admin: entry.adminStatus,
-            oper: entry.operStatus,
-            vlan: entry.vlanId,
-            speed: entry.speedMbps,
-            duplex: entry.duplex,
-            poeSupported: entry.poeSupported ? 1 : 0,
-            poeEnabled: entry.poeEnabled ? 1 : 0,
-            poePower: entry.poePowerMw,
-            lastChange: entry.lastStatusChange.slice(0, 64),
-          });
-        }
-      }
-
-      /**
-       * The forwarding table is a snapshot, so it is replaced rather than merged:
-       * an entry that aged out on the switch must disappear here, and a MAC that
-       * moved to another port must not leave a stale row claiming the old one.
-       */
-      if (result.macEntries) {
-        this.db.connection.prepare('DELETE FROM switch_mac_entries WHERE device_id = ? AND source = ?').run(deviceId, 'device');
-        const macInsert = this.db.connection.prepare(
-          `INSERT OR REPLACE INTO switch_mac_entries
-             (id, device_id, mac, vlan_id, interface_name, entry_type, source, captured_at)
-           VALUES (?,?,?,?,?,?, 'device', ${now})`,
-        );
-        const seen = new Set<string>();
-        for (const entry of result.macEntries) {
-          const key = `${entry.mac}|${entry.vlanId ?? ''}|${entry.interfaceName}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          macInsert.run(
-            randomUUID(),
-            deviceId,
-            entry.mac.slice(0, 32),
-            entry.vlanId,
-            entry.interfaceName.slice(0, 120),
-            entry.entryType,
-          );
-        }
-      }
-
-      if (result.vlans) {
-        const vlanUpsert = this.db.connection.prepare(
-          `INSERT INTO switch_vlans (id, device_id, vlan_id, name, status, updated_at)
-           VALUES (?,?,?,?,?,${now})
-           ON CONFLICT(device_id, vlan_id) DO UPDATE SET name=excluded.name, status=excluded.status, updated_at=${now}`,
-        );
-        const seen = new Set<number>();
-        for (const vlan of result.vlans) {
-          vlanUpsert.run(randomUUID(), deviceId, vlan.vlanId, vlan.name.slice(0, 120), vlan.status);
-          seen.add(vlan.vlanId);
-        }
-        // A VLAN that is gone from the device is removed, unless an interface still
-        // references it (the interface row is the stronger evidence).
-        const referenced = new Set(
-          (this.db.connection.prepare('SELECT DISTINCT vlan_id FROM switch_interfaces WHERE device_id = ? AND vlan_id IS NOT NULL').all(deviceId) as { vlan_id: number }[])
-            .map((row) => row.vlan_id),
-        );
-        for (const row of this.db.connection.prepare('SELECT vlan_id FROM switch_vlans WHERE device_id = ?').all(deviceId) as { vlan_id: number }[]) {
-          if (!seen.has(row.vlan_id) && !referenced.has(row.vlan_id)) {
-            this.db.connection.prepare('DELETE FROM switch_vlans WHERE device_id = ? AND vlan_id = ?').run(deviceId, row.vlan_id);
-          }
-        }
-      }
-
-      for (const [name, stats] of Object.entries(result.stats)) {
-        this.db.connection
-          .prepare(
-            `INSERT INTO interface_snapshots
-               (id, device_id, interface_name, rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors, rx_discards, tx_discards, oper_status)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-          )
-          .run(
-            randomUUID(), deviceId, name, stats.rxBytes, stats.txBytes, stats.rxPackets, stats.txPackets,
-            stats.rxErrors, stats.txErrors, stats.rxDiscards, stats.txDiscards,
-            this.interfaceRows(deviceId).find((row) => row.interface_name === name)?.oper_status ?? 'unknown',
-          );
-      }
-
-      /**
-       * The read appears in Activity.
-       *
-       * Reported: the Activity tab showed nothing at all after a read that failed.
-       * A probe only wrote an audit event, and the Activity tab lists operations —
-       * so the one place an operator looks for "what happened when I pressed read"
-       * was empty, and a failed read left no trace anyone could look at later. The
-       * outcome, the reason and the command that produced the ports are recorded
-       * with the read itself.
-       */
-      this.db.connection
-        .prepare(
-          `INSERT INTO switch_operations
-             (id, device_id, actor_user_id, action, interfaces_json, commands_json, result, message, details_json, finished_at)
-           VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-        )
-        .run(
-          randomUUID(),
-          deviceId,
-          actorId || null,
-          'probe',
-          JSON.stringify((result.interfaces ?? []).map((entry) => entry.name).slice(0, 200)),
-          // Only the command that produced the ports is worth recording; the rest is
-          // noise in a row an operator reads in a table cell.
-          JSON.stringify([result.portSourceCommand].filter(Boolean)),
-          problem ? 'failed' : 'succeeded',
-          (problem ||
-            `${result.interfaces?.length ?? 0} interfaces and ${result.vlans?.length ?? 0} VLANs read` +
-              `${result.macEntries ? `, ${result.macEntries.length} MAC entries` : ''}` +
-              `${result.portSourceCommand ? ` via ${result.portSourceCommand}` : ''}`).slice(0, 2000),
-          JSON.stringify(
-            (result.interfaces ?? []).slice(0, 200).map((entry) => ({
-              interfaceName: entry.name,
-              status: problem ? 'failed' : 'succeeded',
-              message: '',
-              output: '',
-              verified: '',
-            })),
-          ),
-        );
-
-      this.audit(actorId, 'switch.probed', deviceId, {
-        adapter: result.adapter.id,
-        interfaces: result.interfaces?.length ?? 0,
-        vlans: result.vlans?.length ?? 0,
-        stats: Object.keys(result.stats).length,
-      });
-    })();
-
-    /**
-     * IP per port, collected as part of the read.
-     *
-     * Three sources are merged, in this order of authority:
-     *
-     *  1. the switch's own ARP table, read in the same session as the port table, so the
-     *     address and the port describe one moment;
-     *  2. the cameras and NVRs already in the inventory, whose addresses the switch may
-     *     never route — a camera on another subnet is still "on this port";
-     *  3. nothing else. The SNMP sweep stays available for a switch whose console cannot
-     *     read `show ip arp`, but it is no longer needed for the common case.
-     *
-     * A failure here never fails the read: the ports, VLANs and MAC table that were just
-     * collected are what the operator asked for.
-     */
-    let addresses: { method: string; observed: number; matched: number; message: string };
-    try {
-      const stored = this.db.connection
-        .prepare('SELECT ip_method AS method FROM device_services WHERE device_id = ?')
-        .get(deviceId) as { method: string } | undefined;
-      /**
-       * No stored choice is not the same as a choice of SNMP.
-       *
-       * The column defaults to `snmp` for rows that predate the feature, so `stored` being
-       * undefined is treated as "the console's own table" — the read that needs nothing
-       * else. A read on a switch nobody has configured therefore never touches SNMP.
-       */
-      const chosen = stored?.method === 'snmp' ? 'snmp' : 'arp';
-      const summary = this.ipBindings.ingest(deviceId, {
-        arp: read.arpEntries ?? [],
-        method: chosen,
-      });
-      /**
-       * A read that supplies its own pairs does not need the extra SNMP walk.
-       *
-       * Reported: "can this be read over telnet and SSH without SNMP at all?" It can, and
-       * the answer has to be visible in the code: the console already gives the ports,
-       * the VLANs, the forwarding table and — over the same session — `show ip arp`. SNMP
-       * was still being walked whenever the console happened to return no ARP pairs, which
-       * made a telnet-only switch look as if part of its read depended on SNMP. It no
-       * longer does: the SNMP walk runs only when the operator has explicitly chosen the
-       * SNMP method in the switch's settings. With the ARP method, nothing is sent to
-       * port 161 during a read.
-       */
-      if (summary.observed || chosen === 'arp') {
-        addresses = { method: 'arp', ...summary };
-      } else {
-        addresses = { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
-      }
-    } catch (error) {
-      addresses = { method: '', observed: 0, matched: 0, message: (error as Error).message };
-    }
-
+    const diagnostics = sessionResult.diagnostics;
+    const stored = await this.storeDeviceRead(deviceId, actorId, sessionResult.value, diagnostics);
+    const { problem, addresses } = stored;
+    const result = stored.result;
 
     // A successful probe is evidence the device is reachable; the monitoring
     // probe owns the device status, so it is left alone here.

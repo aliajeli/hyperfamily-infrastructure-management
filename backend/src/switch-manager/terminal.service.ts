@@ -606,6 +606,51 @@ export class TerminalService implements OnModuleInit {
     this.audit(actorId, 'terminal.closed', sessionId, {});
   }
 
+  /**
+   * The live shell a read can borrow, plus the device it is connected to.
+   *
+   * Reported requirement: open the terminal, log in, run `enable`, and *then* press a button
+   * to collect the switch's data from the session that is already open. That is exactly what
+   * this returns: the same channel the operator is typing into, and the switch behind it. The
+   * read runs through the normal adapter over this channel, so nothing about the result
+   * depends on how the session was opened — only that it is logged in and privileged, which
+   * the operator has already proved by doing it in front of themselves.
+   *
+   * A local shell is refused: there is no switch behind it, and pretending otherwise would
+   * read the workstation.
+   */
+  readTarget(sessionId: string, actorId: string): {
+    deviceId: string;
+    deviceName: string;
+    protocol: string;
+    channel: SshShellChannel;
+    /**
+     * True when the device's own prompt was `#`.
+     *
+     * Telnet records this from its login handshake; SSH's shell prints it too, but the
+     * channel here is read-only about its history, so SSH is reported as unknown and the
+     * commands' own answers are the evidence. A read that is not privileged comes back
+     * with every command refused, and `describeReadProblem` says so.
+     */
+    privileged: boolean | null;
+  } {
+    const runtime = this.requireOwned(sessionId, actorId);
+    if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
+    if (runtime.info.kind === 'local' || !runtime.info.deviceId) {
+      throw new BadRequestException('A read needs a switch session, not a local shell.');
+    }
+    if (!runtime.channel) throw new BadRequestException('This session has no open channel.');
+    return {
+      deviceId: runtime.info.deviceId,
+      deviceName: runtime.info.deviceName,
+      protocol: runtime.info.protocol,
+      channel: runtime.channel,
+      // Unknown from here on purpose: the prompt is the device's own evidence, and the read
+      // reports what the commands answered rather than guessing at privilege.
+      privileged: null,
+    };
+  }
+
   private requireOwned(sessionId: string, actorId: string): Runtime {
     const runtime = this.sessions.get(sessionId);
     if (!runtime) throw new NotFoundException('This terminal session is no longer open.');

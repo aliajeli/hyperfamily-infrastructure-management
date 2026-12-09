@@ -1563,6 +1563,44 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6t. Reading a switch over an open terminal session (1.1.8, fourteenth review)
+
+Asked for by the operator: "open the terminal, log in, `enable`, then one button and you take the
+data from that session." That is now the fourth way to read a switch, and the only one that works
+when the *login* is what fails — the operator does the login by hand and the read borrows the
+session.
+
+Implementation (all in `backend/src/switch-manager/`):
+
+- `switch-manager.service.ts`: the read half of `probe()` was extracted into
+  `readDevice(session, adapter, options)`, and the storing half into
+  `storeDeviceRead(deviceId, actorId, read, diagnostics)`. `probe()` now calls both, so a
+  terminal read cannot drift from a normal read — it *is* the same code. New
+  `readFromTerminal(deviceId, actorId, target, options)` builds a `RunnerSession` over the
+  terminal's own `SshShellChannel` (`runInShell` + `stripCommandEcho`), resolves `auto` vendor
+  with one `show version`, sends the adapter's prepare commands, and stores the result.
+- `terminal.service.ts`: `readTarget(sessionId, actorId)` returns the live channel and its
+  device, refusing a local shell, a closed session and another account's session.
+- `switch-manager.controller.ts`: `POST /api/v1/terminal/sessions/:id/read` on the terminal
+  controller (it already owns the session, so ownership is checked once, by the owner).
+- `theme/src/components/terminal/terminal-pane.tsx`: **Read switch** in the pane header, with a
+  one-line result strip (ports, VLANs, MAC entries, addresses, notes).
+
+Known limit, stated plainly: the read assumes the session is privileged because the operator ran
+`enable` in it. If they did not, every command is refused, the read returns
+`problem`-style notes (`portNote`, `macNote`, empty tables) rather than invented data.
+
+Test: `tests/switch-manager-http.integration.test.cjs` opens a **telnet** terminal against the
+mock switch over HTTP, reads through `POST /terminal/sessions/:id/read`, and asserts 2 ports,
+2 VLANs, 2 MAC entries, `show interfaces status` as the port command, and `addresses.observed: 2`
+from the session's own `show ip arp` — then reads the stored interface and MAC tables back
+through the normal endpoints. The mock telnet fixture gained `show ip arp` and the modern
+`show mac address-table`, because a fixture without them would have made that test prove the
+wrong thing.
+
+Baseline: `npm test` **355 tests, 354 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
+`theme:build` clean. Fixture-tested only — no hardware.
+
 ## 6u. A telnet login that stalls on an authentication server (1.1.8, thirteenth review)
 
 The operator ran *Test connection* on the real switch and sent its output:
