@@ -222,6 +222,69 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* ------------------------------ telnet with a line password and no account */
+
+  /**
+   * A telnet switch saved with **only a password**.
+   *
+   * Reported: the form asked for a username and a password even when telnet was chosen. A vty
+   * with `password …` / `login` has no account; requiring one in the form is what made a
+   * working device unreadable, and answering the username prompt with an empty line is what
+   * made the device refuse it. Here the credential is stored with no username at all, and the
+   * read must work.
+   */
+  {
+    const lineOnly = await startTelnetSwitch({ linePasswordOnly: true, enableSecret: 'enable-secret' });
+    fixtures.push(lineOnly);
+    const lineSwitchId = '77777777-7777-4777-8777-777777777777';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(lineSwitchId, branchId, 'Line password switch', 'switch', '127.0.0.1');
+
+    const saved = await call(`/api/v1/switch-manager/switches/${lineSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        // No username: this is the whole point.
+        username: '',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: lineOnly.port,
+        vendor: 'cisco_ios',
+        enableSecret: 'enable-secret',
+      },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.username, '');
+    assert.equal(saved.body.protocol, 'telnet');
+    assert.equal(saved.body.hasPassword, true);
+
+    const read = await call(`/api/v1/switch-manager/switches/${lineSwitchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false },
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.equal(read.body.interfaces, 2);
+
+    // The terminal works for the same switch: no account, one line password.
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: lineSwitchId, columns: 120, rows: 32 },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const fromTerminal = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(fromTerminal.status, 201, JSON.stringify(fromTerminal.body));
+    assert.equal(fromTerminal.body.interfaces, 2);
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   // A preview before any credentials or detection must be refused, not attempted.

@@ -335,7 +335,9 @@ test('telnet: both secrets refused reports both, not one', async () => {
       }),
       (error) => {
         assert.equal(error.kind, 'auth');
-        assert.match(error.message, /Two passwords were tried/i);
+        // The message names what was tried and what the vty needs, instead of saying
+        // "two passwords" without saying which.
+        assert.match(error.message, /enable secret was then tried as the password/i);
         assert.match(error.message, /transport input telnet/i);
         // The device asked for a username here, so the message says so instead of
         // blaming the login style.
@@ -536,6 +538,62 @@ test('telnet: running out of patience is reported as waiting, not as a wrong pas
         assert.match(error.message, /tacacs|radius/i);
         // It must never read as a credential error.
         assert.equal(/rejected the stored username or password/i.test(error.message), false);
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});
+
+/**
+ * Telnet with no username stored.
+ *
+ * Reported: the form asked for a username and a password even when telnet was the chosen
+ * connection type. A vty with `password …` / `login` — and many console servers — have no
+ * account at all: the line password is the credential. So an empty username is a valid telnet
+ * login, and nothing may be typed at the username prompt. A device that *does* ask for a
+ * username must then be reported as needing one, not as a wrong password.
+ */
+test('telnet: a vty that asks only for a password logs in with no username stored', async () => {
+  const device = await startTelnetSwitch({ linePasswordOnly: true });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      // No account: this is the whole credential.
+      username: '',
+      password: 'switch-pass',
+      readyTimeoutMs: 15000,
+    });
+    const result = await session.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    // Nothing was sent at a username prompt, because there was none to answer with an account.
+    assert.equal(device.state.input.includes(''), false);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: a device that needs a username says so when none is stored', async () => {
+  // This device asks `Username:` first, so a password-only credential cannot work.
+  const device = await startTelnetSwitch({ password: 'switch-pass' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: '',
+        password: 'switch-pass',
+        readyTimeoutMs: 15000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'auth');
+        // The fault is named as a missing account, not as a wrong password.
+        assert.match(error.message, /needs an account/i);
         return true;
       },
     );

@@ -325,10 +325,27 @@ test.describe('credentials', () => {
     assert.throws(() => configureDevice(22, 'x', { username: 'bad user name' }), /characters a switch CLI would reject/);
   });
 
-  test.it('clears the record when the username is emptied', () => {
-    configureDevice(22, 'x');
+  test.it('clears the record when the username is emptied on SSH, and keeps a telnet line password', () => {
+    configureDevice(22, 'x', { protocol: 'ssh' });
     service.saveCredentials(switchId, { username: '' }, '');
     assert.equal(service.getCredentials(switchId), null);
+
+    /**
+     * Telnet is different, and it has to be: a vty with `password …` / `login` has no account,
+     * so an empty username is a valid configuration there — the password is the credential.
+     * Clearing it would have made such a switch unreadable, which is the fault this test pins.
+     */
+    service.saveCredentials(
+      switchId,
+      { username: '', password: 'line-pass', protocol: 'telnet', sshPort: 23, vendor: 'cisco_ios' },
+      '',
+    );
+    const telnet = service.getCredentials(switchId);
+    assert.equal(telnet.username, '');
+    assert.equal(telnet.protocol, 'telnet');
+    assert.equal(telnet.hasPassword, true);
+    // Leave the fixture on SSH for the suites that follow.
+    configureDevice(22, 'reset-pass', { protocol: 'ssh' });
   });
 });
 
