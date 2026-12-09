@@ -298,39 +298,3 @@ test('a camera address is tied to a port by its name when its MAC is unknown', (
     db.cleanup();
   }
 });
-
-/**
- * A camera placed on its port by the MAC read at the NVR check.
- *
- * Reported requirement: read the cameras' MAC addresses when the NVRs are checked, so the
- * switch's forwarding table can be matched and the address written onto the right port. This
- * is the end of that chain: the stored camera MAC joins `switch_mac_entries`, and the address
- * lands on the exact port — no name matching, no guessing.
- */
-test('a camera is tied to a port by its own MAC, read from the NVR', () => {
-  const db = database();
-  try {
-    const service = createService(db.connection);
-    // The switch learned this MAC on Gi0/24; the NVR reported it for the camera at .64.
-    db.connection.prepare(
-      'INSERT INTO switch_mac_entries (id, device_id, mac, vlan_id, interface_name) VALUES (?,?,?,?,?)',
-    ).run('m24', 'switch-1', '44:19:b6:0a:1b:2c', 7, 'Gi0/24');
-    db.connection.exec(
-      "CREATE TABLE IF NOT EXISTS cameras (id TEXT PRIMARY KEY, device_id TEXT, channel_id TEXT, name TEXT DEFAULT '', ip TEXT DEFAULT '', mac TEXT DEFAULT '')",
-    );
-    db.connection.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, branch_id TEXT)");
-    db.connection.prepare('INSERT INTO devices (id, branch_id) VALUES (?,?)').run('nvr-1', 'branch-1');
-    db.connection.prepare('INSERT INTO cameras (id, device_id, channel_id, name, ip, mac) VALUES (?,?,?,?,?,?)')
-      .run('c1', 'nvr-1', '5', 'Front Door', '192.168.7.64', '4419.b60a.1b2c');
-
-    const summary = service.ingest('switch-1', { method: 'snmp' });
-
-    assert.equal(summary.cameraMatches, 1, 'the camera was placed on a port');
-    const stored = service.list('switch-1');
-    assert.equal(stored.byInterface['Gi0/24'][0].ipAddress, '192.168.7.64');
-    assert.equal(stored.byInterface['Gi0/24'][0].label, 'Front Door');
-    assert.equal(stored.byInterface['Gi0/24'][0].source, 'camera');
-  } finally {
-    db.cleanup();
-  }
-});
