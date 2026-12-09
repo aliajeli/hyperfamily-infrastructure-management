@@ -41,11 +41,13 @@ type Props = {
   deviceId: string;
   action: ContextAction | null;
   interfaces: string[];
+  /** A value the console already knows (a resolved camera address), pre-filled for confirmation. */
+  initialValue?: string;
   onClose: () => void;
   onFinished: (result: OperationResult) => void;
 };
 
-export function OperationDialog({ open, deviceId, action, interfaces, onClose, onFinished }: Props) {
+export function OperationDialog({ open, deviceId, action, interfaces, initialValue = '', onClose, onFinished }: Props) {
   const [value, setValue] = useState('');
   const [preview, setPreview] = useState<OperationPreview | null>(null);
   const [result, setResult] = useState<OperationResult | null>(null);
@@ -54,6 +56,14 @@ export function OperationDialog({ open, deviceId, action, interfaces, onClose, o
 
   const field = action ? ACTION_VALUES[action] : undefined;
   const mapped = action && ACTION_TITLES[action] ? action : null;
+
+  /**
+   * A proposed value is offered as text to confirm, not applied silently: the operator
+   * still sees the exact command list in the preview before anything is written.
+   */
+  useEffect(() => {
+    if (open && initialValue) setValue(initialValue);
+  }, [open, initialValue]);
 
   useEffect(() => {
     if (!open) {

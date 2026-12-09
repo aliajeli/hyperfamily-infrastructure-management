@@ -16,7 +16,14 @@
  *    carries the root element, the element census and a bounded excerpt so the
  *    next surprise is diagnosable from the console alone.
  */
-export type ParsedDeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
+export type ParsedDeviceInfo = {
+  model: string;
+  serial: string;
+  firmware: string;
+  deviceName: string;
+  /** The device's own hardware address, when the document publishes one. */
+  mac: string;
+};
 
 /** A camera behind an NVR, which is what an InputProxy channel really is. */
 export type ParsedChannel = {
@@ -32,6 +39,17 @@ export type ParsedChannel = {
   manufacturer: string;
   /** Raw `chanDetectResult`, e.g. OK / FAIL / UNKNOWN. */
   detectResult: string;
+  /**
+   * The camera's hardware address, when the NVR publishes one.
+   *
+   * Reported requirement: the switch's forwarding table can only name a port by MAC, so a
+   * camera's MAC is what lets its address be written onto the right port. Every ISAPI shape
+   * that carries one is read — `macAddress`, `MACAddress`, `mac` — because firmware is
+   * inconsistent, and a MAC that is not there is left empty rather than guessed.
+   */
+  mac: string;
+  /** The device's serial number, the only stable identifier an NVR gives in every shape. */
+  serial: string;
 };
 
 /** Why a document produced no channels, kept for the diagnostics panel. */
@@ -140,6 +158,14 @@ export function parseDeviceInfoXml(xml: string): ParsedDeviceInfo {
     serial: deepField(xml, 'serialNumber'),
     firmware: deepField(xml, 'firmwareVersion'),
     deviceName: deepField(xml, 'deviceName'),
+    /**
+     * The hardware address of the device that answered.
+     *
+     * A camera's own `deviceInfo` document publishes it, which is the only way to learn the
+     * MAC of a camera an NVR lists without one — and the MAC is what lets the switch read
+     * write that camera's address onto the port it is plugged into.
+     */
+    mac: firstMac(xml),
   };
 }
 
@@ -191,7 +217,38 @@ function toChannel(element: Element, index: number): ParsedChannel {
     protocol: scalar(body, 'protocol'),
     manufacturer: scalar(body, 'manufacturer'),
     detectResult: scalar(body, 'chanDetectResult'),
+    mac: firstMac(body),
+    serial: scalar(body, 'serialNumber', 'serialNo', 'serial'),
   };
+}
+
+/**
+ * First hardware address inside a record, normalised to `aa:bb:cc:dd:ee:ff`.
+ *
+ * Hikvision prints a MAC as `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff` or `aabb.ccdd.eeff`
+ * depending on the document; all three are accepted, and anything that is not twelve hex
+ * digits is refused so a serial number or a port number can never be mistaken for one.
+ */
+export function firstMac(body: string): string {
+  const named = deepField(body, 'macAddress') || deepField(body, 'MACAddress') || deepField(body, 'mac');
+  const candidates = [named, ...(body.match(/[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}/g) ?? [])];
+  for (const candidate of candidates) {
+    const normalised = normaliseMacAddress(candidate);
+    if (!normalised) continue;
+    // A multicast or broadcast address is not a device: refuse it instead of storing it.
+    const first = Number.parseInt(normalised.slice(0, 2), 16);
+    if (first & 0x01) continue;
+    if (normalised === '00:00:00:00:00:00') continue;
+    return normalised;
+  }
+  return '';
+}
+
+/** `aabb.ccdd.eeff` / `aa-bb-…` / `aa:bb:…` → `aa:bb:cc:dd:ee:ff`, or '' if it is not one. */
+export function normaliseMacAddress(value: string): string {
+  const digits = String(value ?? '').replace(/[^0-9A-Fa-f]/g, '').toLowerCase();
+  if (digits.length !== 12) return '';
+  return (digits.match(/.{2}/g) as string[]).join(':');
 }
 
 /** First IPv4 address inside a record, skipping the NVR's own management host. */
