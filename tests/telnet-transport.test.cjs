@@ -192,9 +192,8 @@ test('telnet: a password rejected after the username is reported as an auth erro
         assert.equal(error.kind, 'auth');
         // This device did ask for a username, so the message must not claim otherwise.
         assert.match(error.message, /asked for a username/i);
-        // The two things an operator can act on: verify the password with a plaintext
-        // secret, or let the vty check the local account (`login local`). Without these
-        // the message repeats the device's complaint without a next step.
+        // The two things an operator can act on: prove the password with a plaintext
+        // secret, or let the vty check the local account (`login local`).
         assert.match(error.message, /secret 0/i);
         assert.match(error.message, /login local/i);
         return true;
@@ -341,9 +340,8 @@ test('telnet: both secrets refused reports both, not one', async () => {
         // The device asked for a username here, so the message says so instead of
         // blaming the login style.
         assert.match(error.message, /asked for a username/i);
-        // The two things an operator can act on: verify the password with a plaintext
-        // secret, or let the vty check the local account (`login local`). Without these
-        // the message repeats the device's complaint without a next step.
+        // The two things an operator can act on: prove the password with a plaintext
+        // secret, or let the vty check the local account (`login local`).
         assert.match(error.message, /secret 0/i);
         assert.match(error.message, /login local/i);
         return true;
@@ -443,6 +441,46 @@ test('telnet: the forwarding table is read under the name the release knows', as
     assert.equal(rows.length, 2);
     assert.equal(rows[0].interfaceName, 'Fa0/1');
     opened.close();
+  } finally {
+    await device.close();
+  }
+});
+
+/**
+ * A telnet session is driven over its shell, whatever the stored transport says.
+ *
+ * Reported: with a telnet connection, the settings offered "SSH exec channel" as the command
+ * transport, and a stored `exec` from an earlier SSH setup could then make a telnet session try
+ * to open an exec channel that telnet does not have — an 8-second stall before anything was
+ * asked, or a read with no output. Telnet is a single stream; the runner must know that from the
+ * session itself, not from the preference.
+ */
+test('telnet: a stored "exec" transport is not used on telnet', async () => {
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  const { openDeviceRunner } = dist('device-session.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      enableSecret: 'enable-secret',
+      readyTimeoutMs: 15000,
+    });
+    // The session says what it is.
+    assert.equal(session.transport, 'telnet');
+
+    const started = Date.now();
+    const runner = await openDeviceRunner(session, 'exec', undefined, { enableSecret: 'enable-secret' });
+    // No exec probe was paid for: the shell was used straight away.
+    assert.equal(runner.mode, 'shell');
+    assert.equal(runner.verification, 'prompt');
+    assert.ok(Date.now() - started < 5000, 'no exec probe delay on telnet');
+
+    const result = await runner.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    runner.close();
   } finally {
     await device.close();
   }

@@ -102,28 +102,3 @@ test('deleting the device removes only its cameras', () => {
   assert.equal(service.listStored('nvr-2').length, 0);
   assert.ok(service.listStored('nvr-1').length > 0, 'the other NVR keeps its cameras');
 });
-
-/**
- * The camera MAC survives a check that could not read it.
- *
- * Reported requirement: collect the cameras' MACs when the NVRs are checked and use them to
- * place the camera on a switch port. A camera that is briefly unreachable during the next
- * check must not lose the MAC an earlier check proved — that would drop it off its port.
- */
-test('a MAC read once is kept when a later check cannot read it', () => {
-  service.persistChannels(deviceId, [channel('9', { mac: '44:19:b6:0a:1b:2c', serial: 'S-9' })], new Date().toISOString(), 'InputProxy');
-  const stored = db.connection.prepare('SELECT mac, serial FROM cameras WHERE device_id = ? AND channel_id = ?').get(deviceId, '9');
-  assert.equal(stored.mac, '44:19:b6:0a:1b:2c');
-  assert.equal(stored.serial, 'S-9');
-
-  // The next check gets no MAC (the camera did not answer): the stored one stays.
-  service.persistChannels(deviceId, [channel('9', { mac: '', serial: '' })], new Date().toISOString(), 'InputProxy');
-  const after = db.connection.prepare('SELECT mac, serial FROM cameras WHERE device_id = ? AND channel_id = ?').get(deviceId, '9');
-  assert.equal(after.mac, '44:19:b6:0a:1b:2c');
-  assert.equal(after.serial, 'S-9');
-});
-
-test('the camera MAC is indexed so the switch cross-reference stays fast', () => {
-  const indexes = db.connection.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cameras'").all();
-  assert.ok(indexes.some((row) => row.name === 'idx_cameras_mac'), 'idx_cameras_mac exists');
-});

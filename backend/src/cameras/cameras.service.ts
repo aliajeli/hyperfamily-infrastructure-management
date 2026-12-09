@@ -2,14 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from './camera-crypto';
-import {
-  fetchChannels,
-  fetchChannelIdentity,
-  fetchDeviceInfo,
-  HikvisionError,
-  isapiDiagnose,
-  probeCredentials,
-} from './hikvision.client';
+import { fetchChannels, fetchDeviceInfo, HikvisionError, isapiDiagnose, probeCredentials } from './hikvision.client';
 
 type Input = Record<string, unknown>;
 
@@ -41,14 +34,9 @@ export type CameraProbePayload = {
     detectResult: string;
     streaming: boolean;
     sourceInputPort: string;
-    /** The camera's hardware address when the NVR or the camera itself published one. */
-    mac: string;
-    serial: string;
   }[];
   checkedAt: string;
   latencyMs: number | null;
-  /** Cameras asked directly for a MAC (when the NVR did not publish one), and how many answered. */
-  identity?: { checked: number; found: number };
   /** Which endpoint listed the channels, plus what every other path answered. */
   discovery: {
     source: string;
@@ -175,16 +163,13 @@ export class CamerasService {
   private persistChannels(deviceId: string, channels: CameraProbePayload['channels'], checkedAt: string, listedBy: string) {
     const upsert = this.db.connection.prepare(`
       INSERT INTO cameras (id, device_id, channel_id, name, ip, management_port, state, detect_result,
-        source_input_port, listed_by, mac, serial, first_seen_at, last_checked_at, updated_at)
+        source_input_port, listed_by, first_seen_at, last_checked_at, updated_at)
       VALUES (@id, @deviceId, @channelId, @name, @ip, @managementPort, @state, @detectResult,
-        @sourceInputPort, @listedBy, @mac, @serial, @checkedAt, @checkedAt, @checkedAt)
+        @sourceInputPort, @listedBy, @checkedAt, @checkedAt, @checkedAt)
       ON CONFLICT(device_id, channel_id) DO UPDATE SET
         name=excluded.name, ip=excluded.ip, management_port=excluded.management_port,
         state=excluded.state, detect_result=excluded.detect_result,
         source_input_port=excluded.source_input_port, listed_by=excluded.listed_by,
-        -- A MAC that this check did not get must not erase one an earlier check did.
-        mac=CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE cameras.mac END,
-        serial=CASE WHEN excluded.serial <> '' THEN excluded.serial ELSE cameras.serial END,
         last_checked_at=excluded.last_checked_at, updated_at=excluded.updated_at`);
     this.db.connection.transaction(() => {
       for (const channel of channels) {
@@ -199,8 +184,6 @@ export class CamerasService {
           detectResult: channel.detectResult,
           sourceInputPort: channel.sourceInputPort,
           listedBy,
-          mac: channel.mac ?? '',
-          serial: channel.serial ?? '',
           checkedAt,
         });
       }
@@ -224,7 +207,7 @@ export class CamerasService {
     const rows = this.db.connection.prepare(`
       SELECT c.id, c.device_id, d.name AS device_name, b.name AS branch_name, c.channel_id, c.name,
              c.ip, c.management_port, c.state, c.detect_result, c.source_input_port, c.listed_by,
-             c.mac, c.serial, c.first_seen_at, c.last_checked_at
+             c.first_seen_at, c.last_checked_at
         FROM cameras c
         JOIN devices d ON d.id = c.device_id
         JOIN branches b ON b.id = d.branch_id
@@ -244,10 +227,6 @@ export class CamerasService {
       detectResult: String(row.detect_result),
       sourceInputPort: String(row.source_input_port),
       listedBy: String(row.listed_by),
-      // Empty when the device never published one: the switch cross-reference must then fall
-      // back to names, never to a made-up hardware address.
-      mac: row.mac ? String(row.mac) : '',
-      serial: row.serial ? String(row.serial) : '',
       firstSeenAt: String(row.first_seen_at),
       lastCheckedAt: row.last_checked_at ?? null,
     }));
@@ -286,21 +265,6 @@ export class CamerasService {
     try {
       const info = await fetchDeviceInfo(source.host, source.secure, credential.username, password);
       const listed = await fetchChannels(source.host, source.secure, credential.username, password);
-      /**
-       * A MAC the NVR did not publish is read from the camera itself.
-       *
-       * Reported requirement: when the NVRs are checked, collect the cameras' MAC addresses too,
-       * so the switch's forwarding table can be matched and the camera's address written onto
-       * the right port. This is done here — at the NVR check — rather than in the switch read,
-       * because the NVR owns its cameras' credentials, and doing it once keeps the switch read
-       * from becoming a network scan. Failures are silent by design: an unreachable camera
-       * keeps an empty MAC and the switch read falls back to matching by name.
-       */
-      const identity = await fetchChannelIdentity(listed.channels, {
-        secure: source.secure,
-        user: credential.username,
-        password,
-      });
       const payload: CameraProbePayload = {
         ...base,
         reachable: true,
@@ -315,12 +279,8 @@ export class CamerasService {
           detectResult: channel.detectResult,
           streaming: Boolean(channel.streaming),
           sourceInputPort: channel.sourceInputPort,
-          mac: channel.mac ?? '',
-          serial: channel.serial ?? '',
         })),
         discovery: listed.discovery,
-        /** How many cameras were asked directly for a MAC, and how many answered with one. */
-        identity,
         error: listed.channels.length
           ? ''
           : 'The device answered but listed no cameras on any known ISAPI document. Open Diagnose for the exact replies.',

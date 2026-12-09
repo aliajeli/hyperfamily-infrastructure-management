@@ -162,7 +162,19 @@ export async function openDeviceRunner(
     };
   };
 
-  if (mode === 'shell') {
+  /**
+   * Telnet has no exec channel, so the mode must not be reasoned about there.
+   *
+   * Reported: with a telnet connection, the settings offered "SSH exec channel" as the
+   * command transport — a choice that cannot exist on telnet. Worse, a stored `exec`
+   * from an earlier SSH setup made a telnet session still try `session.exec('')` on a
+   * channel that is really an interactive shell, and the run either timed out (8 s per
+   * read before anything had been asked) or was refused. The session knows its own
+   * transport, so the runner asks it rather than trusting the preference: telnet is
+   * always driven over its shell, and the value says so.
+   */
+  const transport = (session as unknown as { transport?: string }).transport;
+  if (mode === 'shell' || transport === 'telnet') {
     return await startShell();
   }
 

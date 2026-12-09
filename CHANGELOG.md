@@ -5,6 +5,28 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Eleventh review: no exec channel on telnet, and no MAC hunt
+
+Two corrections, one of them a withdrawal of the previous round's scope.
+
+- **Camera MACs are withdrawn.** The previous review made every NVR check ask each camera for
+  its MAC so a camera could be placed on a switch port by MAC. That is not wanted: an NVR check
+  checks the cameras and reports them, as before. Nothing of it remains — the migration was
+  reverted, the probe payload is back to its earlier shape, and the switch IP-per-port read
+  keeps its existing fallbacks (the switch's own ARP table, then a port-name match).
+- **Telnet has no command transport to choose.** The connection settings offered
+  *Command transport: SSH exec channel* on a telnet device, and a stored `exec` from an earlier
+  SSH setup could make a telnet session try an exec channel it does not have — an eight-second
+  stall on the first command, and a read with no output, which then looked like a switch that
+  would not answer. Telnet is one interactive stream: the session now says so, the runner drives
+  it over its shell regardless of the stored preference, the stored value is reported as `shell`
+  for that transport, and the settings page explains it instead of offering a choice that cannot
+  exist.
+- **A refusal now says what to prove.** `% Authentication failed` with both stored passwords
+  offered *and* a username prompt means the account, not the login style: the message now names
+  a temporary `username test privilege 15 secret 0 <password>` to test the password directly, and
+  `login local` on the `line vty` lines (or reordering the method list) when even that fails.
+
 ### Tenth review: what a real `show running-config` proved
 
 A Catalyst running **12.2** with `aaa authentication login telnet group tacacs+ local` and
@@ -25,44 +47,6 @@ both visible in that configuration:
   once, and now logs that the failure looks like an authentication-server problem. A device
   that goes silent at a login prompt is also reported with the step it stopped in, and the
   hint that a `tacacs+`/`radius` method list can cause exactly that.
-
-### Eleventh review: every NVR check now collects the cameras' MAC addresses
-
-Reported, in the operator's words: *when the NVRs are checked, get the cameras' MAC addresses
-too, so they can be matched against the switch's MAC table and the address given to the switch.*
-
-That is the one link the console was missing. The NVR knows a camera's **IP** and the switch
-knows `port → MAC`; neither alone says which port a camera is on, and until now the address was
-only placed when the switch's own ARP table happened to hold the camera's MAC.
-
-- **The MAC is read at the NVR check, not at the switch read.** The channel document is parsed
-  for a hardware address in every spelling firmware uses (`44:19:b6:…`, `44-19-B6-…`,
-  `4419.b60a.1b2c`), and every channel the recorder listed **without** one is asked directly at
-  `/ISAPI/System/deviceInfo` — which is where a Hikvision camera publishes its own MAC and
-  serial. Bounded, silent on failure: a camera that cannot be reached keeps an empty MAC.
-- **Stored, and never erased by a failed check.** New `cameras.mac` / `cameras.serial` columns
-  (migration 0020) with a non-destructive upsert: a later check that cannot read the MAC keeps
-  the one an earlier check proved.
-- **Joined to the switch.** The IP-per-port read prefers the camera's own MAC over the switch's
-  ARP table, so the camera's address lands on the exact port instead of only on a name match.
-- **Written onto the switch.** The port details offer *Write this IP onto <port>* when an
-  address was resolved; it fills `CAM <ip> <name>` as the port description through the existing
-  preview → confirm → execute path, so the address ends up in the switch's own configuration.
-- **Visible.** Each recorder card shows `MAC known for N of M cameras` and how many cameras were
-  asked directly; each camera row shows its MAC or `MAC not published`.
-
-Nothing is guessed: a MAC that the device did not publish stays empty, and an address is only
-written to a port it was actually resolved for.
-
-### A refusal that says what to do about the account
-
-`% Authentication failed` with both stored passwords offered *and* a username prompt means the
-account, not the login style — and the message now says what to prove it:
-
-- create a temporary `username test privilege 15 secret 0 <password>` and try it — if that works,
-  the stored password was wrong;
-- if it also fails, the vty is not checking local accounts: put `login local` on the `line vty`
-  lines, or reorder to `aaa authentication login telnet local group tacacs+`.
 
 ### Ninth review: the port map redesigned as a faceplate over an inspection table
 

@@ -887,14 +887,21 @@ export class SwitchManagerService {
     const password = openSecret({ ciphertext: row.password_ciphertext, iv: row.password_iv, tag: row.password_tag });
     if (!password) throw new BadRequestException('The stored password could not be read; re-enter it.');
     const storedMode = String((row as { exec_mode?: string }).exec_mode ?? 'auto');
-    const execMode: ExecMode = storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
+    /**
+     * Telnet has no exec channel, so a stored `exec` on a telnet device is not a
+     * preference that can be honoured — it is stale, from an SSH setup. Reporting it as
+     * `shell` keeps the setting, the read and the settings page telling the same story.
+     */
+    const protocol = normaliseProtocol(row.protocol);
+    const execMode: ExecMode =
+      protocol === 'telnet' ? 'shell' : storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
     return {
       target: {
         host: device.management_ip,
         port: row.ssh_port,
         username: row.username,
         password,
-        protocol: normaliseProtocol(row.protocol),
+        protocol,
       },
       // The privileged-mode secret, decrypted only for the duration of a session.
       enableSecret: enableSecretOf(row),

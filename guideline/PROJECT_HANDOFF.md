@@ -1563,6 +1563,35 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6w. Telnet transport, and the withdrawn camera-MAC work (1.1.8, eleventh review)
+
+**Withdrawn:** the previous round read each camera's MAC at the NVR check (migration 0020,
+`fetchChannelIdentity`, the MAC join in `SwitchIpBindingsService`, the "write this IP" button).
+The operator asked for NVR checks to stay as they were — check the cameras and show them — so
+that work was reverted in full (commit reverting `72a2055`). A reverted feature must not leave
+half a schema behind: the migration file, the `mac`/`serial` columns in the upsert, the probe
+`identity` field and the UI labels are all gone. If it is ever wanted again, re-read the report
+and start from the parse layer, not from the migration.
+
+**Telnet has no exec channel.** Reported: on a telnet connection, *Command transport* still
+offered "SSH exec channel". Two problems, one visible and one functional:
+
+1. The dropdown is meaningless for telnet. `theme/src/views/switch-details-view.tsx` now shows a
+   sentence in its place when `protocol === 'telnet'`, and saves `execMode: 'shell'` for that
+   transport so a stale `exec` cannot be stored again.
+2. A stored `exec` used to reach the runner. `openDeviceRunner()` (`device-session.ts`) probed
+   `session.exec('')` for 8 s on a channel that is really an interactive shell. The telnet
+   session now reports `transport: 'telnet'` (typed on `TelnetSession`), the runner returns the
+   shell path immediately when it sees that, and `credentialsFor()` reports `execMode: 'shell'`
+   for telnet so the setting, the read and the settings page agree.
+
+Test: `tests/telnet-transport.test.cjs` **15** (new: a telnet session opened with a stored
+`exec` is driven over its shell, in under 5 seconds, and runs `show version`). The auth message
+now names `secret 0` and `login local`, asserted in the same file.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`, `theme:build`
+clean. Fixture-tested only — no hardware.
+
 ## 6x. Round of one report with a real configuration (1.1.8, tenth review)
 
 The operator supplied `show running-config` from the switch that would not read. It settles two
@@ -1607,41 +1636,6 @@ null, an accepted one names its command).
 
 Baseline: `npm test` **351 tests, 350 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
-
-## 6y. Camera MACs, and the second half of the switch story (1.1.8, eleventh review)
-
-Reported: *when the NVRs are checked, collect the cameras' MAC addresses too, so they can be
-matched against the switch MAC table and the IP given to the switch.* The switch's MAC table is
-`port → MAC`; the NVR knows `channel → IP`. A MAC is the only exact join between them.
-
-1. **Read at the NVR check.** `parseChannelDocument` accepts a MAC in every firmware spelling
-   (`firstMac`, `normaliseMacAddress` reject multicast and all-zero addresses); channels the NVR
-   listed without one are asked at the camera's own `/ISAPI/System/deviceInfo` by
-   `fetchChannelIdentity()` — bounded at 48 cameras, failures silent by design (an offline camera
-   keeps an empty MAC; the address still exists for the name/ARP fallback). The probe reports
-   `identity: { checked, found }`.
-2. **Persisted non-destructively.** Migration `0020_camera_mac.sql` adds `cameras.mac`,
-   `cameras.serial` and `idx_cameras_mac`. The upsert uses
-   `CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE cameras.mac END`, so a check that could
-   not read the MAC does not erase the one an earlier check proved (tested).
-3. **Joined to the switch.** `SwitchIpBindingsService.cameraAddresses()` now selects `c.mac`;
-   `ingest()` prefers it over the switch ARP table (`portFor.get(mac)`), so the camera's address
-   is written onto the exact port. `camera.mac` still falls back to ARP, then to a port-name
-   match — in that order of authority.
-4. **Written onto the switch.** Port details gained *Write this IP onto <port>*, which fills the
-   port-description dialog with `CAM <ip> <name>` and runs through the normal preview → confirm →
-   execute path (`OperationDialog.initialValue`). Only offered when an address was resolved.
-
-Tests added: `tests/cameras.test.cjs` (three MAC spellings, deviceInfo MAC, non-MAC rejection)
-**15**; `tests/isapi.test.cjs` (enrichment asks only cameras without a MAC; a dead camera stays
-empty) **20**; `tests/cameras-persistence.test.cjs` (MAC survives a failed re-check; index
-exists) **9**; `tests/switch-ip-bindings.test.cjs` (camera placed on Gi0/24 by its NVR MAC)
-**16**; `tests/telnet-transport.test.cjs` **14** (the auth message must name `secret 0` and
-`login local`).
-
-Baseline: `npm test` **359 tests, 358 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
-`theme:build` clean. All of this is fixture-tested; **no hardware was touched**, so the real
-confirmation is a check of an NVR followed by a read of the switch.
 
 ## 7. Remaining work and release gates
 

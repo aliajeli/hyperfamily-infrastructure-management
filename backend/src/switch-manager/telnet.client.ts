@@ -81,6 +81,12 @@ export type TelnetSession = {
   privilege: { connected: boolean; enableAttempted: boolean; output: string };
   /** Everything the device said during login and the last command, for diagnostics. */
   transcript(): string;
+  /**
+   * The transport this session actually is. Telnet has a single stream, so there is no
+   * exec channel to choose and the command transport setting does not apply to it; the
+   * runner reads this so it never probes for one.
+   */
+  transport: 'telnet';
 };
 
 export type TelnetShellChannel = {
@@ -664,6 +670,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * that is shown to an operator and written to a log.
        */
       transcript: () => redact(raw.slice(-4000)),
+      /**
+       * Telnet is a stream, not two channels: there is no exec channel and no shell
+       * channel to choose between. Saying so lets the runner skip the exec probe that
+       * used to cost this transport 8 seconds per read before any command was sent.
+       */
+      transport: 'telnet' as const,
       exec: (command, timeoutMs = 20_000) =>
         execOnStream(writeLine, execTextHandlers, command, timeoutMs),
       shell: async (columns) => {

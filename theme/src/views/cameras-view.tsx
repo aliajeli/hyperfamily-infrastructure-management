@@ -32,8 +32,6 @@ type DisplayChannel = {
   state: 'online' | 'offline' | 'unknown';
   detectResult: string;
   streaming: boolean;
-  /** The camera's own hardware address, when the device published one. */
-  mac?: string;
 };
 
 type Counts = { total: number; online: number; offline: number; unknown: number };
@@ -194,7 +192,6 @@ export function CamerasView() {
             state: channel.state,
             detectResult: channel.detectResult,
             streaming: channel.streaming,
-            mac: channel.mac,
           })),
           fromMemory: false,
         };
@@ -209,7 +206,6 @@ export function CamerasView() {
           state: camera.state,
           detectResult: camera.detectResult,
           streaming: false,
-          mac: camera.mac,
         })),
         fromMemory: true,
       };
@@ -343,7 +339,6 @@ export function CamerasView() {
               const busy = probing === source.deviceId || busyAll;
               const { channels, fromMemory } = channelsFor(source.deviceId);
               const counts = countOf(channels);
-              const knownMacs = channels.filter((channel) => Boolean(channel.mac)).length;
               const connection = result
                 ? result.reachable
                   ? { variant: 'success' as const, label: 'connected' }
@@ -374,21 +369,6 @@ export function CamerasView() {
                     {result?.deviceInfo && (
                       <p className="truncate font-mono text-[9px] leading-tight text-muted-foreground" title={result.deviceInfo.serial}>
                         SN {result.deviceInfo.serial || '—'}
-                      </p>
-                    )}
-
-                    {/*
-                      MAC coverage: the count that decides whether the switch can place these
-                      cameras. A camera with a known MAC is matched to a switch port by MAC —
-                      the only exact link — so the operator is told how many are covered
-                      instead of having to count.
-                    */}
-                    {channels.length > 0 && (
-                      <p className={cn('text-[10px]', knownMacs === channels.length ? 'text-muted-foreground' : 'text-amber-300')}>
-                        MAC known for {knownMacs} of {channels.length} cameras
-                        {result?.identity && result.identity.checked > 0
-                          ? ` · asked ${result.identity.checked} camera${result.identity.checked === 1 ? '' : 's'} directly, ${result.identity.found} answered`
-                          : ''}
                       </p>
                     )}
 
@@ -459,11 +439,6 @@ export function CamerasView() {
                                 {channel.ip || 'no IP (analogue input)'}
                                 {channel.port ? `:${channel.port}` : ''}
                                 {channel.detectResult ? ` · ${channel.detectResult}` : ''}
-                              </p>
-                              {/* The MAC is what places this camera on a switch port; it is
-                                  shown so the operator can match it in the switch view. */}
-                              <p className="truncate font-mono text-[9px] text-muted-foreground">
-                                {channel.mac ? channel.mac : 'MAC not published'}
                               </p>
                             </div>
                             {channel.streaming && <span className="text-[9px] font-semibold uppercase text-success">live</span>}
