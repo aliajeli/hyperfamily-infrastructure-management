@@ -5,6 +5,31 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Thirteenth review: a login that waits for an auth server is given time — and named
+
+Reported with the connection test's own output: *telnet went quiet at the login for 15 s*, on the
+switch whose configuration holds `aaa authentication login telnet group tacacs+ local`.
+
+That output is the whole diagnosis, and the code was wrong about it twice:
+
+- **The client gave up while the device was waiting.** With a `group tacacs+` method list, the
+  device asks the TACACS+/RADIUS server *first* and falls back to the local account only after
+  that server's own timeout. Silence is not a refusal — it is a wait. The connection test now
+  waits up to 45 s for the login (a read keeps its shorter patience, which is right for a device
+  that answers), and a test proves a login stalled 4 s by an auth server still succeeds.
+- **It said "did not answer in time" without saying what that means.** The summary now states how
+  long it waited, that the device accepted the connection without asking for or answering a
+  password, and the exact two remedies: make the TACACS+/RADIUS host reachable, or let the vty
+  check the local account first (`aaa authentication login telnet local group tacacs+`, or
+  `login local` on the `line vty` lines). It also says plainly that this side cannot make a
+  switch skip a configured server.
+- **A stalled telnet login now falls back to SSH,** as a refused one already did. SSH on the same
+  box may use a different method list and answer immediately; the log line says so.
+- **The test no longer runs `show clock`.** On a Catalyst running 12.2 that is not an IOS exec
+  command, so a working session answered `% Invalid input` and the test reported a healthy
+  connection as broken. The commands are now taken from the vendor adapter — `show version`,
+  then the port table — which every release answers.
+
 ### Twelfth review: a read needs no SNMP, and a failure says which step failed
 
 Reported twice in one message: *telnet still fails* — and *can this not be read over telnet

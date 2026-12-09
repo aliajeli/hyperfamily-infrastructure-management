@@ -120,6 +120,12 @@ export type Adapter = {
      */
     arpTable?: string;
     /**
+     * The cheapest read-only command a connection test can run to prove the device accepts
+     * commands at all. Vendor-specific: `show clock` is not an IOS exec command on 12.2
+     * (it answered `% Invalid input` on a working session), so the adapter names its own.
+     */
+    probeCommand?: string;
+    /**
      * The same capability under the names other releases use.
      *
      * Reported on a 12.2 Catalyst: `show mac address-table` is not a command there (it
@@ -657,6 +663,14 @@ export const ciscoIos: Adapter = {
      */
     macTableAlternatives: ['show mac-address-table'],
     arpTable: 'show ip arp',
+    /**
+     * The cheapest command this release certainly has, for a connection test.
+     *
+     * `show clock` is not a valid IOS *exec* command before 15.x (it is `show clock`
+     * only in configuration or on newer images), so a working session on a 12.2 box
+     * answered `% Invalid input`. `show version` exists everywhere and is read-only.
+     */
+    probeCommand: 'show version',
   },
   parseIdentify: (output) => ({
     // The product line ('Cisco IOS Software') is not the model. The model is the

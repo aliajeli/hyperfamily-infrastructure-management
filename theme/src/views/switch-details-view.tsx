@@ -1187,13 +1187,21 @@ function SettingsTab({
     try {
       setConnectionTest(await api.switchManager.testConnection(deviceId));
     } catch (cause) {
+      /**
+       * A failure with no step is still an answer: the request itself did not get through
+       * (the password is missing, the switch is not registered, the session expired). Say
+       * that, rather than an empty panel.
+       */
+      const text = cause instanceof Error ? cause.message : 'The test could not run.';
       setConnectionTest({
         deviceId,
         protocol,
         host: '',
         port: 0,
         ok: false,
-        message: cause instanceof Error ? cause.message : 'The test could not run.',
+        message: /paused|timeout|abort/i.test(text)
+          ? `The test did not finish in time: ${text}`
+          : text,
         steps: [],
       });
     } finally {
