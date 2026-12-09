@@ -1608,6 +1608,41 @@ null, an accepted one names its command).
 Baseline: `npm test` **351 tests, 350 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6y. Camera MACs, and the second half of the switch story (1.1.8, eleventh review)
+
+Reported: *when the NVRs are checked, collect the cameras' MAC addresses too, so they can be
+matched against the switch MAC table and the IP given to the switch.* The switch's MAC table is
+`port → MAC`; the NVR knows `channel → IP`. A MAC is the only exact join between them.
+
+1. **Read at the NVR check.** `parseChannelDocument` accepts a MAC in every firmware spelling
+   (`firstMac`, `normaliseMacAddress` reject multicast and all-zero addresses); channels the NVR
+   listed without one are asked at the camera's own `/ISAPI/System/deviceInfo` by
+   `fetchChannelIdentity()` — bounded at 48 cameras, failures silent by design (an offline camera
+   keeps an empty MAC; the address still exists for the name/ARP fallback). The probe reports
+   `identity: { checked, found }`.
+2. **Persisted non-destructively.** Migration `0020_camera_mac.sql` adds `cameras.mac`,
+   `cameras.serial` and `idx_cameras_mac`. The upsert uses
+   `CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE cameras.mac END`, so a check that could
+   not read the MAC does not erase the one an earlier check proved (tested).
+3. **Joined to the switch.** `SwitchIpBindingsService.cameraAddresses()` now selects `c.mac`;
+   `ingest()` prefers it over the switch ARP table (`portFor.get(mac)`), so the camera's address
+   is written onto the exact port. `camera.mac` still falls back to ARP, then to a port-name
+   match — in that order of authority.
+4. **Written onto the switch.** Port details gained *Write this IP onto <port>*, which fills the
+   port-description dialog with `CAM <ip> <name>` and runs through the normal preview → confirm →
+   execute path (`OperationDialog.initialValue`). Only offered when an address was resolved.
+
+Tests added: `tests/cameras.test.cjs` (three MAC spellings, deviceInfo MAC, non-MAC rejection)
+**15**; `tests/isapi.test.cjs` (enrichment asks only cameras without a MAC; a dead camera stays
+empty) **20**; `tests/cameras-persistence.test.cjs` (MAC survives a failed re-check; index
+exists) **9**; `tests/switch-ip-bindings.test.cjs` (camera placed on Gi0/24 by its NVR MAC)
+**16**; `tests/telnet-transport.test.cjs` **14** (the auth message must name `secret 0` and
+`login local`).
+
+Baseline: `npm test` **359 tests, 358 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
+`theme:build` clean. All of this is fixture-tested; **no hardware was touched**, so the real
+confirmation is a check of an NVR followed by a read of the switch.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

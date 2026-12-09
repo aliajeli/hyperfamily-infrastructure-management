@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { createHash } = require('node:crypto');
 
-const { fetchChannels, fetchDeviceInfo } = require('../backend-dist/cameras/hikvision.client.js');
+const { fetchChannels, fetchDeviceInfo, fetchChannelIdentity } = require('../backend-dist/cameras/hikvision.client.js');
 
 const REALM = 'IP Camera';
 const NONCE = 'dcd98b7102dd2f0e8b11d0f600bfb0c093';
@@ -394,6 +394,79 @@ test('ISAPI: an empty but valid channel list is not a successful discovery', asy
     assert.ok(discovery.attempted.length >= 4);
     assert.ok(discovery.attempted.every((item) => item.httpStatus === 200 || item.httpStatus === 404));
     assert.ok(discovery.attempted.some((item) => /no channel records|listed no channels|empty/i.test(item.result)));
+  } finally {
+    server.close();
+  }
+});
+
+/**
+ * The camera MACs an NVR check must collect.
+ *
+ * Reported requirement: read the cameras' MAC addresses when the NVRs are checked, so they can
+ * be matched against the switch's forwarding table and the camera's address written onto the
+ * right port. The NVR's channel document often has no MAC, so each camera is asked directly;
+ * a camera that cannot be reached keeps an empty MAC rather than a guessed one.
+ */
+const CAMERA_INFO = (mac, serial) => `<?xml version="1.0" encoding="UTF-8"?>
+<DeviceInfo version="2.0"><deviceName>cam</deviceName><model>DS-2CD2142FWD-I</model>
+<serialNumber>${serial}</serialNumber><macAddress>${mac}</macAddress>
+<firmwareVersion>V5.5.82</firmwareVersion></DeviceInfo>`;
+
+/** A stand-in for the cameras behind an NVR: each request answers with its own MAC. */
+function startCameras() {
+  const urls = [];
+  let seen = 0;
+  const server = http.createServer((request, response) => {
+    const uri = request.url.split('?')[0];
+    urls.push(`${request.headers.host}${uri}`);
+    if (!digestOk(request.headers.authorization, request.method, uri)) {
+      response.writeHead(401, { 'WWW-Authenticate': `Digest qop="auth", realm="${REALM}", nonce="${NONCE}", stale="FALSE"` });
+      response.end();
+      return;
+    }
+    seen += 1;
+    const mac = `44:19:b6:0a:1b:${(0x2b + seen).toString(16)}`;
+    response.writeHead(200, { 'content-type': 'application/xml' });
+    response.end(CAMERA_INFO(mac, 'DS-2CD2142FWD-20180101AACH12345'));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, urls }));
+  });
+}
+
+test('a camera without a MAC in the NVR document is asked for it directly', async () => {
+  const { server, port, urls } = await startCameras();
+  try {
+    const channels = [
+      { id: '1', name: 'Front door', ip: `127.0.0.1:${port}`, mac: '', serial: '' },
+      { id: '2', name: 'Gate', ip: `127.0.0.1:${port}`, mac: '', serial: '' },
+    ];
+    const result = await fetchChannelIdentity(channels, { user: USER, password: PASSWORD });
+
+    assert.deepEqual(result, { checked: 2, found: 2 });
+    assert.equal(channels[0].mac, '44:19:b6:0a:1b:2c');
+    assert.equal(channels[0].serial, 'DS-2CD2142FWD-20180101AACH12345');
+    assert.ok(urls.every((url) => url.endsWith('/ISAPI/System/deviceInfo')), 'only deviceInfo was asked');
+  } finally {
+    server.close();
+  }
+});
+
+test('a camera that already has a MAC is not asked again, and a dead one stays empty', async () => {
+  const { server, port, urls } = await startCameras();
+  try {
+    const channels = [
+      { id: '1', name: 'Known', ip: `127.0.0.1:${port}`, mac: 'aa:bb:cc:00:00:01', serial: 'S1' },
+      { id: '2', name: 'Offline', ip: '127.0.0.1:1', mac: '', serial: '' },
+    ];
+    const result = await fetchChannelIdentity(channels, { user: USER, password: PASSWORD });
+
+    // One camera was skipped because it already knew its MAC; the unreachable one was tried
+    // and failed, and its MAC is left empty rather than invented.
+    assert.deepEqual(result, { checked: 1, found: 0 });
+    assert.equal(channels[0].mac, 'aa:bb:cc:00:00:01');
+    assert.equal(channels[1].mac, '');
+    assert.equal(urls.length, 0, 'the camera with a MAC was not contacted');
   } finally {
     server.close();
   }

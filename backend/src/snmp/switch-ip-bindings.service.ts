@@ -357,14 +357,24 @@ export class SwitchIpBindingsService {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cameras'")
       .get();
     if (!exists) return [];
+    /**
+     * The camera's MAC, read at the NVR check, is the strongest link there is: it joins
+     * straight to the switch's forwarding table, so the address lands on the exact port.
+     */
     const rows = this.db.connection
       .prepare(
-        `SELECT c.ip AS ip, c.name AS name, c.channel_id AS channel
+        `SELECT c.ip AS ip, c.name AS name, c.channel_id AS channel, c.mac AS mac
            FROM cameras c JOIN devices d ON d.id = c.device_id
           WHERE c.ip <> '' AND (c.device_id = ? OR d.branch_id = (SELECT branch_id FROM devices WHERE id = ?))`,
       )
-      .all(deviceId, deviceId) as { ip: string; name: string; channel: string }[];
-    return rows.map((row) => ({ ip: row.ip, name: row.name || row.channel }));
+      .all(deviceId, deviceId) as { ip: string; name: string; channel: string; mac: string }[];
+    return rows.map((row) => ({
+      ip: row.ip,
+      name: row.name || row.channel,
+      // An empty column means the device never said; it must not become `undefined` MAC
+      // matching, which would silently tie every camera to the port of a blank MAC.
+      mac: row.mac || undefined,
+    }));
   }
 
   /**

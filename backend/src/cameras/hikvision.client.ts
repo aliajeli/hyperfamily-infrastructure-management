@@ -36,7 +36,7 @@ export type CameraChannel = {
   streaming?: boolean;
 };
 
-export type DeviceInfo = { model: string; serial: string; firmware: string; deviceName: string };
+export type DeviceInfo = { model: string; serial: string; firmware: string; deviceName: string; mac: string };
 
 // ChannelDiscovery, DiscoveredChannel and ChannelResult are declared below,
 // after the detailed GET helper they describe.
@@ -110,6 +110,15 @@ export type DiscoveredChannel = {
   listedBy: Exclude<ChannelSource, ''> | '';
   /** Which document supplied the state, when one did. */
   stateFrom: Exclude<ChannelSource, ''> | '';
+  /**
+   * The camera's hardware address and serial, when the NVR published them.
+   *
+   * Empty means the device did not say. `fetchChannelIdentity` tries to fill the MAC from
+   * the camera itself for the entries that lack one, because the MAC is what ties the camera
+   * to a switch port.
+   */
+  mac?: string;
+  serial?: string;
 };
 
 export type ChannelDiscovery = {
@@ -296,9 +305,54 @@ async function mergeState(
         detectResult: live ? live.detectResult : channel.detectResult,
         listedBy: family,
         stateFrom: live ? stateFrom : '',
+        mac: channel.mac,
+        serial: channel.serial,
       };
     }),
   };
+}
+
+/**
+ * Fill in camera MACs the NVR did not publish, by asking each camera itself.
+ *
+ * Reported requirement: read the cameras' MAC addresses when the NVRs are checked, so the
+ * switch's forwarding table can be matched and the address written onto the right port.
+ *
+ * Not every ISAPI document on an NVR carries a MAC, so for every channel that has no MAC and
+ * does have an address, the camera's own `/ISAPI/System/deviceInfo` is asked — that document
+ * publishes `macAddress` on every Hikvision camera. The work is bounded: `limit` channels per
+ * run, a short timeout each, and failures are silent *by design* (a camera that is offline or
+ * uses a different password simply keeps an empty MAC, and the switch cross-reference falls
+ * back to matching by name). Nothing is invented: a MAC that could not be read stays empty.
+ */
+export async function fetchChannelIdentity(
+  channels: DiscoveredChannel[],
+  options: { secure?: boolean; user?: string; password?: string; limit?: number; timeoutMs?: number } = {},
+): Promise<{ checked: number; found: number }> {
+  const limit = options.limit ?? 48;
+  const user = options.user ?? '';
+  const password = options.password ?? '';
+  let checked = 0;
+  let found = 0;
+  for (const channel of channels) {
+    if (checked >= limit) break;
+    if (channel.mac || !channel.ip) continue;
+    checked += 1;
+    try {
+      const info = await fetchDeviceInfo(channel.ip, options.secure ?? false, user, password);
+      if (info.mac) {
+        channel.mac = info.mac;
+        found += 1;
+      }
+      // A serial from the camera itself is better than none: it identifies the camera even
+      // if its address changes later.
+      if (!channel.serial && info.serial) channel.serial = info.serial;
+    } catch {
+      // Offline, a different password, or a non-Hikvision camera: an empty MAC is the honest
+      // result, and the caller still has the address to match on.
+    }
+  }
+  return { checked, found };
 }
 
 /**

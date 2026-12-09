@@ -332,6 +332,14 @@ export type CameraChannel = {
   detectResult: string;
   streaming: boolean;
   sourceInputPort: string;
+  /**
+   * The camera's hardware address, read from the NVR document or from the camera itself.
+   *
+   * It is the link to the switch: a MAC in the switch's forwarding table says exactly which
+   * port the camera is on. Empty means the device never said — never a guessed value.
+   */
+  mac?: string;
+  serial?: string;
 };
 
 export type CameraCredentialTest = {
@@ -349,6 +357,8 @@ export type CameraProbe = {
   errorKind: '' | 'auth' | 'network' | 'protocol' | 'unsupported';
   deviceInfo: { model: string; serial: string; firmware: string } | null;
   channels: CameraChannel[];
+  /** Cameras asked directly for a MAC (the NVR had none), and how many answered with one. */
+  identity?: { checked: number; found: number };
   checkedAt: string;
   latencyMs: number | null;
   discovery: {
@@ -399,6 +409,9 @@ export type StoredCamera = {
   detectResult: string;
   sourceInputPort: string;
   listedBy: string;
+  /** Read at the NVR check; joined to the switch's MAC table to place the camera on a port. */
+  mac?: string;
+  serial?: string;
   firstSeenAt: string;
   lastCheckedAt: string | null;
 };

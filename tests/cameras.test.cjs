@@ -6,7 +6,16 @@ const assert = require('node:assert/strict');
 
 // The source is TypeScript; the tests load the compiled backend output.
 const { sealSecret, openSecret } = require('../backend-dist/cameras/camera-crypto.js');
-const { parseChannelsXml, parseDeviceInfoXml, buildDigestHeader, parseDigestChallenge, parseChannelStatusXml } = require('../backend-dist/cameras/hikvision-parse.js');
+const {
+  parseChannelsXml,
+  parseChannelDocument,
+  parseDeviceInfoXml,
+  parseDigestChallenge,
+  parseChannelStatusXml,
+  buildDigestHeader,
+  normaliseMacAddress,
+  firstMac,
+} = require('../backend-dist/cameras/hikvision-parse.js');
 
 test('camera secrets round-trip and never store plaintext', () => {
   const sealed = sealSecret('Hik12345');
@@ -78,6 +87,9 @@ test('channels XML keeps ids, names and the online flag', () => {
   assert.deepEqual(channels[0], {
     id: '1', name: 'Entrance', sourceInputPort: '1', online: true,
     ip: '', managementPort: '', protocol: '', manufacturer: '', detectResult: '',
+    // The hardware address and serial travel with the record: a camera with no MAC cannot be
+    // placed on a switch port, so the field is part of the contract, not an extra.
+    mac: '', serial: '',
   });
   assert.equal(channels[1].name, 'Checkout aisle');
   assert.equal(channels[1].online, false);
@@ -139,4 +151,51 @@ test('the plain channel listing never invents an online state', () => {
 
 test('a firmware without the status collection is parsed as an empty map', () => {
   assert.deepEqual(parseChannelStatusXml('<ResponseStatus><statusCode>4</statusCode></ResponseStatus>'), {});
+});
+
+/**
+ * A camera's MAC address, read when the NVRs are checked.
+ *
+ * Reported requirement: collect the cameras' MAC addresses during an NVR check so the switch's
+ * forwarding table can be matched and the camera's address written onto the right port. Two
+ * sources, in order of authority: the NVR's own channel document, then the camera's
+ * `/ISAPI/System/deviceInfo` for the channels the NVR listed without one.
+ */
+
+test('a MAC in the NVR channel document is read, in each spelling firmware uses', () => {
+  const shapes = [
+    '<InputProxyChannel><id>1</id><name>Front</name><macAddress>44:19:b6:0a:1b:2c</macAddress></InputProxyChannel>',
+    '<InputProxyChannel><id>1</id><MACAddress>44-19-B6-0A-1B-2C</MACAddress></InputProxyChannel>',
+    '<InputProxyChannel><id>1</id><mac>4419.b60a.1b2c</mac></InputProxyChannel>',
+  ];
+  for (const xml of shapes) {
+    const parsed = parseChannelDocument(xml);
+    assert.equal(parsed.channels.length, 1, xml);
+    assert.equal(parsed.channels[0].mac, '44:19:b6:0a:1b:2c', xml);
+  }
+});
+
+test('a camera deviceInfo document supplies its MAC and serial', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<DeviceInfo version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+  <deviceName>Front Door</deviceName>
+  <deviceID>88</deviceID>
+  <model>DS-2CD2142FWD-I</model>
+  <serialNumber>DS-2CD2142FWD-20180101AACH12345</serialNumber>
+  <macAddress>44:19:b6:0a:1b:2c</macAddress>
+  <firmwareVersion>V5.5.82</firmwareVersion>
+</DeviceInfo>`;
+  const info = parseDeviceInfoXml(xml);
+  assert.equal(info.mac, '44:19:b6:0a:1b:2c');
+  assert.equal(info.serial, 'DS-2CD2142FWD-20180101AACH12345');
+});
+
+test('nothing that is not a hardware address is accepted as one', () => {
+  // A serial number, a port number and the all-zero address must never become a MAC: a wrong
+  // MAC would tie a camera to the wrong switch port, which is worse than no answer.
+  assert.equal(firstMac('<serialNumber>DS-2CD2142FWD-20180101AACH12345</serialNumber>'), '');
+  assert.equal(firstMac('<macAddress>00:00:00:00:00:00</macAddress>'), '');
+  assert.equal(firstMac('<macAddress>01:00:5e:00:00:01</macAddress>'), '', 'multicast is not a device');
+  assert.equal(normaliseMacAddress('not-a-mac'), '');
+  assert.equal(normaliseMacAddress('4419.b60a.1b2c'), '44:19:b6:0a:1b:2c');
 });

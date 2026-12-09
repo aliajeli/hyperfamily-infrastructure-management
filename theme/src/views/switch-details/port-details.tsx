@@ -42,6 +42,15 @@ type Props = {
   entry: ManagedInterface | null;
   onClose: () => void;
   onAction: () => void;
+  /**
+   * Put the address the console resolved for this port onto the port itself.
+   *
+   * Reported requirement: once a camera's MAC is matched in the switch's MAC table, write its
+   * IP onto the switch — so the port says, in the operator's own configuration, which camera
+   * sits behind it. The value is only offered when an address was actually resolved; it is
+   * never invented from a MAC alone.
+   */
+  onWriteAddress: (value: string) => void;
 };
 
 /**
@@ -59,6 +68,7 @@ export function PortDetailsDialog({
   entry,
   onClose,
   onAction,
+  onWriteAddress,
 }: Props & { open: boolean }) {
   return (
     <Dialog open={open && Boolean(entry)} onOpenChange={(next) => (!next ? onClose() : undefined)}>
@@ -75,14 +85,21 @@ export function PortDetailsDialog({
             Read from the switch at the last read; counters are read live only when asked.
           </DialogDescription>
         </DialogHeader>
-        <PortDetails deviceId={deviceId} macCount={macCount} entry={entry} onClose={onClose} onAction={onAction} />
+        <PortDetails
+          deviceId={deviceId}
+          macCount={macCount}
+          entry={entry}
+          onClose={onClose}
+          onAction={onAction}
+          onWriteAddress={onWriteAddress}
+        />
       </DialogContent>
     </Dialog>
   );
 }
 
 /** The details themselves: the same content in a panel or a pop-up, so the two cannot drift. */
-export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }: Props) {
+export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction, onWriteAddress }: Props) {
   const [counters, setCounters] = useState<SwitchSnapshot | null>(null);
   const [live, setLive] = useState<string>('');
   const [busy, setBusy] = useState(false);
@@ -192,6 +209,18 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
     }
   };
 
+  /**
+   * The description that would be written for this port, or empty when there is nothing
+   * honest to write. `CAM <ip> <label>` is chosen so a later read of `show interfaces
+   * description` reads as a camera, its address and its name — and stays inside the 200
+   * characters a Cisco description allows.
+   */
+  const writeValue = (() => {
+    const first = resolved[0];
+    if (!entry || !first?.ipAddress) return '';
+    return `CAM ${first.ipAddress} ${first.label || ''}`.trim().slice(0, 200);
+  })();
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start justify-between gap-2">
@@ -240,6 +269,18 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
           one the switch reported.
         */}
         {row('Port IP', addressLine(entry, resolved))}
+        {/* The write itself: the resolved address becomes this port's description, which is
+            what the switch config shows and what the next read reports back. */}
+        {writeValue && (
+          <button
+            type="button"
+            className="w-full rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary hover:bg-primary/20"
+            onClick={() => onWriteAddress(writeValue)}
+            title={`Write "${writeValue}" as this port's description`}
+          >
+            Write this IP onto {entry.interfaceName}
+          </button>
+        )}
         {row('Read at', entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : '—')}
       </div>
       </div>

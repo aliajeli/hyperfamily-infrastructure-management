@@ -507,10 +507,18 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
                * what turns this message into an action.
                */
               (askedUser
-                ? ' The device asked for a username as well, so this is the account, not the login style.'
+                ? ' The device asked for a username as well, so this is the account, not the login style:' +
+                  ' either the password is not the one this account has, or the authentication method list' +
+                  ' checks a server first (`aaa authentication login … group tacacs+ local`) and that server' +
+                  ' is not answering. Prove the password without the server in the way: create a temporary' +
+                  ' account with `username test privilege 15 secret 0 <password>` and try it; if that works,' +
+                  ' the stored password was wrong. If it also fails, the vty is not checking local accounts —' +
+                  ' put `login local` on the `line vty` lines (they have no `login authentication` of their own,' +
+                  ' so they use the default list) or reorder the list to `aaa authentication login telnet local' +
+                  ' group tacacs+`.'
                 : ' The device never asked for a username — that is a vty with `password …` and `login`,' +
                   ' which ignores the username and checks only that one line password.') +
-              ' Check the account on the switch; telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
+              ' Telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
               'and the vty lines must accept telnet (`transport input telnet` or `all`).',
             'auth',
           ),

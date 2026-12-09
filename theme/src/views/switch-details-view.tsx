@@ -134,6 +134,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   /** The port the open context menu was raised on, so "View details" names it. */
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
+  /** A description proposed by the console — the address resolved for a port. */
+  const [descriptionDraft, setDescriptionDraft] = useState('');
   const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
   /**
    * The width the tab strip would have if nobody ever selected a port.
@@ -705,6 +707,18 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         entry={focused && focused.interfaceName === detailsFor ? focused : interfaces.find((entry) => entry.interfaceName === detailsFor) ?? null}
         onClose={() => setDetailsFor(null)}
         onAction={() => setMenu({ x: window.innerWidth / 2 - 120, y: 160 })}
+        /* The resolved camera address becomes the port description, through the same
+           preview → confirm → execute path every other write uses. */
+        onWriteAddress={(value) => {
+          const target = detailsFor;
+          setDetailsFor(null);
+          // The write applies to the port that was open, so that port becomes the
+          // selection — the dialog confirms exactly what will be sent, for exactly
+          // the port the operator was looking at.
+          if (target) setSelection({ selected: [target], anchor: target });
+          setDescriptionDraft(value);
+          setDialogAction('description');
+        }}
       />
 
       <VlanDialog
@@ -722,6 +736,12 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         open={Boolean(dialogAction)}
         deviceId={deviceId}
         action={dialogAction}
+        /*
+         * A description the console proposed (the camera address it resolved for this
+         * port) arrives pre-filled, so writing the IP onto the switch is one confirmed
+         * click rather than re-typing what the read already knows.
+         */
+        initialValue={dialogAction === 'description' ? descriptionDraft : ''}
         interfaces={selectedEntries.map((entry) => entry.interfaceName)}
         onClose={() => setDialogAction(null)}
         onFinished={onFinished}

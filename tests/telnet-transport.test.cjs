@@ -192,6 +192,11 @@ test('telnet: a password rejected after the username is reported as an auth erro
         assert.equal(error.kind, 'auth');
         // This device did ask for a username, so the message must not claim otherwise.
         assert.match(error.message, /asked for a username/i);
+        // The two things an operator can act on: verify the password with a plaintext
+        // secret, or let the vty check the local account (`login local`). Without these
+        // the message repeats the device's complaint without a next step.
+        assert.match(error.message, /secret 0/i);
+        assert.match(error.message, /login local/i);
         return true;
       },
     );
@@ -336,6 +341,11 @@ test('telnet: both secrets refused reports both, not one', async () => {
         // The device asked for a username here, so the message says so instead of
         // blaming the login style.
         assert.match(error.message, /asked for a username/i);
+        // The two things an operator can act on: verify the password with a plaintext
+        // secret, or let the vty check the local account (`login local`). Without these
+        // the message repeats the device's complaint without a next step.
+        assert.match(error.message, /secret 0/i);
+        assert.match(error.message, /login local/i);
         return true;
       },
     );
