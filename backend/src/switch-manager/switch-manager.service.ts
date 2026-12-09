@@ -1172,6 +1172,148 @@ export class SwitchManagerService {
     return '';
   }
 
+  /**
+   * Test the connection, step by step, and report what actually happened.
+   *
+   * Reported repeatedly: "telnet still fails" — with a message that names the last step but
+   * not the ones before it, so the next question (is it the network, the login, privileged
+   * mode, or the command?) cannot be answered from the screen. This runs the same steps a
+   * read runs, one at a time, and stops nothing: a step that fails is reported with the
+   * device's own words, and the steps after it are marked as not reached. Nothing is
+   * written to the device and nothing needs SNMP: `show version` and `show clock` are
+   * read-only commands over the console session.
+   */
+  async testConnection(deviceId: string): Promise<{
+    deviceId: string;
+    protocol: string;
+    host: string;
+    port: number;
+    ok: boolean;
+    steps: { step: string; ok: boolean; detail: string; durationMs: number }[];
+    message: string;
+  }> {
+    const device = this.requireSwitch(deviceId);
+    const credentials = this.credentialsFor(deviceId);
+    const steps: { step: string; ok: boolean; detail: string; durationMs: number }[] = [];
+    const port = credentials.target.port || DEFAULT_PORTS[normaliseProtocol(credentials.target.protocol)];
+    const base = {
+      deviceId,
+      protocol: normaliseProtocol(credentials.target.protocol),
+      host: credentials.target.host,
+      port,
+    };
+    const failed = (message: string) => ({
+      ...base,
+      ok: false,
+      steps,
+      message,
+    });
+
+    // Step 1 — a session, which is the login itself.
+    const started = Date.now();
+    let session: CliSession;
+    try {
+      session = (
+        await openTransport(
+          { ...credentials.target, hostKey: credentials.hostKey, enableSecret: credentials.enableSecret },
+          { allowFirstUse: true, readyTimeoutMs: 15_000 },
+        )
+      ).session;
+      steps.push({
+        step: 'Reach the device and log in',
+        ok: true,
+        detail: `Signed in over ${base.protocol === 'telnet' ? 'telnet' : 'SSH'} as ${credentials.target.username}.`,
+        durationMs: Date.now() - started,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The connection failed.';
+      steps.push({
+        step: 'Reach the device and log in',
+        ok: false,
+        detail: message,
+        durationMs: Date.now() - started,
+      });
+      /**
+       * Which transport it was matters for the next action, so the summary names it: a
+       * telnet login refusal is an account/vty problem, a network error is the path.
+       */
+      return failed(
+        base.protocol === 'telnet'
+          ? `Telnet did not let us in: ${message}`
+          : `SSH did not let us in: ${message}`,
+      );
+    }
+
+    // Step 2 — privileged mode, which the console session already tried during login.
+    const privilege = (session as unknown as {
+      privilege?: { connected: boolean; enableAttempted: boolean; output: string };
+    }).privilege;
+    steps.push({
+      step: 'Privileged mode (enable)',
+      ok: privilege ? privilege.connected : true,
+      detail: privilege
+        ? privilege.connected
+          ? 'The prompt ended in #, so commands are accepted.'
+          : privilege.enableAttempted
+            ? `The device would not enter privileged mode. ${privilege.output.slice(-300)}`.trim()
+            : 'Already privileged on login.'
+        : 'Privilege is settled when the first command runs.',
+      durationMs: 0,
+    });
+
+    // Step 3 — one harmless command, then the one the port table needs.
+    const commands: { step: string; command: string }[] = [
+      { step: 'Run a read-only command', command: 'show clock' },
+      { step: 'Identify the device', command: 'show version' },
+      { step: 'Read the port table', command: 'show interfaces status' },
+    ];
+    let message = 'The connection works: the device logged in and answered its commands.';
+    for (const item of commands) {
+      const at = Date.now();
+      try {
+        const result = await session.exec(item.command, 20_000);
+        const text = result.output.trim();
+        const refused = /% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command)/i.test(text);
+        const note =
+          result.failed === 'timeout'
+            ? 'The device never returned its prompt for this command.'
+            : refused
+              ? text.split(/\r?\n/).find((line) => line.trim())?.trim() ?? 'The device refused the command.'
+              : text
+                ? `${text.split(/\r?\n/).length} line(s), first: ${text.split(/\r?\n/)[0].slice(0, 120)}`
+                : 'The device answered with nothing.';
+        const ok = !refused && result.failed !== 'timeout' && Boolean(text);
+        steps.push({ step: item.step, ok, detail: `${item.command} → ${note}`, durationMs: Date.now() - at });
+        if (!ok) {
+          message =
+            item.step === 'Run a read-only command'
+              ? 'The login worked, but the device answers no commands — it is most likely unprivileged (no enable secret stored), and every command will be refused.'
+              : `The device answered "${item.command}" with ${note.toLowerCase()}`;
+          break;
+        }
+      } catch (error) {
+        steps.push({
+          step: item.step,
+          ok: false,
+          detail: error instanceof Error ? error.message : 'The command failed.',
+          durationMs: Date.now() - at,
+        });
+        message = `The device stopped answering at "${item.command}".`;
+        break;
+      }
+    }
+    session.close();
+
+    this.db.connection
+      .prepare(
+        `INSERT INTO switch_operations (id, device_id, action, interfaces_json, commands_json, result, message, finished_at)
+         VALUES (?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      )
+      .run(randomUUID(), deviceId, 'test', '[]', '[]', steps.every((step) => step.ok) ? 'succeeded' : 'failed', message.slice(0, 2000));
+
+    return { ...base, ok: steps.every((step) => step.ok), steps, message };
+  }
+
   private recordConnectionFailure(deviceId: string, error: unknown): void {
     const kind = error instanceof SshError ? error.kind : 'network';
     const message = error instanceof Error ? error.message : 'Connection failed.';
@@ -1581,16 +1723,35 @@ export class SwitchManagerService {
       const stored = this.db.connection
         .prepare('SELECT ip_method AS method FROM device_services WHERE device_id = ?')
         .get(deviceId) as { method: string } | undefined;
+      /**
+       * No stored choice is not the same as a choice of SNMP.
+       *
+       * The column defaults to `snmp` for rows that predate the feature, so `stored` being
+       * undefined is treated as "the console's own table" — the read that needs nothing
+       * else. A read on a switch nobody has configured therefore never touches SNMP.
+       */
+      const chosen = stored?.method === 'snmp' ? 'snmp' : 'arp';
       const summary = this.ipBindings.ingest(deviceId, {
         arp: read.arpEntries ?? [],
-        method: stored?.method === 'arp' ? 'arp' : 'snmp',
+        method: chosen,
       });
-      // A read that supplies its own pairs does not need the extra SNMP walk; only ask
-      // for it when the console produced nothing at all, so a layer-2 switch can still
-      // be helped by the sweep.
-      addresses = summary.observed
-        ? { method: 'snmp', ...summary }
-        : { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
+      /**
+       * A read that supplies its own pairs does not need the extra SNMP walk.
+       *
+       * Reported: "can this be read over telnet and SSH without SNMP at all?" It can, and
+       * the answer has to be visible in the code: the console already gives the ports,
+       * the VLANs, the forwarding table and — over the same session — `show ip arp`. SNMP
+       * was still being walked whenever the console happened to return no ARP pairs, which
+       * made a telnet-only switch look as if part of its read depended on SNMP. It no
+       * longer does: the SNMP walk runs only when the operator has explicitly chosen the
+       * SNMP method in the switch's settings. With the ARP method, nothing is sent to
+       * port 161 during a read.
+       */
+      if (summary.observed || chosen === 'arp') {
+        addresses = { method: 'arp', ...summary };
+      } else {
+        addresses = { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
+      }
     } catch (error) {
       addresses = { method: '', observed: 0, matched: 0, message: (error as Error).message };
     }

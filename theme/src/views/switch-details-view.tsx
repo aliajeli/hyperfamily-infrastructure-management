@@ -15,6 +15,7 @@ import {
   IconServer,
   IconSettings,
   IconShieldCheck,
+  IconStethoscope,
   IconTerminal2,
   IconPencil,
   IconPlus,
@@ -32,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   api,
   type ActivityEntry,
+  type ConnectionTest,
   type MacEntry,
   type MacSummary,
   type ManagedInterface,
@@ -1099,6 +1101,15 @@ function SettingsTab({
   const [execMode, setExecMode] = useState(detail.connection.execMode || 'auto');
   const [enableSecret, setEnableSecret] = useState('');
   const [busy, setBusy] = useState('');
+  /**
+   * The step-by-step connection test.
+   *
+   * Reported: "telnet still fails" left no way to tell whether the network, the login,
+   * privileged mode or the command itself was the problem. The test reports each step with
+   * the device's own words, so the failed step is the answer.
+   */
+  const [connectionTest, setConnectionTest] = useState<ConnectionTest | null>(null);
+  const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
   // SNMP and FTP live on the device, not in this app, so they are recorded here
   // to be editable later rather than retyped for every discovery.
@@ -1160,6 +1171,33 @@ function SettingsTab({
       setError(cause instanceof Error ? cause.message : 'The service settings could not be saved.');
     } finally {
       setBusy('');
+    }
+  };
+
+  /**
+   * Ask the backend to walk the connection step by step.
+   *
+   * Reported: "telnet still fails" with no way to tell whether it was the network, the
+   * login, privileged mode or the command. This runs the same steps a read runs and shows
+   * each one with the device's own words, so the failed step is the answer.
+   */
+  const runConnectionTest = async () => {
+    setTesting(true);
+    setConnectionTest(null);
+    try {
+      setConnectionTest(await api.switchManager.testConnection(deviceId));
+    } catch (cause) {
+      setConnectionTest({
+        deviceId,
+        protocol,
+        host: '',
+        port: 0,
+        ok: false,
+        message: cause instanceof Error ? cause.message : 'The test could not run.',
+        steps: [],
+      });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -1393,9 +1431,44 @@ function SettingsTab({
 
           {error && <p className="rounded border border-error/40 bg-error/10 px-2 py-1 text-[11px] text-error">{error}</p>}
 
-          <Button size="sm" onClick={() => void save()} disabled={busy === 'save'}>
-            {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save settings
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={() => void save()} disabled={busy === 'save'}>
+              {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save settings
+            </Button>
+            {/*
+              Reported: "telnet still fails" and there was no way to see which step failed.
+              This runs the same steps a read runs — log in, privileged mode, one command,
+              the port table — with the device's own words for each, and needs no SNMP.
+            */}
+            <Button size="sm" variant="outline" onClick={() => void runConnectionTest()} disabled={testing}>
+              {testing ? <IconLoader2 className="size-4 animate-spin" /> : <IconStethoscope className="size-4" />} Test connection
+            </Button>
+          </div>
+
+          {connectionTest && (
+            <div
+              className={cn(
+                'rounded border px-2 py-1.5 text-[11px]',
+                connectionTest.ok ? 'border-success/40 bg-success/10' : 'border-error/40 bg-error/10',
+              )}
+            >
+              <p className={cn('font-semibold', connectionTest.ok ? 'text-success' : 'text-error')}>{connectionTest.message}</p>
+              {connectionTest.steps.length > 0 && (
+                <ul className="mt-1 space-y-0.5">
+                  {connectionTest.steps.map((step) => (
+                    <li key={step.step} className="flex gap-1.5">
+                      <span className={step.ok ? 'text-success' : 'text-error'}>{step.ok ? '✓' : '✕'}</span>
+                      <span className="min-w-0">
+                        <span className="font-medium">{step.step}</span>
+                        {step.durationMs ? <span className="text-muted-foreground"> · {step.durationMs} ms</span> : null}
+                        <span className="block break-words text-muted-foreground">{step.detail}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

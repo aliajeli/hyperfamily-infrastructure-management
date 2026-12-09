@@ -182,6 +182,9 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     password: 'http-switch-pass',
     responses: {
       'show version': CISCO_VERSION,
+      // The first read-only command of the connection test: a device that answers this
+      // is logged in *and* privileged, which is what the test reports.
+      'show clock': '*10:24:31.412 UTC Wed Dec 9 2026',
       'terminal length 0': '',
       'show interfaces status': CISCO_STATUS,
       'show vlan brief': CISCO_VLANS,
@@ -231,6 +234,30 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   // A read that worked says so: no problem, and the transport it used.
   assert.equal(probe.body.problem, '');
   assert.match(probe.body.mode, /exec|shell/);
+
+  /**
+   * The step-by-step connection test.
+   *
+   * Reported: "telnet still fails" with no way to tell which step failed. This route walks
+   * the same steps a read walks and reports each one with the device's own words. Here the
+   * fixture answers `show clock`, so the three command steps must all be green — and the
+   * route must be read-only: it is a POST because it talks to the device, not because it
+   * changes it.
+   */
+  const tested = await call(`/api/v1/switch-manager/switches/${switchId}/test`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: {},
+  });
+  assert.equal(tested.status, 201);
+  assert.deepEqual(
+    tested.body.steps.map((step) => step.step),
+    ['Reach the device and log in', 'Privileged mode (enable)', 'Run a read-only command', 'Identify the device', 'Read the port table'],
+  );
+  assert.equal(tested.body.steps[0].ok, true, tested.body.steps[0].detail);
+  assert.equal(tested.body.ok, true, tested.body.message);
+  // The device's own words are carried, not a summary of them.
+  assert.match(tested.body.steps[3].detail, /show version/);
 
   const interfaces = await call(`/api/v1/switch-manager/switches/${switchId}/interfaces`, { cookie: authCookie });
   assert.equal(interfaces.body.length, 3);
