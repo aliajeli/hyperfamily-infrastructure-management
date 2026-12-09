@@ -957,8 +957,19 @@ export class SwitchManagerService {
        */
       const refusal = (error as Error).message;
       const aaaSuspect = /tacacs|radius|aaa|authentication backend/i.test(refusal);
+      /**
+       * A stalled telnet login falls back to SSH as well as a refused one.
+       *
+       * Reported with a real switch: telnet stops at the login for longer than any client
+       * will wait, because the vty's method list asks a TACACS+ server first. The device is
+       * not refusing the account — it is waiting — and SSH on the same box may use a
+       * different method list (`aaa authentication login ssh …`, or the default), so it can
+       * answer immediately. Trying it costs one connection attempt and turns a dead end into
+       * a working session, with the log naming why.
+       */
+      const kind = (error as { kind?: string }).kind;
       const refusedOverTelnet =
-        credentials.target.protocol === 'telnet' && (error as { kind?: string }).kind === 'auth';
+        credentials.target.protocol === 'telnet' && (kind === 'auth' || kind === 'timeout');
       let fallback: CliSession | undefined;
       if (refusedOverTelnet) {
         try {
@@ -1216,7 +1227,19 @@ export class SwitchManagerService {
       session = (
         await openTransport(
           { ...credentials.target, hostKey: credentials.hostKey, enableSecret: credentials.enableSecret },
-          { allowFirstUse: true, readyTimeoutMs: 15_000 },
+          { allowFirstUse: true,
+            /**
+             * A longer patience than a read uses.
+             *
+             * Reported with the real switch: telnet went quiet for 15 s at the login and the
+             * test called it a failure — while `aaa authentication login … group tacacs+
+             * local` makes the device *wait* for the server before it falls back to the local
+             * account (typically a few seconds per attempt, several attempts). Waiting the
+             * server's own timeout out is the difference between "telnet is broken" and
+             * "telnet logs in, slowly, because of the method list".
+             */
+            readyTimeoutMs: 45_000,
+          },
         )
       ).session;
       steps.push({
@@ -1237,10 +1260,30 @@ export class SwitchManagerService {
        * Which transport it was matters for the next action, so the summary names it: a
        * telnet login refusal is an account/vty problem, a network error is the path.
        */
+      /**
+       * A login that *stalls* is reported as waiting, not as a wrong password.
+       *
+       * Reported, with this exact output on a real switch: telnet went quiet at the login
+       * and the device stopped answering. `aaa authentication login … group tacacs+ local`
+       * makes it ask the TACACS+ server first and only then the local account, so a server
+       * that is down turns every login into a wait. Nothing the client can send changes
+       * that; what it can do is say how long it waited, name the two possibilities (the
+       * server is unreachable, or the device waits and then falls back), and send the
+       * operator to the one screen that settles it — the running configuration.
+       */
+      const waited = Math.round((Date.now() - started) / 1000);
+      const stalled = /did not answer|went quiet|in time/i.test(message);
       return failed(
-        base.protocol === 'telnet'
-          ? `Telnet did not let us in: ${message}`
-          : `SSH did not let us in: ${message}`,
+        stalled
+          ? `${base.protocol === 'telnet' ? 'Telnet' : 'SSH'} went quiet at the login for ${waited} s: ` +
+            'the device accepted the connection but never asked for — or answered — a password. ' +
+            'The usual cause is the vty method list: `aaa authentication login telnet group tacacs+ local` ' +
+            'asks the TACACS+/RADIUS server first, so when that host cannot be reached the device waits ' +
+            'instead of checking the local account. Two things settle it: the server 192.168.14.21 (or ' +
+            'whatever `tacacs server` names) must be reachable, or the vty must check the local account ' +
+            'first — `aaa authentication login telnet local group tacacs+`, or `login local` on the ' +
+            '`line vty` lines. Nothing on this side can make the switch skip a configured server.'
+          : `${base.protocol === 'telnet' ? 'Telnet' : 'SSH'} did not let us in: ${message}`,
       );
     }
 
@@ -1262,16 +1305,27 @@ export class SwitchManagerService {
     });
 
     // Step 3 — one harmless command, then the one the port table needs.
+    /**
+     * The commands the test runs, and why there are only two.
+     *
+     * Reported: a working telnet session on a Catalyst running 12.2 answered the test's
+     * `show clock` with `% Invalid input`, so a healthy connection was reported as a failed
+     * step. `show clock` is not an IS exec command on that release. `show version` exists on
+     * every IOS, is read-only, identifies the device and proves the session is privileged
+     * (an unprivileged session refuses it) — so it is the first command, and the port table
+     * is the second. Both are read with the chosen vendor's own command names.
+     */
+    const vendor = credentials.vendor === 'auto' ? 'cisco_ios' : credentials.vendor;
+    const adapter = adapterFor(vendor);
     const commands: { step: string; command: string }[] = [
-      { step: 'Run a read-only command', command: 'show clock' },
-      { step: 'Identify the device', command: 'show version' },
-      { step: 'Read the port table', command: 'show interfaces status' },
+      { step: 'Identify the device', command: adapter.commands.identify },
+      { step: 'Read the port table', command: adapter.commands.interfaces ?? 'show ip interface brief' },
     ];
     let message = 'The connection works: the device logged in and answered its commands.';
     for (const item of commands) {
       const at = Date.now();
       try {
-        const result = await session.exec(item.command, 20_000);
+        const result = await session.exec(item.command, 25_000);
         const text = result.output.trim();
         const refused = /% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command)/i.test(text);
         const note =
@@ -1286,9 +1340,9 @@ export class SwitchManagerService {
         steps.push({ step: item.step, ok, detail: `${item.command} → ${note}`, durationMs: Date.now() - at });
         if (!ok) {
           message =
-            item.step === 'Run a read-only command'
-              ? 'The login worked, but the device answers no commands — it is most likely unprivileged (no enable secret stored), and every command will be refused.'
-              : `The device answered "${item.command}" with ${note.toLowerCase()}`;
+            item.step === 'Identify the device'
+              ? 'The login worked, but the device refuses even `show version` — the session is not privileged (no enable secret stored), so every command will be refused.'
+              : `The device answered "${item.command}" with: ${note}`;
           break;
         }
       } catch (error) {

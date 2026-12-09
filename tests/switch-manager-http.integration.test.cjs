@@ -252,12 +252,16 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.equal(tested.status, 201);
   assert.deepEqual(
     tested.body.steps.map((step) => step.step),
-    ['Reach the device and log in', 'Privileged mode (enable)', 'Run a read-only command', 'Identify the device', 'Read the port table'],
+    // The harmless command came from the adapter, and `show clock` was removed: it is not an
+    // IOS exec command on 12.2, so a healthy session answered it with `% Invalid input`.
+    ['Reach the device and log in', 'Privileged mode (enable)', 'Identify the device', 'Read the port table'],
   );
   assert.equal(tested.body.steps[0].ok, true, tested.body.steps[0].detail);
   assert.equal(tested.body.ok, true, tested.body.message);
   // The device's own words are carried, not a summary of them.
-  assert.match(tested.body.steps[3].detail, /show version/);
+  assert.match(tested.body.steps[2].detail, /show version/);
+  // The port table step names the command the adapter really uses.
+  assert.match(tested.body.steps[3].detail, /show interfaces status/);
 
   const interfaces = await call(`/api/v1/switch-manager/switches/${switchId}/interfaces`, { cookie: authCookie });
   assert.equal(interfaces.body.length, 3);

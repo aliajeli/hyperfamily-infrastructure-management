@@ -1563,6 +1563,52 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6u. A telnet login that stalls on an authentication server (1.1.8, thirteenth review)
+
+The operator ran *Test connection* on the real switch and sent its output:
+
+```
+Telnet did not let us in: The device did not answer the telnet connection in time
+(it went quiet while the login was being checked). A configuration with
+`aaa authentication login ... group tacacs+` checks every login against that server first …
+✕ Reach the device and log in · 15008 ms
+```
+
+`15008 ms` is `readyTimeoutMs: 15000` in the connection test — the client's patience, not the
+device's answer. With `aaa authentication login telnet group tacacs+ local`, a `tacacs server`
+that cannot be reached makes the device wait for that server's timeout before it tries the local
+account. Silence is a *wait*, not a refusal, and the client was calling it a failure.
+
+Fixed, in this order:
+
+1. **Patience.** `testConnection()` now passes `readyTimeoutMs: 45_000` (a read keeps 15 s, which
+   is right for a device that answers). `tests/telnet-transport.test.cjs` proves a login stalled
+   4 s by an auth server still logs in and runs a command.
+2. **Wording.** A stalled login reports how long it waited, that the device accepted the
+   connection without asking for or answering a password, and the two remedies — reach the
+   TACACS+/RADIUS host, or put the local method first (`aaa authentication login telnet local
+   group tacacs+`) / `login local` on the `line vty`. It also says that nothing on the client
+   side can make a switch skip a configured server.
+3. **A stalled telnet login falls back to SSH,** as a refused one already did (`kind === 'timeout'`
+   is now accepted); SSH on the same box may use a different method list.
+4. **`show clock` was removed from the test.** On 12.2 it is not an IOS *exec* command — a
+   healthy session answered `% Invalid input` and the test reported it as a failed step. The test
+   now runs the adapter's own commands: `show version`, then the port-table command
+   (`show interfaces status`). `Adapter.commands.probeCommand` exists for a vendor that wants a
+   cheaper first command.
+
+**Test fixture:** `tests/support/mock-telnet-server.cjs` gained `authStallMs` — the device greets
+late, in order, exactly as it does while it waits for a server. It is injected into the
+connection handler before use (a first attempt referenced it before initialisation and broke
+every test in the file, which is why the declaration sits with the per-connection state).
+
+Baseline: `npm test` **355 tests, 354 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
+`theme:build` clean. Fixture-tested only — no hardware.
+
+**Still on the operator's side:** the switch will not check the local account while the method
+list names a `group tacacs+` first. Either that server answers, or the method list/`login local`
+changes. No client can do it for them.
+
 ## 6v. No SNMP on a console read, and a step-by-step connection test (1.1.8, twelfth review)
 
 Reported: "telnet still fails", and "can it not be read over telnet without SNMP?"

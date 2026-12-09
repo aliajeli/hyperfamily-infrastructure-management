@@ -485,3 +485,61 @@ test('telnet: a stored "exec" transport is not used on telnet', async () => {
     await device.close();
   }
 });
+
+/**
+ * A login that waits for an authentication server before it falls back.
+ *
+ * Reported from the real switch: `aaa authentication login telnet group tacacs+ local`, a
+ * TACACS+ host that cannot be reached, and a telnet login that went quiet. The device is not
+ * refusing the account — it is waiting — so a client that gives up in a few seconds calls a
+ * working configuration broken. The client has to be patient, and when it does run out of
+ * patience it must say it was *waiting*, not that the password was wrong.
+ */
+test('telnet: a login that waits for an auth server still succeeds when given time', async () => {
+  // The prompts arrive after ~4 s, as they do when the device waits for TACACS+ first.
+  const device = await startTelnetSwitch({ enableSecret: '', authStallMs: 4000 });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      // What the connection test now allows.
+      readyTimeoutMs: 45000,
+    });
+    const result = await session.exec('show version', 20000);
+    assert.match(result.output, /Cisco IOS Software/);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: running out of patience is reported as waiting, not as a wrong password', async () => {
+  // The device never greets at all: the server it is waiting for is unreachable.
+  const device = await startTelnetSwitch({ authStallMs: 60000 });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    await assert.rejects(
+      openTelnetSession({
+        host: device.host,
+        port: device.port,
+        username: 'admin',
+        password: 'switch-pass',
+        readyTimeoutMs: 3000,
+      }),
+      (error) => {
+        assert.equal(error.kind, 'timeout');
+        assert.match(error.message, /went quiet|did not answer/i);
+        // The hint names the method list, because that is the fault to take to the network team.
+        assert.match(error.message, /tacacs|radius/i);
+        // It must never read as a credential error.
+        assert.equal(/rejected the stored username or password/i.test(error.message), false);
+        return true;
+      },
+    );
+  } finally {
+    await device.close();
+  }
+});

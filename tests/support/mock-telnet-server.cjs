@@ -49,6 +49,16 @@ function startTelnetSwitch(options = {}) {
      * that assumes a username prompt sends the username as the password.
      */
     const linePasswordOnly = options.linePasswordOnly === true;
+    /**
+     * A device whose vty asks a TACACS+/RADIUS server before it looks at the local account.
+     *
+     * Reported with a real configuration: `aaa authentication login telnet group tacacs+
+     * local`. When that server cannot be reached the device *waits* — it prints no prompt
+     * and no error — and falls back to the local account only after the server's own
+     * timeout. A client that gives up sooner calls a working login broken. `authStallMs`
+     * reproduces the wait: the prompts arrive, late, in order.
+     */
+    const authStallMs = Number(options.authStallMs ?? 0);
     let awaitingUser = !linePasswordOnly;
     let awaitingPassword = false;
     let awaitingLinePassword = linePasswordOnly;
@@ -60,11 +70,14 @@ function startTelnetSwitch(options = {}) {
     // Real IOS says `User Name:` and some builds print `Login invalid` for a wrong
     // *username* only. `options.prompt` lets a test reproduce either wording.
     const userPrompt = options.userPrompt ?? 'Username: ';
-    socket.write(
-      linePasswordOnly
-        ? '\r\nUser Access Verification\r\n\r\nPassword: '
-        : '\r\nUser Access Verification\r\n\r\n' + userPrompt,
-    );
+    const greet = () =>
+      socket.write(
+        linePasswordOnly
+          ? '\r\nUser Access Verification\r\n\r\nPassword: '
+          : '\r\nUser Access Verification\r\n\r\n' + userPrompt,
+      );
+    if (authStallMs > 0) setTimeout(greet, authStallMs);
+    else greet();
 
     const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
 
