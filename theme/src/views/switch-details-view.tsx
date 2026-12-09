@@ -1280,12 +1280,80 @@ function SettingsTab({
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Username</Label>
-              <Input value={username} onChange={(event) => setUsername(event.target.value)} className="h-8 text-[11px]" autoComplete="off" />
+            {/*
+              The connection type is asked first, because it decides what the rest of the form
+              is allowed to ask for.
+
+              Reported: the form asked for a username and a password even when telnet was the
+              chosen transport, which is not what a telnet login is. A telnet vty uses one of
+              two shapes — `password …` / `login` (password only, no account) or a local
+              account — so telnet asks for a **password** and offers the username as optional;
+              SSH always needs the account, because ssh2 hands it to the server.
+            */}
+            <div className="flex flex-col gap-1 md:col-span-2">
+              <Label className="text-[11px]">Connection type</Label>
+              <Select
+                value={protocol}
+                onValueChange={(value) => {
+                  setProtocol(value);
+                  // The port follows the protocol: 22 for SSH, 23 for telnet. Leaving 22 on a
+                  // telnet device connects to the wrong listener or to nothing.
+                  setSshPort(value === 'telnet' ? '23' : '22');
+                }}
+              >
+                <SelectTrigger className="h-8 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ssh">SSH (encrypted, needs a username and password)</SelectItem>
+                  <SelectItem value="telnet">Telnet (password only, or an account if the vty has one)</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[10px] text-muted-foreground">
+                {protocol === 'telnet' ? (
+                  <span className="text-warning">
+                    Telnet is unencrypted: the password crosses the network in clear text. Use it only on a management
+                    network you control.
+                  </span>
+                ) : (
+                  <>SSH is encrypted and pins the device&apos;s host key on first use.</>
+                )}
+              </p>
             </div>
+
+            {protocol === 'ssh' ? (
+              <div className="flex flex-col gap-1">
+                <Label className="text-[11px]">Username</Label>
+                <Input
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  className="h-8 text-[11px]"
+                  autoComplete="off"
+                />
+                <p className="text-[10px] text-muted-foreground">The account SSH logs in with.</p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <Label className="text-[11px]">Username (optional)</Label>
+                <Input
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  placeholder="leave empty for a password-only vty"
+                  className="h-8 text-[11px]"
+                  autoComplete="off"
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Leave empty when the vty is <span className="font-mono">password …</span> and{' '}
+                  <span className="font-mono">login</span>: nothing is sent at the username prompt, and the password is
+                  the only credential.
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Password {detail.connection.hasPassword && '(stored)'}</Label>
+              <Label className="text-[11px]">
+                {protocol === 'telnet' ? 'Telnet password' : 'Password'} {detail.connection.hasPassword && '(stored)'}
+              </Label>
               <Input
                 type="password"
                 value={password}
@@ -1294,6 +1362,11 @@ function SettingsTab({
                 className="h-8 text-[11px]"
                 autoComplete="new-password"
               />
+              {protocol === 'telnet' && (
+                <p className="text-[10px] text-muted-foreground">
+                  The line password, or the account password when a username is given.
+                </p>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">
@@ -1361,37 +1434,6 @@ function SettingsTab({
               </p>
             </div>
             )}
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Protocol</Label>
-              <Select
-                value={protocol}
-                onValueChange={(value) => {
-                  setProtocol(value);
-                  // The port follows the protocol unless the operator typed one: 22
-                  // for SSH, 23 for telnet. Leaving 22 on a telnet device connects to
-                  // the wrong listener or to nothing.
-                  setSshPort(value === 'telnet' ? '23' : '22');
-                }}
-              >
-                <SelectTrigger className="h-8 text-[11px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ssh">SSH</SelectItem>
-                  <SelectItem value="telnet">Telnet</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-[10px] text-muted-foreground">
-                {protocol === 'telnet' ? (
-                  <span className="text-warning">
-                    Telnet is unencrypted: the password crosses the network in clear text. Use it only on a management
-                    network you control.
-                  </span>
-                ) : (
-                  <>SSH is encrypted and pins the device&apos;s host key on first use.</>
-                )}
-              </p>
-            </div>
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">{protocol === 'telnet' ? 'Telnet port' : 'SSH port'}</Label>
               <Input value={sshPort} onChange={(event) => setSshPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />

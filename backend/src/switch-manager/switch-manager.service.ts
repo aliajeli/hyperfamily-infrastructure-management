@@ -801,7 +801,17 @@ export class SwitchManagerService {
     if (passwordProvided && String(input.password).length > 512) {
       throw new BadRequestException('password is longer than 512 characters.');
     }
-    if (!username) {
+    /**
+     * A telnet login does not need a username, and must not be forced to have one.
+     *
+     * Reported: the form asked for a username and a password even when telnet was the chosen
+     * connection type. A vty with `password …` / `login` — and plenty of console servers and
+     * serial-to-Ethernet boxes — authenticates with a line password only; a username typed
+     * there is read as the password and refused (`% Authentication failed`). So for telnet,
+     * an empty username is a valid configuration: the password alone is the credential.
+     * SSH still needs the account, and losing that is still "clear the credentials".
+     */
+    if (!username && protocol !== 'telnet') {
       // Without a username the credentials are removed rather than stored empty.
       this.db.connection.prepare('DELETE FROM device_credentials WHERE device_id = ?').run(deviceId);
       this.audit(actorId, 'switch.credentials.cleared', deviceId);
@@ -893,8 +903,20 @@ export class SwitchManagerService {
   } {
     const device = this.requireSwitch(deviceId);
     const row = this.credentialRow(deviceId);
-    if (!row || !row.username) {
-      throw new BadRequestException('Register SSH credentials for this switch before connecting to it.');
+    /**
+     * A telnet switch may authenticate with a line password and no account at all.
+     *
+     * Reported: the form asked for a username even for telnet. A vty with `password …` /
+     * `login`, and many console servers, have no username to give; requiring one made a
+     * working device unreadable. SSH still requires the account.
+     */
+    const protocolOfRow = normaliseProtocol((row as { protocol?: string } | undefined)?.protocol);
+    if (!row || (!row.username && protocolOfRow !== 'telnet')) {
+      throw new BadRequestException(
+        protocolOfRow === 'telnet'
+          ? 'Register the telnet password for this switch before connecting to it.'
+          : 'Register SSH credentials for this switch before connecting to it.',
+      );
     }
     if (!device.management_ip) {
       throw new BadRequestException('The switch has no management address in the inventory.');
@@ -907,7 +929,7 @@ export class SwitchManagerService {
      * preference that can be honoured — it is stale, from an SSH setup. Reporting it as
      * `shell` keeps the setting, the read and the settings page telling the same story.
      */
-    const protocol = normaliseProtocol(row.protocol);
+    const protocol = protocolOfRow;
     const execMode: ExecMode =
       protocol === 'telnet' ? 'shell' : storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto';
     return {

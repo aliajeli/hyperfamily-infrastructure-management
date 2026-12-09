@@ -212,8 +212,17 @@ export class TerminalService implements OnModuleInit {
           ssh_port: number; host_key_base64: string; host_key_algorithm: string; protocol?: string;
         }
       | undefined;
-    if (!credentials?.username) {
-      throw new BadRequestException('Register SSH credentials for this switch before opening a terminal.');
+    /**
+     * Telnet may have no username: the line password is the credential. SSH cannot — the
+     * transport hands the account to ssh2 — so only that combination is refused.
+     */
+    const protocol = normaliseProtocol((credentials as { protocol?: string } | undefined)?.protocol);
+    if (!credentials || (!credentials.username && protocol !== 'telnet')) {
+      throw new BadRequestException(
+        protocol === 'telnet'
+          ? 'Register the telnet password for this switch before opening a terminal.'
+          : 'Register SSH credentials for this switch before opening a terminal.',
+      );
     }
     if (!device.management_ip) throw new BadRequestException('This switch has no management address in the inventory.');
     const password = openSecret({

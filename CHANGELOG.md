@@ -5,6 +5,30 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Fifteenth review: the connection type comes first, and telnet does not ask for a username
+
+Reported, with the rejection message in hand: *ask the connection type first, and when telnet is
+chosen do not ask for a username and password.*
+
+- **Connection type is the first field.** It decides what the rest of the form may ask for, so it
+  is no longer listed among the credentials. The options say what they mean: *SSH (encrypted,
+  needs a username and password)* and *Telnet (password only, or an account if the vty has one)*.
+- **Telnet asks for a password; the username is optional.** A vty with `password …` / `login` —
+  and most console servers — have no account at all. The field says so, and left empty nothing is
+  sent at a username prompt: the password is the whole credential. SSH still requires the account
+  (ssh2 hands it to the server).
+- **The backend accepts what the form now allows.** A telnet switch may be stored with an empty
+  username; only SSH treats an emptied username as "clear the credentials". `credentialsFor()` and
+  the terminal service refuse a missing *password* for telnet and a missing *account* for SSH, and
+  say which one is missing.
+- **A device that does ask for a username says so at once.** If none is stored, the client stops
+  there with "this vty needs an account" instead of waiting out the 15-second timeout and
+  reporting silence.
+- **The rejection message names what was actually tried**: an account (username + password), a line
+  password (no username stored), or a missing account — and whether the enable secret was also
+  tried as the password. "Two passwords were tried" without saying which was the sentence that
+  hid the cause.
+
 ### Fourteenth review: read the switch over the terminal session you are already in
 
 Asked for directly: *open the terminal from the app, log in, run `enable`, then press one button

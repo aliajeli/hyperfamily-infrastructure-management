@@ -503,9 +503,25 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         fail(
           new TelnetError(
             (rejection
-              ? 'The device rejected the stored username or password: ' + rejection.slice(0, 200) + '.'
-              : 'The device rejected the stored username or password.') +
-              ' Two passwords were tried (the connection password and the enable secret) and both were refused.' +
+              ? 'The device rejected the login: ' + rejection.slice(0, 200) + '.'
+              : 'The device rejected the login.') +
+              /**
+               * What was tried, named exactly.
+               *
+               * Reported with telnet: the message said "the stored username or password" even
+               * when no username was stored — a password-only vty — and said "two passwords"
+               * without saying which. Naming what was actually sent is what makes the next
+               * step obvious, and it differs per setup: an account (username + password), a
+               * line password (no username), and the enable secret as the only retry.
+               */
+              (askedUser && options.username
+                ? ' An account was tried (username and password) and refused.'
+                : askedUser
+                  ? ' The device asked for a username, but none is stored: this vty needs an account, so add one above.'
+                  : ' A line password was tried (no username, because none is stored) and refused.') +
+              (options.alternatePassword && options.alternatePassword !== options.password
+                ? ' The enable secret was then tried as the password, and refused too.'
+                : ' The enable secret was not used as a password.') +
               /**
                * What the device asked for, which is the clue that separates a wrong
                * password from a wrong *kind* of login: a vty with `password …` and
@@ -524,8 +540,8 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
                   ' group tacacs+`.'
                 : ' The device never asked for a username — that is a vty with `password …` and `login`,' +
                   ' which ignores the username and checks only that one line password.') +
-              ' Telnet on many Cisco images needs `line vty` credentials, not only a local user, ' +
-              'and the vty lines must accept telnet (`transport input telnet` or `all`).',
+              ' The vty lines must accept telnet (`transport input telnet` or `all`), and their ' +
+              '`login` method decides which of the two shapes above applies.',
             'auth',
           ),
         );
@@ -563,6 +579,32 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         userAnswers += 1;
         consumed = raw.length;
         step = 'password';
+        /**
+         * A device that asks for a username gets one — unless none is stored.
+         *
+         * Reported: the form asked for a username and a password even when telnet was the
+         * chosen transport. A telnet login may legitimately be a password only, so an empty
+         * username must not turn into an empty line sent at the prompt: the password prompt
+         * that follows is the credential, and it is answered below.
+         */
+        if (!options.username) {
+          /**
+           * The device wants an account and none is stored: say so at once.
+           *
+           * Reported: with telnet, the form asked for a username because the client would
+           * answer an empty one — which a `login local` vty refuses, and which a
+           * password-only vty never asks for. Waiting out the timeout here would report
+           * "the device went quiet", which is the wrong fault: the fix is one field in the
+           * form, so the message names it.
+           */
+          fail(
+            new TelnetError(
+              'The device asked for a username, but none is stored for this switch: this vty needs an account.',
+              'auth',
+            ),
+          );
+          return;
+        }
         socket.write(options.username + lineEnding);
         armAnswerWatch();
         return;

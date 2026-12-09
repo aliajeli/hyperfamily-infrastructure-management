@@ -1563,6 +1563,40 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6s. Telnet is a password-only login by default (1.1.8, fifteenth review)
+
+Reported, verbatim: *ask for the connection type first, and when telnet is chosen do not ask for a
+username and password.*
+
+What changed, and why each piece was needed:
+
+1. **The form** (`theme/src/views/switch-details-view.tsx`, Settings tab): *Connection type* is the
+   first field in its own full-width row. SSH shows *Username* (required) and *Password*; telnet
+   shows *Password* labelled *Telnet password* and *Username (optional)* with the explanation that
+   a `password …` / `login` vty sends nothing at the username prompt.
+2. **The backend** (`saveCredentials`): an empty username on telnet is now a valid row. The
+   "empty username clears the credentials" rule still applies to SSH, where an account is
+   mandatory. `credentialsFor()` refuses a telnet row with no password, and an SSH row with no
+   account, with a message that names which is missing; `TerminalService.deviceInfo()` does the
+   same for the terminal.
+3. **The telnet client** (`telnet.client.ts`): when the device prints a username prompt and none
+   is stored, the login fails immediately with "this vty needs an account" (`kind: 'auth'`) instead
+   of waiting for the timeout — silence was the wrong fault and sent the operator to the network
+   instead of to the form. The rejection message now names what was tried: an account, a line
+   password with no username, or a missing account, and whether the enable secret was also tried.
+4. **Fixture**: `mock-telnet-server.cjs` already had `linePasswordOnly`; it is now used from the
+   HTTP test too.
+
+Tests: `tests/telnet-transport.test.cjs` **19** (new: a password-only vty logs in with an empty
+username and nothing is typed at a username prompt; a device that asks for a username reports a
+missing account); `tests/switch-manager-http.integration.test.cjs` (new: a switch saved with
+`username: ''` + telnet reads over the probe *and* over the terminal); `tests/switch-manager.test.cjs`
+**48** (the "clears when the username is emptied" test now pins the telnet exception and leaves the
+fixture on SSH — the previous version left it on telnet and broke the six suites after it).
+
+Baseline: `npm test` **357 tests, 356 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`, `theme:build`
+clean. Fixture-tested only — no hardware.
+
 ## 6t. Reading a switch over an open terminal session (1.1.8, fourteenth review)
 
 Asked for by the operator: "open the terminal, log in, `enable`, then one button and you take the
