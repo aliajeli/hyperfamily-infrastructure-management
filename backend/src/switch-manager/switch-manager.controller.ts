@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
@@ -284,6 +284,26 @@ export class TerminalController {
       columns: input.columns === undefined ? undefined : Number(input.columns),
       rows: input.rows === undefined ? undefined : Number(input.rows),
     });
+  }
+
+  /**
+   * Store the account a telnet terminal logged in with.
+   *
+   * Reported: a vty that asks for a username could not be configured from the form (the form no
+   * longer demands one for telnet, correctly) and the console could not use it either — so the
+   * account existed only in the operator's head. After logging in by hand in the terminal, this
+   * saves what the device accepted, and from then on the ordinary read works.
+   */
+  @Post('sessions/:id/login-account')
+  saveLoginAccount(@Param('id') id: string, @Req() request: Request) {
+    const actor = actorOf(request);
+    /**
+     * The service decides whether there is an account to save: it is the only place that knows
+     * whether the login finished and whether the device ever asked for a username, so its own
+     * refusals are what the operator reads.
+     */
+    const account = this.terminals.loginAccount(id, actor.id);
+    return this.switches.saveCredentials(account.deviceId, { username: account.username }, actor.id);
   }
 
   @Delete('sessions/:id')

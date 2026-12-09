@@ -14,6 +14,22 @@ import { openTelnetSession } from './telnet.client';
 export type CliSession = {
   /** The key the device presented, or null for telnet, which has no such concept. */
   hostKey: HostKey | null;
+  /**
+   * Telnet only: the login that may be finished by the operator.
+   *
+   * A `login local` vty asks for an account the console may not have. In the terminal the
+   * operator types it, so the login is held open: `noteTypedAccount` takes what was typed,
+   * `loginSettled` says whether the login is done, and `loginUsername` is the account the
+   * device accepted (empty on a password-only vty).
+   */
+  transport?: 'telnet';
+  loginUsername?: string;
+  noteTypedAccount?: (username: string) => void;
+  loginSettled?: () => boolean;
+  /** Telnet only: why the login stopped, once it stopped for good. */
+  loginFailure?: () => string;
+  /** Telnet only: true while the login waits for the operator to type the account. */
+  waitingForAccount?: () => boolean;
   exec(command: string, timeoutMs?: number): Promise<ExecResult>;
   shell(columns: number, rows: number): Promise<SshShellChannel>;
   close(): void;
@@ -62,7 +78,7 @@ export function normaliseProtocol(value: unknown): 'ssh' | 'telnet' {
 
 export async function openTransport(
   target: StoredTransport,
-  options: { allowFirstUse?: boolean; readyTimeoutMs?: number } = {},
+  options: { allowFirstUse?: boolean; readyTimeoutMs?: number; recoveredCredentials?: boolean } = {},
 ): Promise<OpenedTransport> {
   const protocol = normaliseProtocol(target.protocol);
   if (protocol === 'telnet') {
@@ -75,6 +91,13 @@ export async function openTransport(
       /** The other stored secret, tried once if telnet refuses the password. */
       alternatePassword: target.enableSecret,
       readyTimeoutMs: options.readyTimeoutMs,
+      /**
+       * The terminal logs in with what the operator types.
+       *
+       * Only the terminal passes this: it is the screen where an account that could not be
+       * stored is typed by hand, so the login must not be refused before it starts.
+       */
+      recoveredCredentials: options.recoveredCredentials,
     });
     return {
       protocol,
@@ -86,6 +109,27 @@ export async function openTransport(
         privilegedOnConnect: session.privileged,
         privilege: session.privilege,
         transcript: () => session.transcript(),
+        /**
+         * Passed through, not dropped.
+         *
+         * The terminal's recovery path reads these to know whether the login finished and which
+         * account the device accepted; without them the terminal could not tell a completed
+         * login from one still waiting at `Username:`.
+         */
+        transport: 'telnet' as const,
+        /**
+         * A getter, not a copy.
+         *
+         * The recovery login learns the account *after* the session is handed over, so a value
+         * copied here would stay empty for ever and the terminal would report nothing to save.
+         */
+        get loginUsername() {
+          return session.loginUsername ?? '';
+        },
+        noteTypedAccount: (username: string) => session.noteTypedAccount(username),
+        loginSettled: () => session.loginSettled(),
+        loginFailure: () => session.loginFailure(),
+        waitingForAccount: () => session.waitingForAccount?.() ?? false,
       },
     };
   }

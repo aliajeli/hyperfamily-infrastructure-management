@@ -1085,6 +1085,17 @@ export const api = {
      */
     readSession: (id: string) =>
       request<TerminalRead>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}/read`, json('POST', {})),
+    /**
+     * Save the account this terminal logged in with.
+     *
+     * A telnet vty may ask for an account the switch was never configured with; the operator
+     * types it in the terminal, and this stores it so the ordinary read works from then on.
+     */
+    saveLoginAccount: (id: string) =>
+      request<{ username: string; protocol: string }>(
+        `/api/v1/terminal/sessions/${encodeURIComponent(id)}/login-account`,
+        json('POST', {}),
+      ),
     socketUrl: (id: string) => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${protocol}//${window.location.host}/api/v1/terminal/socket?sessionId=${encodeURIComponent(id)}`;
