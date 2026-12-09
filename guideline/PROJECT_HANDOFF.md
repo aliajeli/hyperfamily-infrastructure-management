@@ -1563,6 +1563,35 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6w. Telnet transport, and the withdrawn camera-MAC work (1.1.8, eleventh review)
+
+**Withdrawn:** the previous round read each camera's MAC at the NVR check (migration 0020,
+`fetchChannelIdentity`, the MAC join in `SwitchIpBindingsService`, the "write this IP" button).
+The operator asked for NVR checks to stay as they were — check the cameras and show them — so
+that work was reverted in full (commit reverting `72a2055`). A reverted feature must not leave
+half a schema behind: the migration file, the `mac`/`serial` columns in the upsert, the probe
+`identity` field and the UI labels are all gone. If it is ever wanted again, re-read the report
+and start from the parse layer, not from the migration.
+
+**Telnet has no exec channel.** Reported: on a telnet connection, *Command transport* still
+offered "SSH exec channel". Two problems, one visible and one functional:
+
+1. The dropdown is meaningless for telnet. `theme/src/views/switch-details-view.tsx` now shows a
+   sentence in its place when `protocol === 'telnet'`, and saves `execMode: 'shell'` for that
+   transport so a stale `exec` cannot be stored again.
+2. A stored `exec` used to reach the runner. `openDeviceRunner()` (`device-session.ts`) probed
+   `session.exec('')` for 8 s on a channel that is really an interactive shell. The telnet
+   session now reports `transport: 'telnet'` (typed on `TelnetSession`), the runner returns the
+   shell path immediately when it sees that, and `credentialsFor()` reports `execMode: 'shell'`
+   for telnet so the setting, the read and the settings page agree.
+
+Test: `tests/telnet-transport.test.cjs` **15** (new: a telnet session opened with a stored
+`exec` is driven over its shell, in under 5 seconds, and runs `show version`). The auth message
+now names `secret 0` and `login local`, asserted in the same file.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`, `theme:build`
+clean. Fixture-tested only — no hardware.
+
 ## 6x. Round of one report with a real configuration (1.1.8, tenth review)
 
 The operator supplied `show running-config` from the switch that would not read. It settles two

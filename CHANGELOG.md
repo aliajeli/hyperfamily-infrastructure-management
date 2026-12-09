@@ -5,6 +5,28 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Eleventh review: no exec channel on telnet, and no MAC hunt
+
+Two corrections, one of them a withdrawal of the previous round's scope.
+
+- **Camera MACs are withdrawn.** The previous review made every NVR check ask each camera for
+  its MAC so a camera could be placed on a switch port by MAC. That is not wanted: an NVR check
+  checks the cameras and reports them, as before. Nothing of it remains — the migration was
+  reverted, the probe payload is back to its earlier shape, and the switch IP-per-port read
+  keeps its existing fallbacks (the switch's own ARP table, then a port-name match).
+- **Telnet has no command transport to choose.** The connection settings offered
+  *Command transport: SSH exec channel* on a telnet device, and a stored `exec` from an earlier
+  SSH setup could make a telnet session try an exec channel it does not have — an eight-second
+  stall on the first command, and a read with no output, which then looked like a switch that
+  would not answer. Telnet is one interactive stream: the session now says so, the runner drives
+  it over its shell regardless of the stored preference, the stored value is reported as `shell`
+  for that transport, and the settings page explains it instead of offering a choice that cannot
+  exist.
+- **A refusal now says what to prove.** `% Authentication failed` with both stored passwords
+  offered *and* a username prompt means the account, not the login style: the message now names
+  a temporary `username test privilege 15 secret 0 <password>` to test the password directly, and
+  `login local` on the `line vty` lines (or reordering the method list) when even that fails.
+
 ### Tenth review: what a real `show running-config` proved
 
 A Catalyst running **12.2** with `aaa authentication login telnet group tacacs+ local` and

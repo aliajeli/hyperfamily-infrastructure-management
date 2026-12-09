@@ -1171,9 +1171,11 @@ function SettingsTab({
         username,
         ...(password ? { password } : {}),
         protocol,
+        // Telnet has no exec channel; sending a stale `exec` preference would be stored
+        // and then ignored, so the honest value is `shell` for that transport.
+        execMode: protocol === 'telnet' ? 'shell' : execMode,
         sshPort: Number(sshPort),
         vendor,
-        execMode,
         ...(enableSecret ? { enableSecret } : {}),
       });
       setPassword('');
@@ -1264,6 +1266,20 @@ function SettingsTab({
                 session stays unprivileged and every command is refused.
               </p>
             </div>
+            {/*
+              Reported: on a telnet connection this dropdown offered "SSH exec channel" —
+              a channel telnet does not have. A telnet session is a single stream, so the
+              only honest thing to show is that the transport is fixed for it.
+            */}
+            {protocol === 'telnet' ? (
+              <div className="flex flex-col gap-1">
+                <Label className="text-[11px]">Command transport</Label>
+                <p className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5 text-[10px] text-muted-foreground">
+                  Telnet is a single interactive stream: there is no exec channel to choose, and the session is
+                  always driven over its shell. Every command (including the port list) is read that way.
+                </p>
+              </div>
+            ) : (
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">Command transport</Label>
               <Select value={execMode} onValueChange={setExecMode}>
@@ -1298,6 +1314,7 @@ function SettingsTab({
                 Measured on the last connection: <span className="font-mono">{detail.connection.execMode}</span>
               </p>
             </div>
+            )}
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">Protocol</Label>
               <Select
