@@ -201,6 +201,25 @@ function startTelnetSwitch(options = {}) {
         prompt();
         return;
       }
+      /**
+       * IOS 12.2 predates `show mac address-table`; it answers that name with
+       * `% Invalid input` and only knows the hyphenated form. `options.legacyMacTable`
+       * reproduces it, so the client's candidate list is proven against the wire.
+       */
+      if (options.legacyMacTable && line === 'show mac address-table') {
+        socket.write("% Invalid input detected at '^' marker.\r\n");
+        prompt();
+        return;
+      }
+      if (options.legacyMacTable && /^show mac-address-table/.test(line)) {
+        socket.write('\r\nMac Address Table\r\n-------------------------------------------\r\n');
+        socket.write('Vlan    Mac Address       Type        Ports\r\n');
+        socket.write('----    -----------       --------    -----\r\n');
+        socket.write('  50    001b.2f3a.4c5d    DYNAMIC     Fa0/1\r\n');
+        socket.write('  50    001b.2f3a.4c5e    DYNAMIC     Fa0/2\r\n');
+        prompt();
+        return;
+      }
       if (line === 'terminal length 0') {
         socket.write('');
         prompt();

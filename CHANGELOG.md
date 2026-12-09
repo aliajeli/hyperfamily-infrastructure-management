@@ -5,6 +5,27 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Tenth review: what a real `show running-config` proved
+
+A Catalyst running **12.2** with `aaa authentication login telnet group tacacs+ local` and
+`line vty 0 4 / login authentication telnet` was still unreadable. Two independent causes,
+both visible in that configuration:
+
+- **The forwarding table was asked for by a name that release does not have.** `show mac
+  address-table` arrived in 12.2(25)SE; a 12.2 box only knows `show mac-address-table`. The
+  read sent the modern name, the switch answered `% Invalid input`, and the result was stored
+  as *no MAC entries* — so no port could ever be given an address, and no message said why. A
+  command may now have **alternatives**: the adapter offers both names, `runFirstAccepted`
+  keeps the first the device accepts, the accepted command is recorded (`macSourceCommand`),
+  and a total refusal is reported as a sentence (`macNote`) instead of an empty table.
+- **A refusal caused by an unreachable TACACS+/RADIUS server now says so.** With `aaa
+  authentication login telnet group tacacs+ local`, every telnet login is checked against that
+  server *before* the local account is consulted; when the server cannot be reached the device
+  stalls or refuses, and the local password is irrelevant. The read still falls back to SSH
+  once, and now logs that the failure looks like an authentication-server problem. A device
+  that goes silent at a login prompt is also reported with the step it stopped in, and the
+  hint that a `tacacs+`/`radius` method list can cause exactly that.
+
 ### Ninth review: the port map redesigned as a faceplate over an inspection table
 
 The earlier rules for the port map are set aside; this is a fresh design.

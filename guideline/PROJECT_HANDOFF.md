@@ -1563,6 +1563,51 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6x. Round of one report with a real configuration (1.1.8, tenth review)
+
+The operator supplied `show running-config` from the switch that would not read. It settles two
+questions that no amount of guessing had:
+
+```
+version 12.2
+aaa authentication login telnet group tacacs+ local
+line vty 0 4
+ login authentication telnet
+ transport input telnet
+username ayoubi privilege 15 secret 5 …
+```
+
+1. **`show mac address-table` does not exist on 12.2.** It arrived in 12.2(25)SE; that release
+   only knows `show mac-address-table`. The read sent the modern name, got
+   `% Invalid input detected at '^' marker.`, and `commandFailed()` turned that into "no MAC
+   entries" — silently. That is the direct reason no port ever had an address.
+   Fix: `Adapter.commands` accepts `macTableAlternatives` / `arpTableAlternatives` /
+   `vlanAlternatives`; `runFirstAccepted()` (exported from `adapters.ts`) runs the candidates in
+   order and keeps the first that is not refused. The read records `macCommand`, and a total
+   refusal produces `macNote`, which `describeProbe` prints. Temp: `ciscoIos` declares
+   `macTableAlternatives: ['show mac-address-table']`.
+
+2. **`group tacacs+ local` makes the local password second in line.** Every telnet login goes
+   to the TACACS+ host first; if it is unreachable the login stalls (no prompt at all) or is
+   refused, and the stored password is never consulted. The SSH fallback in `withSession` is
+   kept, and its log line now names the authentication-server possibility when the device's
+   message suggests it. `telnet.client.ts` also reports *which step* it was in when the device
+   went silent (`silentReason()`), with the `aaa authentication login … group tacacs+` hint.
+
+   **Still not fixable in software, and must be told to the operator:** if the vty's method
+   list is `group tacacs+` with no reachable server and no working `local` fallback, no client
+   can log in — the switch is refusing before it looks at the password. The remedies are on the
+   device: make `192.168.14.21` reachable, or set the vty to `login local`, or reorder to
+   `aaa authentication login telnet local group tacacs+`.
+
+Tests: `tests/telnet-transport.test.cjs` **14** (new: the 12.2 fixture with
+`legacyMacTable: true` proves `show mac-address-table` is the name that works and that its
+output parses); `tests/switch-manager.test.cjs` **47** (new: a refused candidate list returns
+null, an accepted one names its command).
+
+Baseline: `npm test` **351 tests, 350 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
+`theme:build` clean.
+
 ## 7. Remaining work and release gates
 
 Prioritize by user value, safety and release risk. Complete as much as possible on `develop` before publishing the next prerelease.

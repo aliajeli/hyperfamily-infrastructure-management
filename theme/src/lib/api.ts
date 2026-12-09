@@ -617,6 +617,10 @@ export type SwitchProbeResult = {
   vlans: number | null;
   /** Rows in the forwarding table; null when the vendor offers none. */
   macEntries?: number | null;
+  /** The command that produced the forwarding table, e.g. `show mac-address-table`. */
+  macSourceCommand?: string;
+  /** Why the forwarding table is empty, when every command name was refused. */
+  macNote?: string;
   /** Which command produced the port list, and what the other one said. */
   portSourceCommand?: string;
   portNote?: string;

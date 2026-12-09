@@ -323,8 +323,43 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       reject(error);
     };
 
+    /**
+     * The timeout names what the device was doing when time ran out.
+     *
+     * Reported: "it still cannot read anything", with a switch whose configuration shows
+     * `aaa authentication login telnet group tacacs+ local`. In that setup the login is
+     * checked against a TACACS+ server first, and a device that cannot reach it *stalls*
+     * at the prompt instead of answering: there is no prompt to match, so the client can
+     * only report silence. Saying which step was in progress turns "it does nothing" into
+     * "it stopped before it asked for a password", which is a fault an operator can take
+     * to the network team.
+     */
+    /**
+     * What the client was waiting for when the device went quiet.
+     *
+     * Reported with a real configuration: `aaa authentication login telnet group tacacs+
+     * local` on the vty. A TACACS+/RADIUS server that is unreachable makes the login
+     * *stall* — no prompt arrives at all — so the only honest report is silence plus the
+     * step it happened in. "It does nothing" becomes "it stopped while the login was
+     * being checked", which is a fault for the network team, not the password.
+     */
+    const silentReason = (): string => {
+      const where =
+        step === 'user' || step === 'password'
+          ? 'the login was being checked'
+          : step === 'enable-secret' || step === 'enable-prompt'
+            ? 'the enable secret was being checked'
+            : 'the command prompt was expected';
+      const hint =
+        step === 'user' || step === 'password'
+          ? ' A configuration with `aaa authentication login ... group tacacs+` checks every login against' +
+            ' that server first, so a TACACS+/RADIUS host that cannot be reached makes the device wait instead of answering.'
+          : '';
+      return `The device did not answer the telnet connection in time (it went quiet while ${where}).${hint}`;
+    };
+
     const timer = setTimeout(
-      () => fail(new TelnetError('The device did not answer the telnet connection in time.', 'timeout')),
+      () => fail(new TelnetError(silentReason(), 'timeout')),
       readyTimeout,
     );
 
