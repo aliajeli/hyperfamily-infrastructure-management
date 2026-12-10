@@ -1,0 +1,14 @@
+-- Commands this device is known to answer.
+--
+-- Reported need: open the switch, type the username, the password and `enable`, then press one
+-- button and collect everything from that same session. The operator's own typing is evidence:
+-- a line they typed that the device accepted is a command this release understands, and one it
+-- refused is a name this release does not have.
+--
+-- The console's read asks for a command per table (ports, VLANs, forwarding table, ARP). When
+-- every name it knows for a table is refused, a line with the same leading words that the operator
+-- typed and the device accepted is tried instead of reporting "no data". Remembering it here is
+-- what makes the *next* read work without the terminal, and without an SNMP dependency.
+--
+-- Shape: a JSON array of `{ "prefix": "show mac", "command": "show mac-address-table" }`.
+ALTER TABLE device_services ADD COLUMN learned_commands_json TEXT NOT NULL DEFAULT '';

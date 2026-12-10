@@ -7,15 +7,15 @@ import { TerminalService } from './terminal.service';
 
 const PROBE_FIELDS = ['refreshStats'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
-const SERVICE_FIELDS = [
-  'snmpCommunity',
-  'snmpPort',
-  'clearSnmp',
-  'ftpUsername',
-  'ftpPassword',
-  'ftpPort',
-  'clearFtpPassword',
-] as const;
+/**
+ * Only the FTP account.
+ *
+ * Reported: *if SNMP is not needed at all, remove it.* The community string and its port were
+ * accepted here long after nothing read them, which kept a credential in the settings form that
+ * no feature used. They are refused now, like any other unknown field, so a client cannot store
+ * one and believe it matters.
+ */
+const SERVICE_FIELDS = ['ftpUsername', 'ftpPassword', 'ftpPort', 'clearFtpPassword'] as const;
 
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
 const VLAN_FIELDS = ['kind', 'vlanId', 'name'] as const;
@@ -161,7 +161,7 @@ export class SwitchManagerController {
 
   /**
    * Test the connection step by step: log in, privileged mode, one command, the port table.
-   * Read-only, no SNMP, nothing written to the device.
+   * Read-only: nothing is written to the device.
    */
   @Post('switches/:deviceId/test')
   test(@Param('deviceId') deviceId: string) {
@@ -275,7 +275,7 @@ export class TerminalController {
 
   @Post('sessions')
   create(@Body() body: unknown, @Req() request: Request) {
-    const input = parseInputObject(body, ['kind', 'deviceId', 'shell', 'columns', 'rows']);
+    const input = parseInputObject(body, ['kind', 'deviceId', 'shell', 'columns', 'rows', 'manual']);
     const kind = input.kind === 'local' ? 'local' : 'ssh';
     return this.terminals.create(actorOf(request), request.ip ?? request.socket.remoteAddress ?? '', {
       kind,
@@ -283,6 +283,8 @@ export class TerminalController {
       shell: input.shell === undefined ? undefined : (String(input.shell) as 'powershell'),
       columns: input.columns === undefined ? undefined : Number(input.columns),
       rows: input.rows === undefined ? undefined : Number(input.rows),
+      /** Telnet only: the operator types the username, password and `enable` on the screen. */
+      manual: input.manual === true,
     });
   }
 

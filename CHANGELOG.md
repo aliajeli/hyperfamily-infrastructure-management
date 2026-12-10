@@ -5,6 +5,42 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Seventeenth review: log in by hand, then one button reads the switch
+
+Reported with the screen in hand: *“It says `Username :`, then `%Authentication faild`, and after a
+few seconds `session closed: the device closed the session`.”* The console was logging in on a
+device whose stored password it did not have — and answering a prompt with the wrong answer is not
+something the operator can recover from inside a session that the console then closes.
+
+- **SNMP is gone.** *If it is not needed at all, remove it* — it was not. The port table and the
+  address table both come from the console session (`show interfaces status`, `show ip arp`,
+  crossed with the MAC table), so the community string, its port, the discover route, the walker
+  and the stored columns had no reader left. The settings now report `snmp: { supported: false }`,
+  the save endpoint refuses the old fields instead of storing something nothing reads, and the
+  `snmp/` module was renamed `switch-tables/` because it only feeds the tables the console fills.
+- **“Log in by hand.”** Next to *Open terminal*, this opens the switch with **no login of the
+  console's own**: the session resolves the moment the TCP session connects, sends nothing, and
+  every prompt — `Username:`, `Password:`, `Switch> enable`, the enable secret — is answered by
+  what the operator types. The keyboard is theirs, so the reported `%Authentication faild` followed
+  by a closed session cannot happen from here. It is offered on telnet only, and says so on the
+  button instead of failing after a press.
+- **One button reads everything from that session.** *Read switch* uses the same session the
+  operator is looking at: the prompt is read **off their screen** (`Switch#`) and waited for after
+  each command, so a prompt that was already there is never mistaken for this command's answer.
+- **The screen's history is not this command's output.** A channel replays what the device already
+  printed; on a hand-logged-in session that history contains the same commands typed earlier. The
+  read now drops everything that was on the screen before a command is sent, and matches the
+  **last** echo of the command rather than the first. Without both, the tail of the operator's
+  session — an earlier `% Invalid input` included — was returned as the answer, and the ports came
+  back empty.
+- **A command the operator typed is remembered.** When the adapter's own name is refused and they
+  typed a name the device accepted (`show port-status` on a release whose table is not called
+  `show interfaces status`), the read tries the names they used — after the adapter's own, and only
+  if the answer parses. The accepted name is stored per device (migration
+  `0020_switch_learned_commands.sql`, at most 40), so the next ordinary read needs no terminal.
+  A line is only remembered when the device accepted it: the answer window is closed at each
+  keystroke, so a refusal from an earlier command is never read as this line's verdict.
+
 ### Sixteenth review: the account the device asks for is typed in the terminal
 
 Reported with the message in hand: *“The device asked for a username, but none is stored for this

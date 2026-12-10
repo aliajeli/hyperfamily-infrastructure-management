@@ -43,7 +43,7 @@ export function describeProbe(result: SwitchProbeResult, hasEnableSecret: boolea
     ? result.addresses.method === ''
       ? ` The address pass did not run: ${result.addresses.message}`
       : ` Addresses: ${result.addresses.observed} found, ${result.addresses.matched} tied to a port` +
-        ` (${result.addresses.method === 'arp' ? 'subnet sweep' : 'SNMP table'}).`
+        ` (${result.addresses.method === 'arp' ? "the switch's ARP table" : 'subnet sweep'}).`
     : '';
   /**
    * The forwarding table is reported, including when it could not be read.

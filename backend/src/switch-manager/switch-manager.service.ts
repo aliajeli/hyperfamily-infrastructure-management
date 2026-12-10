@@ -25,7 +25,7 @@ import {
   detectAdapter,
   runFirstAccepted,
 } from './adapters';
-import { SwitchIpBindingsService } from '../snmp/switch-ip-bindings.service';
+import { SwitchIpBindingsService } from '../switch-tables/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type ExecResult, type SshSession, type SshShellChannel, openSshSession, runInShell } from './ssh.client';
 import { DEFAULT_PROMPT, openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
@@ -52,6 +52,50 @@ function enableSecretOf(row: unknown): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * The commands this device is known to answer, as typed by the operator.
+ *
+ * Reported need: log in by hand at the terminal, then press one button and collect everything.
+ * A read still has to name a command, and a release that does not have the name the adapter
+ * prefers answers `% Invalid input`. The operator has *already* typed a working one there, so
+ * those lines are consulted when every known name is refused — and the accepted one is
+ * remembered, which is what makes the next read work with no terminal at all.
+ *
+ * Kept out of the adapter: this is one device's own vocabulary, not a vendor's.
+ */
+function learnedFor(row: { learned?: string } | undefined): { prefix: string; command: string }[] {
+  try {
+    const parsed = JSON.parse(row?.learned || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry: { prefix?: unknown; command?: unknown }) =>
+        typeof entry?.prefix === 'string' && typeof entry?.command === 'string' && entry.command.length <= 80,
+    ) as { prefix: string; command: string }[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Everything the device said after the command it was sent.
+ *
+ * On a session the console opened, the channel is fresh and its output starts at the command.
+ * On the operator's own session the screen already holds history, and the command's answer is
+ * what follows the last line that echoes that command. Without this, an earlier refusal was
+ * reported against a later command — which is exactly what made a read of a hand-logged-in
+ * session collect nothing from a device that had answered perfectly.
+ */
+function restAfterEcho(output: string, command: string): string {
+  if (!command.trim()) return output;
+  const lines = output.split(/\r?\n/);
+  const echo = lines
+    .map((line, index) => ({ line: line.trim(), index }))
+    .filter((entry) => entry.line === command.trim())
+    .pop();
+  if (!echo) return output;
+  return lines.slice(echo.index + 1).join('\n');
 }
 
 /**
@@ -581,14 +625,10 @@ export class SwitchManagerService {
     };
   }
 
-  /* ------------------------------------------------ SNMP and FTP services */
+  /* ------------------------------------------------------------------ FTP */
 
   private serviceRow(deviceId: string):
     | {
-        snmp_community_ciphertext: string;
-        snmp_community_iv: string;
-        snmp_community_tag: string;
-        snmp_port: number;
         ftp_username: string;
         ftp_password_ciphertext: string;
         ftp_password_iv: string;
@@ -602,26 +642,20 @@ export class SwitchManagerService {
       | undefined;
   }
 
-  /** The SNMP community, decrypted, for a server-side read. Never returned by the API. */
-  snmpCommunity(deviceId: string): string {
-    const row = this.serviceRow(deviceId);
-    if (!row || !row.snmp_community_ciphertext) return '';
-    return openSecret({
-      ciphertext: row.snmp_community_ciphertext,
-      iv: row.snmp_community_iv,
-      tag: row.snmp_community_tag,
-    });
-  }
-
   getServices(deviceId: string) {
     this.requireSwitch(deviceId);
     const row = this.serviceRow(deviceId);
     return {
-      snmp: {
-        // The community is a credential: only whether one exists is disclosed.
-        hasCommunity: Boolean(row?.snmp_community_ciphertext),
-        port: row?.snmp_port ?? 161,
-      },
+      /**
+       * No SNMP.
+       *
+       * Reported: *if SNMP is not needed at all, remove it.* It was not needed — the address
+       * table comes from the switch's own ARP cache read over the console session, and the port
+       * table from that same session — so the community string, its port and its stored columns
+       * have no reader left. `false` is still reported so an older screen can be told plainly
+       * that there is nothing to configure, instead of being shown an empty field.
+       */
+      snmp: { supported: false },
       ftp: {
         username: row?.ftp_username ?? '',
         hasPassword: Boolean(row?.ftp_password_ciphertext),
@@ -632,13 +666,12 @@ export class SwitchManagerService {
   }
 
   /**
-   * Save the SNMP community and FTP account.
+   * Save the FTP account (a firmware upload or a config archive is pushed from here).
    *
-   * A blank secret means "keep the stored one" so the form can be saved without
-   * retyping a password, and an explicit empty string with `clearSnmp`/`clearFtp`
-   * removes it. Both values are validated against what a switch CLI accepts
-   * before they are sealed, because a community string with a space would be
-   * rejected by the device and would only surface as an SNMP timeout.
+   * A blank secret means "keep the stored one" so the form can be saved without retyping a
+   * password, and `clearFtpPassword` removes it. Values are validated against what a switch CLI
+   * accepts before they are sealed, because a username with a space is refused by the device and
+   * would only surface as a transfer that never starts.
    */
   saveServices(deviceId: string, input: Input, actorId: string) {
     this.requireSwitch(deviceId);
@@ -653,16 +686,7 @@ export class SwitchManagerService {
       return port;
     };
 
-    const snmpPort = readPort(input.snmpPort, existing?.snmp_port ?? 161, 'snmpPort');
     const ftpPort = readPort(input.ftpPort, existing?.ftp_port ?? 21, 'ftpPort');
-
-    const community = typeof input.snmpCommunity === 'string' ? input.snmpCommunity.trim() : '';
-    if (community && !/^[A-Za-z0-9._@-]{1,32}$/.test(community)) {
-      throw new BadRequestException(
-        'The SNMP community must be 1-32 characters of letters, digits, dot, dash, underscore or @.',
-      );
-    }
-    const clearSnmp = input.clearSnmp === true;
 
     const ftpUsername = input.ftpUsername === undefined ? existing?.ftp_username ?? '' : String(input.ftpUsername).trim();
     if (ftpUsername.length > 120) throw new BadRequestException('ftpUsername is longer than 120 characters.');
@@ -673,31 +697,15 @@ export class SwitchManagerService {
     if (ftpPassword.length > 256) throw new BadRequestException('ftpPassword is longer than 256 characters.');
     const clearFtpPassword = input.clearFtpPassword === true;
 
-    const sealedSnmp = community ? sealSecret(community) : null;
     const sealedFtp = ftpPassword ? sealSecret(ftpPassword) : null;
     const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
     this.db.connection
       .prepare(
         `INSERT INTO device_services
-           (device_id, snmp_community_ciphertext, snmp_community_iv, snmp_community_tag, snmp_port,
-            ftp_username, ftp_password_ciphertext, ftp_password_iv, ftp_password_tag, ftp_port, updated_at)
-         VALUES (@deviceId, @snmpCiphertext, @snmpIv, @snmpTag, @snmpPort,
-                 @ftpUsername, @ftpCiphertext, @ftpIv, @ftpTag, @ftpPort, ${now})
+           (device_id, ftp_username, ftp_password_ciphertext, ftp_password_iv, ftp_password_tag, ftp_port, updated_at)
+         VALUES (@deviceId, @ftpUsername, @ftpCiphertext, @ftpIv, @ftpTag, @ftpPort, ${now})
          ON CONFLICT(device_id) DO UPDATE SET
-           snmp_community_ciphertext = CASE
-             WHEN @clearSnmp = 1 THEN ''
-             WHEN @snmpProvided = 1 THEN excluded.snmp_community_ciphertext
-             ELSE snmp_community_ciphertext END,
-           snmp_community_iv = CASE
-             WHEN @clearSnmp = 1 THEN ''
-             WHEN @snmpProvided = 1 THEN excluded.snmp_community_iv
-             ELSE snmp_community_iv END,
-           snmp_community_tag = CASE
-             WHEN @clearSnmp = 1 THEN ''
-             WHEN @snmpProvided = 1 THEN excluded.snmp_community_tag
-             ELSE snmp_community_tag END,
-           snmp_port = excluded.snmp_port,
            ftp_username = excluded.ftp_username,
            ftp_password_ciphertext = CASE
              WHEN @clearFtpPassword = 1 THEN ''
@@ -716,12 +724,6 @@ export class SwitchManagerService {
       )
       .run({
         deviceId,
-        snmpCiphertext: sealedSnmp?.ciphertext ?? '',
-        snmpIv: sealedSnmp?.iv ?? '',
-        snmpTag: sealedSnmp?.tag ?? '',
-        snmpPort,
-        snmpProvided: sealedSnmp ? 1 : 0,
-        clearSnmp: clearSnmp ? 1 : 0,
         ftpUsername,
         ftpCiphertext: sealedFtp?.ciphertext ?? '',
         ftpIv: sealedFtp?.iv ?? '',
@@ -733,10 +735,8 @@ export class SwitchManagerService {
 
     // Which fields changed is recorded; the values never are.
     this.audit(actorId, 'switch.services.saved', deviceId, {
-      snmpCommunity: clearSnmp ? 'cleared' : Boolean(sealedSnmp),
       ftpUsername,
       ftpPassword: clearFtpPassword ? 'cleared' : Boolean(sealedFtp),
-      snmpPort,
       ftpPort,
     });
     return this.getServices(deviceId);
@@ -1311,20 +1311,49 @@ export class SwitchManagerService {
     for (const command of adapter.prepareCommands) {
       await runInShell(target.channel, command, DEFAULT_PROMPT, 8_000).catch(() => null);
     }
+    /**
+     * The prompt this device is showing, read from the operator's own screen.
+     *
+     * Reported: *the read on the terminal the operator logged in by hand collects nothing.* A
+     * console-opened session starts on a fresh line, so waiting for "a prompt" is enough. The
+     * operator's session does not: the screen already holds the echo of what was typed, the
+     * answer to it, and the prompt that closed it. Waiting for "a prompt" therefore matched the
+     * *previous* one — the tail of the hand-typed session was read as the first command's output,
+     * and an earlier `% Invalid input` was reported against a later, perfectly good command.
+     *
+     * The screen says what the prompt is (`Switch#`, `core-sw-1>`), and waiting for that exact
+     * line after each command makes the read exact. Falls back to the general shape when the
+     * screen does not end in a prompt.
+     */
+    const promptOf = (text: string): RegExp => {
+      const line = [...text.matchAll(/(?:^|[\r\n])([^\r\n]{0,64}?[>#])[ \t]*$/g)].pop()?.[1] ?? '';
+      if (!line.trim()) return DEFAULT_PROMPT;
+      return new RegExp(`(?:^|[\\r\\n])${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`);
+    };
+    const prompt = promptOf(target.channel.recent());
+
     const session: RunnerSession = {
       exec: async (command, timeoutMs) => {
-        const result = await runInShell(target.channel, command, DEFAULT_PROMPT, timeoutMs ?? PROBE_TIMEOUT_MS);
+        const result = await runInShell(target.channel, command, prompt, timeoutMs ?? PROBE_TIMEOUT_MS);
         /**
-         * `terminal length 0` and friends are re-sent silently: a `--More--` prompt eaten by
-         * hand in the terminal leaves the device paging, and one repeated harmless command
-         * fixes that without the operator having to notice.
+         * The echo of this command, not what the screen held before it.
+         *
+         * A refusal is answered against the command that produced it: the output is cut at the
+         * last line that repeats what was sent, so `% Invalid input` from an earlier command can
+         * never be read as this one's answer.
          */
-        return { ...result, output: stripCommandEcho(result.output, command) };
+        const output = restAfterEcho(stripCommandEcho(result.output, command), command);
+        return { ...result, output };
       },
       shell: async () => target.channel,
       hostKey: null,
     };
-    const read = await this.readDevice(session, adapter, { refreshStats: options.refreshStats });
+    const learned = learnedFor(
+      this.db.connection
+        .prepare('SELECT learned_commands_json AS learned FROM device_services WHERE device_id = ?')
+        .get(deviceId) as { learned?: string } | undefined,
+    );
+    const read = await this.readDevice(session, adapter, { refreshStats: options.refreshStats, learned });
     const stored = await this.storeDeviceRead(deviceId, actorId, read, {
       mode: 'shell',
       verification: 'prompt',
@@ -1568,7 +1597,36 @@ export class SwitchManagerService {
    * and notes are identical in both paths; only the owner of the session differs, and that is
    * the whole point of this split.
    */
-  private async readDevice(session: RunnerSession, adapter: Adapter, options: { refreshStats?: boolean } = {}): Promise<DeviceRead> {
+  private async readDevice(
+    session: RunnerSession,
+    adapter: Adapter,
+    options: { refreshStats?: boolean; learned?: { prefix: string; command: string }[] } = {},
+  ): Promise<DeviceRead> {
+    /**
+     * The names to try, in order: the adapter's own, then the operator's.
+     *
+     * A line the operator typed and this device accepted is evidence about *this* device, so it
+     * is used for a table the adapter could not name. The same verb comes first in a family
+     * (`show mac …` and `show mac-address-table` are one family, and so are `show interfaces …`
+     * and an operator's `show port-status`), which is what makes the match work on a release
+     * whose table has a name no adapter lists. Tried only after the adapter's own names, and
+     * each candidate has to parse with the table's own parser to be used, so a name from another
+     * table is ignored rather than trusted.
+     */
+    const extraNames = (command: string | undefined): string[] => {
+      const family = String(command ?? '').trim().toLowerCase().split(/\s+/).slice(0, 2).join(' ');
+      const verb = family.split(' ')[0];
+      /** Only the adapter's own name is excluded: the learned ones are exactly what is missing. */
+      const known = new Set([command].filter(Boolean).map((name) => String(name).toLowerCase()));
+      const candidates = (options.learned ?? []).filter((entry) => entry.command.toLowerCase().split(/\s+/)[0] === verb);
+      // The exact family first, then the rest of the verb's commands.
+      candidates.sort((left, right) => Number(right.prefix === family) - Number(left.prefix === family));
+      return candidates
+        .filter((entry) => entry.command.toLowerCase() !== family)
+        .map((entry) => entry.command)
+        .filter((name, index, all) => all.indexOf(name) === index && !known.has(name.toLowerCase()))
+        .slice(0, 4);
+    };
     const parse = <T>(output: string, parser: ((text: string) => T) | undefined): T | null => {
       if (!parser || !output.trim()) return null;
       try {
@@ -1613,6 +1671,26 @@ export class SwitchManagerService {
         `${primary.paged ? ' (the switch paged its output)' : ''}` +
         `${primary.failed === 'timeout' ? ' and the wait expired before the prompt came back' : ''}.`;
     }
+    /**
+     * The operator's own port-table command, when the adapter's two names were refused.
+     *
+     * Reported need: press one button on a session logged in by hand. A release whose port table
+     * is called something this adapter does not list is exactly the case where the operator's
+     * typing is the only clue to the right name.
+     */
+    if (!interfaces || interfaces.length === 0) {
+      for (const name of extraNames(adapter.commands.interfaces ?? adapter.commands.interfacesFallback)) {
+        const tried = await session.exec(name, PROBE_TIMEOUT_MS);
+        if (process.env.HF_DEBUG_LEARNED) process.stderr.write(`DBG tried ${name} fail=${commandFailed(tried.output, adapter)} out=${JSON.stringify(tried.output)}\n`);
+        const parsed = commandFailed(tried.output, adapter) ? null : parse(tried.output, adapter.parseInterfaces);
+        if (parsed && parsed.length > 0) {
+          interfaces = parsed;
+          portSourceCommand = name;
+          portNote += ` ${name} was used: it was typed on this switch in the terminal and accepted.`;
+          break;
+        }
+      }
+    }
     if ((!interfaces || interfaces.length === 0) && adapter.commands.interfacesFallback && adapter.parseInterfacesFallback) {
       const fallback = await session.exec(adapter.commands.interfacesFallback, PROBE_TIMEOUT_MS);
       const fallbackParsed = commandFailed(fallback.output, adapter)
@@ -1650,7 +1728,7 @@ export class SwitchManagerService {
   if (adapter.parseMacTable && adapter.capabilities.has('macTable')) {
     const accepted = await runFirstAccepted(
       session,
-      [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? [])],
+      [adapter.commands.macTable, ...(adapter.commands.macTableAlternatives ?? []), ...extraNames(adapter.commands.macTable)],
       adapter,
       PROBE_TIMEOUT_MS,
     );
@@ -1685,7 +1763,7 @@ export class SwitchManagerService {
   if (adapter.parseArpTable) {
     const accepted = await runFirstAccepted(
       session,
-      [adapter.commands.arpTable, ...(adapter.commands.arpTableAlternatives ?? [])],
+      [adapter.commands.arpTable, ...(adapter.commands.arpTableAlternatives ?? []), ...extraNames(adapter.commands.arpTable)],
       adapter,
       PROBE_TIMEOUT_MS,
     );
@@ -1696,9 +1774,16 @@ export class SwitchManagerService {
   }
 
   let vlans = null as { vlanId: number; name: string; status: string }[] | null;
-  if (adapter.commands.vlans) {
-    const { output } = await session.exec(adapter.commands.vlans, PROBE_TIMEOUT_MS);
-    if (!commandFailed(output, adapter)) vlans = parse(output, adapter.parseVlans);
+  const vlanNames = [adapter.commands.vlans, ...extraNames(adapter.commands.vlans)].filter(Boolean) as string[];
+  for (const [index, name] of vlanNames.entries()) {
+    const { output } = await session.exec(name, PROBE_TIMEOUT_MS);
+    if (commandFailed(output, adapter)) continue;
+    const parsed = parse(output, adapter.parseVlans);
+    if (parsed) {
+      vlans = parsed;
+      if (index > 0) portNote = `${name} was used for the VLAN list: it was typed on this switch in the terminal and accepted. ${portNote}`.trim();
+      break;
+    }
   }
 
   const stats: Record<string, InterfaceStats> = {};
@@ -1934,56 +2019,41 @@ export class SwitchManagerService {
   /**
    * IP per port, collected as part of the read.
    *
-   * Three sources are merged, in this order of authority:
+   * Two sources are merged, in this order of authority:
    *
    *  1. the switch's own ARP table, read in the same session as the port table, so the
    *     address and the port describe one moment;
    *  2. the cameras and NVRs already in the inventory, whose addresses the switch may
-   *     never route — a camera on another subnet is still "on this port";
-   *  3. nothing else. The SNMP sweep stays available for a switch whose console cannot
-   *     read `show ip arp`, but it is no longer needed for the common case.
+   *     never route — a camera on another subnet is still "on this port".
+   *
+   * No SNMP: reported as an unnecessary dependency, it was removed. The subnet sweep that
+   * remains reads the switch's ARP cache over the same console session, so per-port
+   * addresses need no community string and no second protocol.
    *
    * A failure here never fails the read: the ports, VLANs and MAC table that were just
    * collected are what the operator asked for.
    */
   let addresses: { method: string; observed: number; matched: number; message: string };
   try {
-    const stored = this.db.connection
-      .prepare('SELECT ip_method AS method FROM device_services WHERE device_id = ?')
-      .get(deviceId) as { method: string } | undefined;
-    /**
-     * No stored choice is not the same as a choice of SNMP.
-     *
-     * The column defaults to `snmp` for rows that predate the feature, so `stored` being
-     * undefined is treated as "the console's own table" — the read that needs nothing
-     * else. A read on a switch nobody has configured therefore never touches SNMP.
-     */
-    const chosen = stored?.method === 'snmp' ? 'snmp' : 'arp';
     const summary = this.ipBindings.ingest(deviceId, {
       arp: read.arpEntries ?? [],
-      method: chosen,
+      method: 'arp',
     });
     /**
-     * A read that supplies its own pairs does not need the extra SNMP walk.
+     * A read that supplies its own pairs needs nothing else.
      *
-     * Reported: "can this be read over telnet and SSH without SNMP at all?" It can, and
-     * the answer has to be visible in the code: the console already gives the ports,
-     * the VLANs, the forwarding table and — over the same session — `show ip arp`. SNMP
-     * was still being walked whenever the console happened to return no ARP pairs, which
-     * made a telnet-only switch look as if part of its read depended on SNMP. It no
-     * longer does: the SNMP walk runs only when the operator has explicitly chosen the
-     * SNMP method in the switch's settings. With the ARP method, nothing is sent to
-     * port 161 during a read.
+     * Reported: "can this be read over telnet and SSH without SNMP at all?" It can, and the
+     * answer has to be visible in the code: the console already gives the ports, the VLANs,
+     * the forwarding table and — over the same session — `show ip arp`. The sweep runs only
+     * when the session brought back no pairs at all, which is a switch whose ARP cache is
+     * empty, not a switch that needs a different protocol.
      */
-    if (summary.observed || chosen === 'arp') {
-      addresses = { method: 'arp', ...summary };
-    } else {
-      addresses = { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
-    }
+    addresses = summary.observed
+      ? { method: 'arp', ...summary }
+      : { ...(await this.ipBindings.resolveQuietly(deviceId)), matched: summary.matched + 0 };
   } catch (error) {
     addresses = { method: '', observed: 0, matched: 0, message: (error as Error).message };
   }
-
 
     return { problem, addresses, result };
   }
@@ -1994,8 +2064,13 @@ export class SwitchManagerService {
     const capabilitiesRow = this.capabilityRow(deviceId);
     const allowFirstUse = this.firstUsePending(deviceId);
 
+    const learned = learnedFor(
+      this.db.connection
+        .prepare('SELECT learned_commands_json AS learned FROM device_services WHERE device_id = ?')
+        .get(deviceId) as { learned?: string } | undefined,
+    );
     const sessionResult = await this.withSession(deviceId, allowFirstUse, async (session, adapter) =>
-      this.readDevice(session, adapter, { refreshStats: options.refreshStats }),
+      this.readDevice(session, adapter, { refreshStats: options.refreshStats, learned }),
     );
 
 

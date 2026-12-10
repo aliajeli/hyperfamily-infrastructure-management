@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   IconAlertTriangle,
-  IconCheck,
   IconDeviceDesktopAnalytics,
   IconLoader2,
   IconNetwork,
-  IconPlugConnected,
   IconPlus,
   IconRefresh,
   IconTrash,
-  IconWand,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -18,17 +15,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { api, isUnauthorized, type PortDiscovery, type SwitchPort } from '@/lib/api';
+import { api, isUnauthorized, type SwitchPort } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 
 /**
- * Switch ports, by hand or from the switch itself.
+ * Switch ports: the rows an operator types, and the ones a read collected.
  *
- * Both paths write the same table, and the `source` column decides what happens
- * on the next discovery: a port typed in by an operator is never renamed or
- * deleted by a probe, it only has its measured status and VLAN refreshed. That is
- * deliberate — the manual row is where the patch-panel note lives, and nothing on
- * the switch knows it.
+ * Nothing here talks to the device. The port table is read from the switch's own CLI by a
+ * read — the *Read switch* button on the terminal session, or *Refresh* on the switch page —
+ * and this screen edits what was collected. SNMP is not used anywhere: a `source` of `device`
+ * means the console read it, `manual` means it was typed, and an operator's row is never
+ * renamed or deleted by a later read (only its measured state and VLAN are refreshed).
  */
 export function SwitchPortsView({ deviceId }: { deviceId: string }) {
   const { devices, navigate, notify } = useConsole();
@@ -45,11 +42,6 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
   const [vlan, setVlan] = useState('');
   const [status, setStatus] = useState<'unknown' | 'up' | 'down'>('unknown');
   const [details, setDetails] = useState('');
-
-  /* SNMP discovery */
-  const [community, setCommunity] = useState('public');
-  const [snmpPort, setSnmpPort] = useState('');
-  const [discovery, setDiscovery] = useState<PortDiscovery | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -73,7 +65,8 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
     total: ports.length,
     up: ports.filter((port) => port.status === 'up').length,
     manual: ports.filter((port) => port.source === 'manual').length,
-    snmp: ports.filter((port) => port.source === 'snmp').length,
+    // Rows the console read from the switch itself (an older version labelled these 'snmp').
+    device: ports.filter((port) => port.source !== 'manual').length,
   }), [ports]);
 
   const addPort = async () => {
@@ -120,35 +113,6 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
     }
   };
 
-  /**
-   * Ask the switch which ports it has. A failed query writes nothing: a flaky
-   * network must not be allowed to empty the inventory.
-   */
-  const discover = async () => {
-    if (!community.trim()) {
-      setError('Enter the SNMP community string configured on the switch.');
-      return;
-    }
-    setBusy('discover');
-    setError('');
-    setDiscovery(null);
-    try {
-      const result = await api.ports.discover(deviceId, community.trim(), snmpPort.trim() ? Number(snmpPort) : undefined);
-      setDiscovery(result);
-      notify(
-        'Read ' + result.discovered.length + ' ports from ' + (result.sysName || result.host) +
-        (result.keptManual > 0 ? '; ' + result.keptManual + ' manual port(s) kept as entered.' : '.'),
-      );
-      await load();
-    } catch (cause) {
-      if (!isUnauthorized(cause)) {
-        setError(cause instanceof Error ? cause.message : 'The switch did not answer the SNMP query.');
-      }
-    } finally {
-      setBusy('');
-    }
-  };
-
   const notASwitch = device && device.type !== 'Switch';
 
   return (
@@ -189,7 +153,7 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
             <div>
               <CardTitle className="flex items-center gap-1.5"><IconPlus className="size-4 text-primary" /> Enter a port by hand</CardTitle>
               <CardDescription>
-                Anything you type is kept as you wrote it. A later SNMP query only refreshes its status and VLAN.
+                Anything you type is kept as you wrote it. A later read of the switch only refreshes its status and VLAN.
               </CardDescription>
             </div>
           </CardHeader>
@@ -231,53 +195,11 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
           </CardContent>
         </Card>
 
-        {/* ----------------------------------------------------------- SNMP */}
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle className="flex items-center gap-1.5"><IconWand className="size-4 text-primary" /> Read the ports from the switch (SNMP)</CardTitle>
-              <CardDescription>
-                Reads the interface table with SNMPv2c: name, link state and VLAN. Physical Ethernet ports only.
-              </CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-2 pt-3">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="col-span-2 space-y-1">
-                <Label htmlFor="community">SNMP community</Label>
-                <Input id="community" value={community} onChange={(event) => setCommunity(event.target.value)} placeholder="public" autoComplete="off" />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="snmp-port">Port</Label>
-                <Input id="snmp-port" value={snmpPort} onChange={(event) => setSnmpPort(event.target.value)} placeholder="161" inputMode="numeric" />
-              </div>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              The community string is used for this request only and is not stored. SNMP must be enabled on the switch.
-            </p>
-            <Button size="sm" onClick={() => void discover()} disabled={notASwitch || busy === 'discover'}>
-              {busy === 'discover' ? <IconLoader2 className="size-4 animate-spin" /> : <IconPlugConnected className="size-4" />} Query the switch
-            </Button>
-            {discovery && (
-              <div className="rounded-md border border-border/70 bg-secondary/40 p-2 text-[11px]">
-                <p className="flex items-center gap-1 font-semibold text-success"><IconCheck className="size-3.5" /> {discovery.discovered.length} ports read</p>
-                <p className="text-muted-foreground">Name: {discovery.sysName || '—'}</p>
-                <p className="truncate text-muted-foreground">{discovery.sysDescr || '—'}</p>
-                {discovery.keptManual > 0 && (
-                  <p className="text-warning">{discovery.keptManual} port(s) you entered by hand were kept unchanged.</p>
-                )}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
         {/*
-          The separate "IP address per port" card was here. It was removed because the
-          addresses are now collected by the device read itself: the read fills the
-          forwarding table and the address table in one session, which is the only
-          moment both are known to belong together. A second button asked the operator
-          to do the same work twice and could report addresses for a port list that had
-          already changed.
+          Two cards were removed here, both on request: the SNMP discovery (the port table
+          comes from the switch's own CLI, so a community string, an agent and UDP/161 were
+          never needed) and the separate "IP address per port" button (the read collects the
+          addresses itself, in the same session as the forwarding table).
         */}
       </div>
 
@@ -286,7 +208,7 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
           <div>
             <CardTitle className="flex items-center gap-1.5"><IconNetwork className="size-4 text-primary" /> Ports on this switch</CardTitle>
             <CardDescription>
-              {counts.total === 0 ? 'No ports defined yet.' : counts.up + ' of ' + counts.total + ' up · ' + counts.manual + ' entered by hand · ' + counts.snmp + ' read from SNMP'}
+              {counts.total === 0 ? 'No ports defined yet.' : counts.up + ' of ' + counts.total + ' up · ' + counts.manual + ' entered by hand · ' + counts.device + ' read from the switch'}
             </CardDescription>
           </div>
           <Badge variant="secondary">{counts.total}</Badge>
@@ -296,7 +218,7 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
             <p className="flex items-center gap-2 px-2 py-4 text-[11px] text-muted-foreground"><IconLoader2 className="size-3.5 animate-spin" /> Loading ports…</p>
           ) : ports.length === 0 ? (
             <p className="flex items-center gap-2 px-2 py-4 text-[11px] text-muted-foreground">
-              <IconDeviceDesktopAnalytics className="size-3.5" /> Add a port by hand, or query the switch to read its ports.
+              <IconDeviceDesktopAnalytics className="size-3.5" /> Add a port by hand, or read the switch from its terminal: the port table is collected there.
             </p>
           ) : (
             <Table>
@@ -323,7 +245,9 @@ export function SwitchPortsView({ deviceId }: { deviceId: string }) {
                     </TD>
                     <TD className="text-[11px]">{port.vlan_id ?? '—'}</TD>
                     <TD>
-                      <Badge variant={port.source === 'snmp' ? 'outline' : 'secondary'}>{port.source}</Badge>
+                      <Badge variant={port.source === 'manual' ? 'secondary' : 'outline'}>
+                        {port.source === 'manual' ? 'by hand' : 'from switch'}
+                      </Badge>
                     </TD>
                     <TD className="max-w-[18rem] truncate text-[11px] text-muted-foreground">{port.details || '—'}</TD>
                     <TD>

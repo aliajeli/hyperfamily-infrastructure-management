@@ -1563,6 +1563,74 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6z. Log in by hand, then one button reads the session (1.1.8, seventeenth review)
+
+Reported, verbatim: *“It says `Username :`, then `%Authentication faild`, and after a few seconds
+`session closed: the device closed the session`.”* Root cause: the console drove the login with a
+stored credential the device did not accept, retried `alternatePassword`, and the `enable` that
+followed ended the TCP session. No amount of prompt-matching fixes that; the login had to be taken
+out of the console's hands.
+
+**1. A session with no login machine at all.** `openTelnetSession({ manualLogin: true })` returns a
+`TelnetSession` with `manual: true` on connect — before any prompt arrives — sends nothing, and
+`handle()` returns immediately after the `waitingForTypedAccount` branch, so every prompt is answered
+by keystrokes. `transport.ts` forwards `manualLogin` and exposes `CliSession.manual`;
+`TerminalService.create({ manual })` refuses it for SSH ("A hand-typed login needs telnet…"),
+`deviceInfo(deviceId, manual)` skips the stored-credential requirement, readiness is 120 s,
+`input()` writes raw, and `readTarget()` skips the login-settled guard for a manual session.
+
+**2. The read borrows the operator's screen, exactly.** `switch-manager.service.ts`
+`readFromTerminal()` used to build `session.exec` over `runInShell(…, DEFAULT_PROMPT)` and
+`stripCommandEcho`. Three defects only appeared on a session that was not fresh:
+
+- the prompt was not the device's. It is read off the screen now (`promptOf(channel.recent())`,
+  falling back to `DEFAULT_PROMPT`), and `SshShellChannel` / `TelnetShellChannel` gained
+  `recent()` so the read can see it.
+- `runInShell` matched the **first** echo of the command in a buffer that replays history. On a
+  session where the operator had typed the same command, that put the answer's start at their old
+  line and returned the whole tail of their session. `lastMatch()` is used now.
+- the channel's replay was delivered twice when a chunk arrived between attaching and the
+  `queueMicrotask` (the snapshot is taken at attach time now), and the replay itself is history:
+  `runInShell` drops everything already on the screen before the command is sent, so a stale
+  `% Invalid input` can never be read as this command's answer. `restAfterEcho()` takes the answer
+  from the last line that echoes the command, as a second guard for telnet.
+
+**3. Learned commands.** `terminal.service.ts` `noteTypedCommand()` records a line the *device
+accepted* (regex `^(show|display|sh)\s+…`, ≤80 chars, not answered with `% Invalid input`), keyed by
+the first two words, at most 40 per device, in `device_services.learned_commands_json`
+(migration `0020`). `switch-manager.service.ts` `learnedFor()` / `extraNames()` try them **after**
+the adapter's own names — same leading verb, exact family first, at most 4, each candidate only used
+if it parses. This is what makes a release whose port table has a name no adapter lists readable
+after the operator has typed that name once.
+
+**4. SNMP removed outright.** `snmp.client.ts` and `tests/snmp-walk.test.cjs` deleted;
+`switch-ip-bindings.service.ts` is ARP-only (`saveSettings` refuses any method but `arp`,
+`getSettings` always answers `arp`, `hasSnmpCommunity: false`); `switch-ports.service.ts`
+`discover()` is now an explanatory refusal; `snmp/` was **renamed `switch-tables/`** (module
+`SwitchTablesModule`) since it no longer speaks SNMP at all. `switch-manager.service.ts` lost
+`snmpCommunity()` and the SNMP columns from `serviceRow`/`saveServices`/`getServices`
+(`snmp: { supported: false }`); the controller's `SERVICE_FIELDS` no longer accepts
+`snmpCommunity` / `snmpPort` / `clearSnmp`, so an old client is told rather than silently ignored.
+Theme: the SNMP card and its community state are gone, the Settings tab is FTP-only, the address
+copy says “the switch's ARP table”, and a stored `snmp` source label reads “ · switch”.
+
+Bug found by the rewritten IP-binding test: an `ingest` row used `source === 'camera' ? 'snmp' :
+method` as the method key, which made the camera row a second row for the same address and lost the
+camera's `label`. The key is just `method` now (provenance stays in `source`).
+
+Tests: `tests/telnet-transport.test.cjs` **23** (new: a manual session opens in under 2 s with zero
+bytes sent and the device receives exactly `['admin','switch-pass','enable','enable-secret']`; a
+manual session over a device that refuses the login keeps its transcript and `loginFailure() === ''`,
+i.e. it stays a plain client). `tests/switch-manager-http.integration.test.cjs` (new: the whole
+requirement end to end — no auto-login, four typed lines, one `read`, 2 interfaces, 2 addresses; and
+a release whose port table is `show port-status`, where the read uses the name the operator typed,
+reports `portSourceCommand`, and stores it in `learned_commands_json`). `tests/switch-manager.test.cjs`
+**47** (FTP-only settings, `snmp.supported === false`, no SNMP in the audit, the password never
+returned). `tests/switch-ports.test.cjs` **3**, `tests/switch-ip-bindings.test.cjs` **15**.
+
+Baseline: `npm test` **340 tests, 339 pass, 0 fail, 1 skipped** (337 unit + 3 HTTP); `tsc --noEmit`,
+`backend:build`, `theme:build` clean. Fixture-tested only — no hardware.
+
 ## 6y. The account the device asks for is typed in the terminal (1.1.8, sixteenth review)
 
 Reported, verbatim: *"The device asked for a username, but none is stored for this switch: this vty

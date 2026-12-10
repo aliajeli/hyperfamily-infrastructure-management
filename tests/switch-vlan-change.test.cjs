@@ -29,7 +29,7 @@ const {
   SwitchManagerService,
   compareInterfaceNames,
 } = require('../backend-dist/switch-manager/switch-manager.service.js');
-const { SwitchIpBindingsService } = require(join(__dirname, '..', 'backend-dist', 'snmp', 'switch-ip-bindings.service'));
+const { SwitchIpBindingsService } = require(join(__dirname, '..', 'backend-dist', 'switch-tables', 'switch-ip-bindings.service'));
 
 /**
  * One host key for the file: each fixture starts a new server, and a server with a

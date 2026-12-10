@@ -285,6 +285,148 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* ------------------- a switch logged in by hand, read from that same session */
+
+  /**
+   * The requirement, end to end: one button opens the switch's terminal with no login of the
+   * console's own, the operator types the username, the password and `enable`, and one press of
+   * *Read switch* collects everything from that session.
+   *
+   * This is the path for a device whose stored credential is unknown or stale — the reported
+   * `% Authentication failed` followed by the device closing the session — and for a vty whose
+   * account the console was never told.
+   */
+  {
+    const manualSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(manualSwitch);
+    const manualSwitchId = '99999999-9999-4999-8999-999999999999';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(manualSwitchId, branchId, 'Hand-login switch', 'switch', '127.0.0.1');
+    // Stored credentials that the device does not accept: exactly the state the operator was in.
+    await call(`/api/v1/switch-manager/switches/${manualSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: '', password: 'a-password-the-device-does-not-accept', protocol: 'telnet', sshPort: manualSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+    });
+
+    // One call opens the screen, and it is open before any login happens.
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: manualSwitchId, columns: 120, rows: 32, manual: true },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+
+    // The operator types the whole login; every byte reaches the device unchanged.
+    const term = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actor = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    for (const line of ['admin\r', 'switch-pass\r', 'enable\r', 'enable-secret\r']) {
+      term.input(opened.body.id, actor.id, line);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.deepEqual(manualSwitch.state.input.slice(0, 4), ['admin', 'switch-pass', 'enable', 'enable-secret']);
+    assert.equal(manualSwitch.state.privileged, true);
+
+    // One button, and the data comes from that session.
+    const read = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.equal(read.body.interfaces, 2);
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
+  /* ---------- the operator types the command, and the read remembers it */
+
+  /**
+   * A release whose port table is not called what the adapter expects.
+   *
+   * The read sends `show interfaces status`, the device answers `% Invalid input`, and this
+   * release's table is `show port-status`. The operator types that name in the terminal — the
+   * device accepts it — and the button then collects the ports by using what was typed. The
+   * accepted name is remembered, so the *next* read needs no terminal at all.
+   */
+  {
+    const oddSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret', oddPortTable: true });
+    fixtures.push(oddSwitch);
+    const oddSwitchId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(oddSwitchId, branchId, 'Odd port table', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${oddSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: '', password: 'x', protocol: 'telnet', sshPort: oddSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+    });
+
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: oddSwitchId, columns: 120, rows: 32, manual: true },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const term = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actor = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    for (const line of ['admin\r', 'switch-pass\r', 'enable\r', 'enable-secret\r', 'show port-status\r']) {
+      term.input(opened.body.id, actor.id, line);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    const read = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    // The adapter's own name was refused; the operator's was used, and it is named in the result.
+    assert.equal(read.body.interfaces, 2, JSON.stringify(read.body));
+    assert.match(read.body.portSourceCommand, /show port-status/);
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+
+    // And it was learned: the ordinary read works now, with no terminal and no stored password
+    // that the device accepts... it still needs a login, so this only asserts the name is stored.
+    const learned = database
+      .prepare('SELECT learned_commands_json AS learned FROM device_services WHERE device_id = ?')
+      .get(oddSwitchId);
+    assert.match(learned?.learned ?? '', /show port-status/);
+  }
+
+  /* ------------------- the settings hold an FTP account and no SNMP */
+
+  {
+    const services = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
+      method: 'GET',
+      cookie: authCookie,
+    });
+    assert.equal(services.status, 200, JSON.stringify(services.body));
+    // Reported: *if SNMP is not needed at all, remove it.* The settings now say there is
+    // nothing to configure rather than showing a community field nothing reads.
+    assert.deepEqual(services.body.snmp, { supported: false });
+
+    const saved = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { ftpUsername: 'backup', ftpPassword: 'a-password', ftpPort: 2121 },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.ftp.username, 'backup');
+    assert.equal(saved.body.ftp.port, 2121);
+    assert.equal(JSON.stringify(saved.body).includes('a-password'), false);
+
+    // A client still sending the removed field is told, not silently ignored.
+    const refused = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { snmpCommunity: 'prtg' },
+    });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.message, /snmpCommunity/);
+  }
+
   /* ------------------- a telnet vty that asks for an account, solved in the terminal */
 
   /**

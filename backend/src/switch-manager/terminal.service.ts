@@ -7,7 +7,7 @@ import type { IPty } from 'node-pty';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
 import { SshError, type SshSession, type SshShellChannel } from './ssh.client';
-import { normaliseProtocol, openTransport } from './transport';
+import { DEFAULT_PORTS, normaliseProtocol, openTransport } from './transport';
 import { TelnetError } from './telnet.client';
 
 export type TerminalKind = 'local' | 'ssh';
@@ -42,6 +42,9 @@ type Runtime = {
   pty: IPty | null;
   listeners: Set<(message: unknown) => void>;
   lastActivityMs: number;
+  /** The line being typed on a hand-logged-in session, and how much output was already judged. */
+  typedLine?: string;
+  typedSeen?: number;
   close: (reason: string) => void;
   /**
    * A telnet login that is waiting for the operator to type the account.
@@ -59,6 +62,11 @@ type Runtime = {
     username: string;
     /** True once the login is done, so the bridge stops intercepting keystrokes. */
     done: boolean;
+    /**
+     * True when the console does not log in at all: the operator types the username, the
+     * password and `enable` on the screen, and every byte goes on the wire.
+     */
+    manual?: boolean;
     /** Feed the operator's keystrokes to the login while it is unfinished. */
     noteInput?: (data: string) => void;
     /**
@@ -175,6 +183,76 @@ export class TerminalService implements OnModuleInit {
     return join(process.env.HYPERFAMILY_TERMINAL_LOG_DIR ?? base, 'terminal-logs');
   }
 
+  /**
+   * Remember the lines the operator typed on a hand-logged-in session.
+   *
+   * Reported need: type the login by hand once, then have the console collect everything from that
+   * session. A read has to ask for a table under *some* command name, and a release that does not
+   * have that name answers `% Invalid input`. The lines typed here are the evidence of what this
+   * device actually understands: what it accepted is remembered, per device, as an example for
+   * that command's family, so the read can use it and the next read needs no terminal at all.
+   *
+   * Only complete lines are kept, only long enough to be a command, and never a line that looks
+   * like a credential — a password typed at `Password:` must not end up in a table.
+   */
+  private noteTypedCommand(runtime: Runtime, data: string): void {
+    const deviceId = runtime.info.deviceId;
+    if (!deviceId) return;
+    const buffer = (runtime.typedLine ?? '') + data;
+    const lines = buffer.split(/\r\n|\r|\n/);
+    runtime.typedLine = lines.pop() ?? '';
+    /**
+     * Only what the device said *since the line before this batch*.
+     *
+     * Judging a line by output that arrived before it was typed would read an earlier refusal as
+     * this line's answer. The window is closed here and reopened by the next keystroke.
+     */
+    const accepted = runtime.scrollback.slice(runtime.typedSeen ?? 0);
+    runtime.typedSeen = runtime.scrollback.length;
+    for (const line of lines) {
+      const command = line.trim();
+      /**
+       * A command, not a credential.
+       *
+       * The password prompt is answered with the stored secret, but a mistyped one, or a session
+       * where the console does not answer at all, means arbitrary text can arrive here. A line is
+       * only considered when it starts with a word a CLI uses to *read* something and is made of
+       * plain command characters.
+       */
+      if (!/^(show|display|sh)\s+[a-z0-9][a-z0-9 .\/-]*$/i.test(command) || command.length > 80) continue;
+      /** The device refused it: not a command this release has. */
+      if (/% *(invalid input|incomplete command|ambiguous command|unrecognized)/i.test(accepted)) continue;
+      this.rememberCommand(deviceId, command);
+    }
+  }
+
+  /** Merge one accepted command into the device's learned list. */
+  private rememberCommand(deviceId: string, command: string): void {
+    const row = this.db.connection
+      .prepare('SELECT learned_commands_json AS learned FROM device_services WHERE device_id = ?')
+      .get(deviceId) as { learned: string } | undefined;
+    let learned: { prefix: string; command: string }[] = [];
+    try {
+      const parsed = JSON.parse(row?.learned || '[]');
+      if (Array.isArray(parsed)) learned = parsed.filter((entry) => typeof entry?.prefix === 'string' && typeof entry?.command === 'string');
+    } catch {
+      learned = [];
+    }
+    // The family of the command is its first two words: `show mac …` is the forwarding table.
+    const prefix = command.toLowerCase().split(' ').slice(0, 2).join(' ');
+    const existing = learned.find((entry) => entry.prefix === prefix);
+    if (existing?.command === command) return;
+    const next = [...learned.filter((entry) => entry.prefix !== prefix), { prefix, command }].slice(-40);
+    this.db.connection
+      .prepare(
+        `INSERT INTO device_services (device_id, learned_commands_json, updated_at)
+         VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(device_id) DO UPDATE SET learned_commands_json = excluded.learned_commands_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(deviceId, JSON.stringify(next));
+  }
+
   private append(runtime: Runtime, chunk: string): void {
     runtime.scrollback = (runtime.scrollback + chunk).slice(-SCROLLBACK_LIMIT);
     if (!runtime.log) return;
@@ -235,7 +313,13 @@ export class TerminalService implements OnModuleInit {
   }
 
   /** Fill in the inventory fields the terminal header shows. */
-  private deviceInfo(deviceId: string): { name: string; branchName: string; ip: string; port: number; protocol: 'ssh' | 'telnet'; username: string; password: string; hostKey: { algorithm: string; base64: string } | null; title: string } {
+  private deviceInfo(deviceId: string, manual = false): {
+    name: string; branchName: string; ip: string; port: number; protocol: 'ssh' | 'telnet';
+    username: string; password: string; hostKey: { algorithm: string; base64: string } | null;
+    title: string;
+    /** No stored login is used: the operator types it (telnet only). */
+    manual?: boolean;
+  } {
     const device = this.db.connection
       .prepare(
         `SELECT d.id, d.name, d.management_ip, d.device_type, b.name AS branch_name
@@ -255,6 +339,28 @@ export class TerminalService implements OnModuleInit {
      * transport hands the account to ssh2 — so only that combination is refused.
      */
     const protocol = normaliseProtocol((credentials as { protocol?: string } | undefined)?.protocol);
+    /**
+     * A manual login needs nothing stored.
+     *
+     * The operator types it, so refusing to open the screen because no credential is saved
+     * would be the dead end this path exists to remove — it is the way back in when the saved
+     * password is wrong, the account is unknown, or the vty has just been reconfigured.
+     */
+    if (manual) {
+      if (!device.management_ip) throw new BadRequestException('This switch has no management address in the inventory.');
+      return {
+        name: device.name,
+        branchName: device.branch_name,
+        ip: device.management_ip,
+        port: credentials?.ssh_port ?? DEFAULT_PORTS.telnet,
+        protocol: normaliseProtocol((credentials as { protocol?: string } | undefined)?.protocol) ?? protocol,
+        username: credentials?.username ?? '',
+        password: '',
+        hostKey: null,
+        title: `${device.name} (${device.management_ip})`,
+        manual: true,
+      };
+    }
     if (!credentials || (!credentials.username && protocol !== 'telnet')) {
       throw new BadRequestException(
         protocol === 'telnet'
@@ -290,8 +396,21 @@ export class TerminalService implements OnModuleInit {
     clientIp: string,
     columns: number,
     rows: number,
+    manual = false,
   ): Promise<Runtime> {
-    const target = this.deviceInfo(deviceId);
+    const target = this.deviceInfo(deviceId, manual === true);
+    /**
+     * A hand-typed login is a telnet idea only.
+     *
+     * SSH hands the account to the server during the protocol's own authentication, before any
+     * shell exists, so there is no prompt on this screen to type into. Saying that plainly beats
+     * opening a session that could never log in.
+     */
+    if (manual && target.protocol !== 'telnet') {
+      throw new BadRequestException(
+        'A hand-typed login needs telnet: SSH authenticates before the terminal exists. Use the saved credentials for this switch, or switch its connection type to telnet.',
+      );
+    }
     const info: TerminalSessionInfo = {
       id: randomUUID(),
       kind: 'ssh',
@@ -339,7 +458,7 @@ export class TerminalService implements OnModuleInit {
       const telnetRecovery = target.protocol === 'telnet';
       let opened: { session: SshSession; bridge: NonNullable<Runtime['login']> } | null = null;
       if (telnetRecovery) {
-        opened = await this.openTelnetForTerminal(target, runtime);
+        opened = await this.openTelnetForTerminal(target, runtime, manual);
         session = opened.session;
         runtime.login = opened.bridge;
       } else {
@@ -414,7 +533,7 @@ export class TerminalService implements OnModuleInit {
         `INSERT INTO terminal_sessions (id, kind, device_id, title, protocol, host, port, actor_user_id, status, client_ip, log_path)
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
-      .run(info.id, 'ssh', deviceId, info.title, 'ssh', target.ip, target.port, actor.id, 'open', clientIp, logPath);
+      .run(info.id, 'ssh', deviceId, info.title, target.protocol, target.ip, target.port, actor.id, 'open', clientIp, logPath);
     this.audit(actor.id, 'terminal.opened', info.id, { kind: 'ssh', deviceId, clientIp });
 
     this.register(runtime);
@@ -446,6 +565,7 @@ export class TerminalService implements OnModuleInit {
   private async openTelnetForTerminal(
     target: { ip: string; port: number; username: string; password: string; hostKey: { algorithm: string; base64: string } | null },
     runtime: Runtime,
+    manual = false,
   ): Promise<{
     session: SshSession;
     bridge: NonNullable<Runtime['login']>;
@@ -464,7 +584,13 @@ export class TerminalService implements OnModuleInit {
        * operator; on a `login local` vty it waits at `Username:` and the bridge below supplies
        * the answer from the keyboard.
        */
-      { allowFirstUse: true, recoveredCredentials: true, readyTimeoutMs: 120_000 },
+      manual
+        ? /**
+           * A manual login: no handshake at all. The session resolves on connect and every prompt
+           * — `Username:`, `Password:`, `enable` — is answered by the operator's keyboard.
+           */
+          { allowFirstUse: true, readyTimeoutMs: 120_000, manualLogin: true }
+        : { allowFirstUse: true, recoveredCredentials: true, readyTimeoutMs: 120_000 },
     );
     const session = opened.session;
     const channel = await session.shell(120, 32);
@@ -480,6 +606,8 @@ export class TerminalService implements OnModuleInit {
       typed: '',
       username: '',
       done: false,
+      /** The console does not drive this one; `input()` writes straight to the device. */
+      manual,
       session: session as NonNullable<Runtime['login']>['session'],
     };
     /**
@@ -703,7 +831,15 @@ export class TerminalService implements OnModuleInit {
   async create(
     actor: { id: string; username: string },
     clientIp: string,
-    input: { kind: TerminalKind; deviceId?: string; shell?: ShellName; columns?: number; rows?: number },
+    input: {
+      kind: TerminalKind;
+      deviceId?: string;
+      shell?: ShellName;
+      columns?: number;
+      rows?: number;
+      /** Telnet only: the operator types the whole login instead of the console using stored ones. */
+      manual?: boolean;
+    },
   ): Promise<TerminalSessionInfo> {
     const columns = Number(input.columns ?? 120);
     const rows = Number(input.rows ?? 32);
@@ -712,7 +848,7 @@ export class TerminalService implements OnModuleInit {
 
     const runtime =
       input.kind === 'ssh'
-        ? await this.openSsh(String(input.deviceId ?? ''), actor, clientIp, safeColumns, safeRows)
+        ? await this.openSsh(String(input.deviceId ?? ''), actor, clientIp, safeColumns, safeRows, input.manual === true)
         : this.openLocal(actor, clientIp, (input.shell ?? 'powershell') as ShellName, safeColumns, safeRows);
     return runtime.info;
   }
@@ -815,6 +951,18 @@ export class TerminalService implements OnModuleInit {
        * screen shows exactly what was typed.
        */
       const login = runtime.login;
+      if (login && !login.done && login.manual) {
+        this.noteTypedCommand(runtime, bounded);
+        /**
+         * Hand-typed login: every byte is the operator's.
+         *
+         * This is the path where the username, the password and `enable` are typed by a person,
+         * so nothing is buffered, nothing is held back, and the console's own login machine takes
+         * no part. What the device answers is exactly what they would see over telnet.
+         */
+        runtime.channel?.write(bounded);
+        return;
+      }
       if (login && !login.done) {
         /**
          * Only the account is typed on the wire.
@@ -894,7 +1042,16 @@ export class TerminalService implements OnModuleInit {
      * known, so the session is marked done and the read proceeds. An incomplete login is refused
      * with the step it is stuck on, instead of typing `show version` into a password prompt.
      */
-    if (runtime.login && !runtime.login.done) {
+    /**
+     * A hand-typed login is not the console's to judge.
+     *
+     * `loginSettled()` is false for a manual session by definition — the handshake never ran —
+     * so the guard below would refuse every read on the one screen that exists to make the read
+     * possible. What the switch answers is the evidence there: a prompt it refuses commands at
+     * produces a read that reports every command as refused, and nothing is claimed.
+     */
+    const manualLogin = (runtime.login?.session as { manual?: boolean } | undefined)?.manual === true;
+    if (runtime.login && !runtime.login.done && !manualLogin) {
       const settled = runtime.login.session.loginSettled?.() ?? false;
       if (!settled) {
         /**
@@ -914,6 +1071,7 @@ export class TerminalService implements OnModuleInit {
       runtime.login.done = true;
       runtime.login.username = runtime.login.session.loginUsername ?? '';
     }
+    if (runtime.login && manualLogin) runtime.login.done = true;
     return {
       deviceId: runtime.info.deviceId,
       deviceName: runtime.info.deviceName,

@@ -69,6 +69,14 @@ export type SshShellChannel = {
   onData(handler: (chunk: string) => void): void;
   onClose(handler: (reason: string) => void): void;
   close(): void;
+  /**
+   * The tail of what the device has already printed.
+   *
+   * A read taken over the operator's own session has to know where the screen is — which prompt
+   * is showing, and what was already said before the command — and the session's history is the
+   * only place that is written down. Bounded, so a long session cannot grow it without limit.
+   */
+  recent(): string;
 };
 
 export class SshError extends Error {
@@ -309,9 +317,6 @@ function openShell(client: Client, columns: number, rows: number): Promise<SshSh
        * channel behave the way a caller expects.
        */
       let buffered = '';
-      const replay = (handler: (chunk: string) => void) => {
-        if (buffered) handler(buffered);
-      };
       const push = (text: string) => {
         // Bounded: a session that prints a megabyte must not grow the buffer.
         buffered = (buffered + text).slice(-64 * 1024);
@@ -327,11 +332,23 @@ function openShell(client: Client, columns: number, rows: number): Promise<SshSh
         resize: (nextColumns, nextRows) => stream.setWindow(nextRows, nextColumns, 0, 0),
         onData: (handler) => {
           dataHandlers.push(handler);
-          // Hand over what already arrived, then keep streaming.
-          queueMicrotask(() => replay(handler));
+          /**
+           * Hand over what had already arrived, then keep streaming — and only that.
+           *
+           * The snapshot is taken when the handler is attached, not when the replay runs: a chunk
+           * that arrives in between is delivered live, and replaying it as well would hand the
+           * same bytes over twice. A reader that counts characters to tell history from live
+           * output (a read over the operator's own session does) depends on that boundary.
+           */
+          const snapshot = buffered;
+          queueMicrotask(() => {
+            if (snapshot) handler(snapshot);
+          });
         },
         onClose: (handler) => closeHandlers.push(handler),
         close: () => stream.close(),
+        /** What has already arrived, for a caller that needs the screen rather than a stream. */
+        recent: () => buffered,
       });
     });
   });
@@ -408,13 +425,31 @@ export async function runInShell(
     };
     const timer = setTimeout(() => finish(), timeoutMs);
     channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
+    /**
+     * The screen before this command, skipped.
+     *
+     * A channel replays what the device already printed, so a handler attached after the banner
+     * still sees the prompt. That replay is history, and history must not be read as this
+     * command's answer: on a session the operator logged in by hand, the screen holds the same
+     * command typed earlier, and matching *that* echo returned the whole tail of their session —
+     * earlier refusals included — as this command's output. Everything already on the screen
+     * when the command is sent is therefore dropped, and the wait starts at the command itself.
+     */
+    let history = channel.recent().length;
     channel.onData((chunk) => {
+      let text = chunk;
+      if (history > 0) {
+        const skip = Math.min(history, text.length);
+        history -= skip;
+        text = text.slice(skip);
+        if (!text) return;
+      }
       // The prompt left over from the previous command (or from connecting) is not
       // the answer. Only a prompt that arrives *after* the command is written ends
       // the wait; treating the old one as the end would return the previous
       // command's output, which is worse than a timeout because it looks correct.
       if (!echoed) {
-        primed += chunk;
+        primed += text;
         /**
          * The echo arrives as the command followed by CR/LF, and it is matched
          * anywhere in the buffer — not only as a suffix.
@@ -425,7 +460,17 @@ export async function runInShell(
          * Text after the echo belongs to this command's answer and is kept.
          */
         const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const echo = new RegExp(escaped + '[\\s]*').exec(primed);
+        /**
+         * The **last** echo of the command, not the first.
+         *
+         * Reported: a read on a session the operator had logged in by hand collected nothing.
+         * They had already typed the very command the read sends, so the screen held an echo of
+         * it from their own typing; matching the first occurrence put this answer's start at
+         * that old line, and the read returned the whole tail of their session — earlier
+         * refusals, permissions and prompts included — instead of this command's answer. The
+         * command just sent is the newest thing on the screen, so its echo is the last one.
+         */
+        const echo = lastMatch(new RegExp(escaped + '[\\s]*', 'g'), primed);
         if (!echo) {
           // A pager left over from an earlier command still has to be advanced, or
           // the echo of this command lands inside it and is never seen.
@@ -438,12 +483,31 @@ export async function runInShell(
         output = primed.slice(echo.index + echo[0].length);
         if (!output.trim()) return;
       }
-      output += chunk;
+      output += text;
       answerPager(output);
       if (prompt.test(output) && output.trim().length > 0) finish();
     });
     channel.write(command + '\r');
   });
+}
+
+/**
+ * The last match of a repeated pattern, with the shape `exec` would have returned.
+ *
+ * A screen is a history, and the same command can appear in it more than once — a session the
+ * operator logs in by hand re-uses the names the read sends. Finding the last echo is what makes
+ * "everything after the echo" mean *this* command's answer.
+ */
+function lastMatch(pattern: RegExp, text: string): RegExpExecArray | null {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const all = new RegExp(pattern.source, flags);
+  let found: RegExpExecArray | null = null;
+  for (let match = all.exec(text); match; match = all.exec(text)) {
+    found = match;
+    // A zero-length match would loop forever otherwise.
+    if (match[0] === '') all.lastIndex += 1;
+  }
+  return found;
 }
 
 /**

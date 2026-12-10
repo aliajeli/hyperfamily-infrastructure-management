@@ -5,6 +5,7 @@ import {
   IconCheck,
   IconCircleDot,
   IconDeviceAnalytics,
+  IconKeyboard,
   IconLoader2,
   IconNetwork,
   IconPlugConnected,
@@ -271,13 +272,29 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
    * the bottom, so a session started here is opened quietly and the operator is
    * taken to it.
    */
-  const openTerminal = async () => {
+  const openTerminal = async (manual = false) => {
     if (!detail) return;
-    setBusy('terminal');
-    const pane = await terminal.openSwitchSession(deviceId, { silent: true });
+    setBusy(manual ? 'terminal-manual' : 'terminal');
+    /**
+     * A hand-typed login is a telnet idea: SSH authenticates before a shell exists, so there is
+     * no prompt on this screen to type into. Say that instead of opening a session that could
+     * never log in.
+     */
+    if (manual && detail.connection.protocol !== 'telnet') {
+      setBusy('');
+      setError(
+        'A hand-typed login needs telnet: SSH authenticates before the terminal exists. Switch this device\'s connection type to telnet in Settings, or use the saved credentials.',
+      );
+      return;
+    }
+    const pane = await terminal.openSwitchSession(deviceId, { silent: true, manual });
     setBusy('');
     if (pane) {
-      notify(`Session opened for ${detail.device.name}. It is on the Terminal page.`);
+      notify(
+        manual
+          ? `Session opened for ${detail.device.name}: type the username, the password and enable, then press Read switch in the terminal.`
+          : `Session opened for ${detail.device.name}. It is on the Terminal page.`,
+      );
       navigate({ page: 'Terminal' });
     }
   };
@@ -363,9 +380,37 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="outline" onClick={() => void probe()} disabled={busy === 'probe' || !detail.connection.username}>
+          {/*
+            The probe needs a login, not a username: a telnet vty with only a password is a valid
+            device (that is what `password …` means), and it used to leave Refresh disabled with no
+            explanation. Only a device with nothing stored is unreadable.
+          */}
+          <Button size="sm" variant="outline" onClick={() => void probe()} disabled={busy === 'probe' || !detail.connection.hasPassword}>
             {busy === 'probe' ? <IconLoader2 className="size-4 animate-spin" /> : <IconRefresh className="size-4" />}
             Refresh
+          </Button>
+          {/*
+            Two ways in, because they answer two different situations. "Open terminal" uses the
+            stored credentials, which is what an operator wants once they are known to be right.
+            "Log in by hand" opens the switch with the console taking no part in the login: the
+            username, the password and `enable` are typed on the screen, and *Read switch* then
+            collects everything from that same session — which is the requirement, and the only
+            way in when the stored password is wrong, the account is unknown, or the vty has just
+            been reconfigured.
+          */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void openTerminal(true)}
+            disabled={busy === 'terminal-manual' || detail.connection.protocol !== 'telnet'}
+            title={
+              detail.connection.protocol === 'telnet'
+                ? 'Open a terminal and log in by hand: type the username, the password and enable, then read the switch'
+                : 'A hand-typed login needs telnet — SSH authenticates before the terminal exists'
+            }
+          >
+            {busy === 'terminal-manual' ? <IconLoader2 className="size-4 animate-spin" /> : <IconKeyboard className="size-4" />}
+            Log in by hand
           </Button>
           <Button size="sm" onClick={() => void openTerminal()} disabled={busy === 'terminal' || !detail.connection.hasPassword}>
             {busy === 'terminal' ? <IconLoader2 className="size-4 animate-spin" /> : <IconTerminal2 className="size-4" />}
@@ -380,7 +425,13 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         </div>
       )}
 
-      {!detail.connection.username && (
+      {/*
+        A warning only where it is one. A telnet switch may legitimately have no account stored — a
+        `password …` vty takes none — and an empty account on telnet is exactly the situation
+        "Log in by hand" exists for, so telling the operator it "cannot be read" would be wrong twice
+        over.
+      */}
+      {!detail.connection.username && detail.connection.protocol !== 'telnet' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
           <span>
             This switch has no SSH credentials, so it cannot be read or managed. Register the connection details in
@@ -1111,21 +1162,16 @@ function SettingsTab({
   const [connectionTest, setConnectionTest] = useState<ConnectionTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
-  // SNMP and FTP live on the device, not in this app, so they are recorded here
-  // to be editable later rather than retyped for every discovery.
-  const [services, setServices] = useState<SwitchServices | null>(null);
-  const [snmpCommunity, setSnmpCommunity] = useState('');
-  const [snmpPort, setSnmpPort] = useState('161');
   /**
-   * How the addresses are found while reading the device.
+   * The FTP account lives on the device, not in this app, so it is recorded here to be editable
+   * later rather than retyped for every transfer.
    *
-   * The read collects the IP addresses for the ports by itself; this only says where
-   * they come from. `snmp` reads the switch's own ARP table (no broadcast, sees every
-   * routed VLAN); `arp` sweeps the subnet from this machine and works without SNMP.
+   * SNMP used to sit next to it — community, port, and an "address method" that chose between
+   * SNMP and a subnet sweep. It was removed on request (*if it is not needed at all, remove it*):
+   * the console reads the switch's own ARP table in the same session as the ports, so nothing in
+   * this application needs a community string or UDP/161 any more.
    */
-  const [ipMethod, setIpMethod] = useState<'arp' | 'snmp'>('snmp');
-  const [ipSubnet, setIpSubnet] = useState('');
-  const [ipTargets, setIpTargets] = useState<string[]>([]);
+  const [services, setServices] = useState<SwitchServices | null>(null);
   const [ftpUsername, setFtpUsername] = useState('');
   const [ftpPassword, setFtpPassword] = useState('');
   const [ftpPort, setFtpPort] = useState('21');
@@ -1135,38 +1181,24 @@ function SettingsTab({
       .services(deviceId)
       .then((loaded) => {
         setServices(loaded);
-        setSnmpPort(String(loaded.snmp.port));
         setFtpUsername(loaded.ftp.username);
         setFtpPort(String(loaded.ftp.port));
       })
       .catch(() => setServices(null));
-    void api.ipBindings
-      .settings(deviceId)
-      .then((loaded) => {
-        setIpMethod(loaded.method);
-        setIpSubnet(loaded.subnet || loaded.localSubnets[0] || '');
-        setIpTargets(loaded.localSubnets);
-      })
-      .catch(() => setIpTargets([]));
   }, [deviceId]);
 
-  const saveServices = async (clear?: 'snmp' | 'ftp') => {
+  const saveServices = async (clear?: 'ftp') => {
     setBusy('services');
     setError('');
     try {
       const saved = await api.switchManager.saveServices(deviceId, {
-        ...(clear === 'snmp' ? { clearSnmp: true } : snmpCommunity.trim() ? { snmpCommunity: snmpCommunity.trim() } : {}),
         ...(clear === 'ftp' ? { clearFtpPassword: true } : ftpPassword ? { ftpPassword } : {}),
-        snmpPort: Number(snmpPort),
         ftpUsername,
         ftpPort: Number(ftpPort),
       });
       setServices(saved);
-      setSnmpCommunity('');
       setFtpPassword('');
-      // The address method belongs with the community it depends on.
-      await api.ipBindings.saveSettings(deviceId, { method: ipMethod, subnet: ipSubnet.trim() });
-      notify('SNMP and FTP settings saved. Secrets are stored encrypted and never shown again.');
+      notify('FTP settings saved. The password is stored encrypted and never shown again.');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The service settings could not be saved.');
     } finally {
@@ -1578,37 +1610,16 @@ function SettingsTab({
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-1.5">
-              <IconServer className="size-4 text-primary" /> SNMP and FTP
+              <IconServer className="size-4 text-primary" /> FTP account
             </CardTitle>
             <CardDescription>
-              What is configured on the device itself. Saving here records it for this application only — nothing is
-              written to the switch.
+              The account saved on the device itself (<span className="font-mono">ip ftp username</span>). Saving here
+              records it for this application only — nothing is written to the switch.
             </CardDescription>
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 pt-0">
           <div className="grid grid-cols-2 gap-2">
-            <div className="col-span-2 flex flex-col gap-1">
-              <Label className="text-[11px]">
-                SNMP community {services?.snmp.hasCommunity && <span className="text-success">(stored)</span>}
-              </Label>
-              <Input
-                type="password"
-                value={snmpCommunity}
-                onChange={(event) => setSnmpCommunity(event.target.value)}
-                placeholder={services?.snmp.hasCommunity ? 'leave blank to keep' : 'e.g. prtg'}
-                className="h-8 font-mono text-[11px]"
-                autoComplete="new-password"
-              />
-              <p className="text-[10px] text-muted-foreground">
-                The read-only community from <span className="font-mono">snmp-server community &lt;name&gt; ro</span>.
-                Port discovery uses it, so it does not have to be typed again.
-              </p>
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">SNMP port</Label>
-              <Input value={snmpPort} onChange={(event) => setSnmpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
-            </div>
             <div className="flex flex-col gap-1">
               <Label className="text-[11px]">FTP username</Label>
               <Input value={ftpUsername} onChange={(event) => setFtpUsername(event.target.value)} placeholder="from ip ftp username" className="h-8 text-[11px]" autoComplete="off" />
@@ -1630,61 +1641,18 @@ function SettingsTab({
               <Label className="text-[11px]">FTP port</Label>
               <Input value={ftpPort} onChange={(event) => setFtpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2">
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">IP address per port</Label>
-              <Select value={ipMethod} onValueChange={(value) => setIpMethod(value as 'arp' | 'snmp')}>
-                <SelectTrigger className="h-8 text-[11px]"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="snmp">Read the switch&apos;s ARP table (SNMP)</SelectItem>
-                  <SelectItem value="arp">Sweep the subnet from this machine (ARP)</SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="flex flex-col justify-end gap-1">
+              <p className="text-[10px] text-muted-foreground">
+                Addresses are collected by the read itself — the switch&apos;s own ARP table and the camera inventory.
+                No SNMP is used anywhere in this application.
+              </p>
             </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Subnet to sweep</Label>
-              <Input
-                value={ipSubnet}
-                onChange={(event) => setIpSubnet(event.target.value)}
-                placeholder="192.168.10.0/24"
-                disabled={ipMethod === 'snmp'}
-                className="h-8 font-mono text-[11px]"
-              />
-            </div>
-            <p className="col-span-2 text-[10px] text-muted-foreground">
-              Used by <span className="font-medium">Read device</span>, which collects the addresses and ties them to the
-              ports by itself. {ipMethod === 'snmp'
-                ? 'The switch must have an SNMP community saved above; a layer-2-only switch has no ARP table, so the sweep is the alternative.'
-                : 'Pings every address in the subnet and reads this machine&apos;s ARP cache; works without SNMP, but only for the subnet this machine is on.'}
-              {ipTargets.length > 0 && ipMethod === 'arp' && (
-                <>
-                  {' '}This machine is on{' '}
-                  {ipTargets.map((subnet) => (
-                    <button
-                      key={subnet}
-                      type="button"
-                      className="mr-1 underline decoration-dotted"
-                      onClick={() => setIpSubnet(subnet)}
-                    >
-                      {subnet}
-                    </button>
-                  ))}
-                </>
-              )}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" onClick={() => void saveServices()} disabled={busy === 'services'}>
               {busy === 'services' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save
             </Button>
-            {services?.snmp.hasCommunity && (
-              <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-destructive" onClick={() => void saveServices('snmp')} disabled={busy === 'services'}>
-                Clear community
-              </Button>
-            )}
             {services?.ftp.hasPassword && (
               <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-destructive" onClick={() => void saveServices('ftp')} disabled={busy === 'services'}>
                 Clear FTP password

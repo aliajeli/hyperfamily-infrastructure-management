@@ -50,6 +50,15 @@ function startTelnetSwitch(options = {}) {
      */
     const linePasswordOnly = options.linePasswordOnly === true;
     /**
+     * A release whose port table is called something the adapter does not list.
+     *
+     * Reported need: log in by hand, press one button, and have the console collect everything.
+     * A read still has to *name* a command, and the honest case where the operator's own typing
+     * is the only clue to the right name is a release whose table has a non-IOS name. This
+     * option reproduces it, so the "use what the operator typed" path is proven end to end.
+     */
+    const oddPortTable = options.oddPortTable === true;
+    /**
      * A device whose vty asks a TACACS+/RADIUS server before it looks at the local account.
      *
      * Reported with a real configuration: `aaa authentication login telnet group tacacs+
@@ -219,6 +228,18 @@ function startTelnetSwitch(options = {}) {
        * `% Invalid input` and only knows the hyphenated form. `options.legacyMacTable`
        * reproduces it, so the client's candidate list is proven against the wire.
        */
+      if (oddPortTable && line === 'show interfaces status') {
+        socket.write("% Invalid input detected at '^' marker.\r\n");
+        prompt();
+        return;
+      }
+      if (oddPortTable && line === 'show port-status') {
+        socket.write('\r\nPort      Name               Status       Vlan       Duplex  Speed Type\r\n');
+        socket.write('Fa0/1                        connected    10         a-full  a-100 10/100BaseTX\r\n');
+        socket.write('Fa0/2                        notconnect   10           auto   auto 10/100BaseTX\r\n');
+        prompt();
+        return;
+      }
       if (options.legacyMacTable && line === 'show mac address-table') {
         socket.write("% Invalid input detected at '^' marker.\r\n");
         prompt();

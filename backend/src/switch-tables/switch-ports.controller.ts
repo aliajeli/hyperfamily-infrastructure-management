@@ -4,9 +4,6 @@ import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
 import { SWITCH_PORT_FIELDS, SwitchPortsService } from './switch-ports.service';
 
-/** Discovery takes a community string, which must never be persisted in a log. */
-const DISCOVERY_FIELDS = ['community', 'port'] as const;
-
 @Controller('api/v1/devices/:deviceId/ports')
 @UseGuards(SessionGuard)
 export class SwitchPortsController {
@@ -36,9 +33,14 @@ export class SwitchPortsController {
     return this.ports.remove(deviceId, portId, this.actor(req));
   }
 
-  /** Ask the switch itself which ports exist, over SNMP. */
+  /**
+   * Kept so an older client gets an explanation instead of a 404.
+   *
+   * Reported: *if SNMP is not needed at all, remove it.* It was removed — the ports come from the
+   * switch's own CLI in the terminal session, so this answers with where they come from now.
+   */
   @Post('discover')
-  discover(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() req: Request) {
-    return this.ports.discover(deviceId, parseInputObject(body, DISCOVERY_FIELDS), this.actor(req));
+  discover(@Param('deviceId') deviceId: string) {
+    return this.ports.discover(deviceId);
   }
 }
