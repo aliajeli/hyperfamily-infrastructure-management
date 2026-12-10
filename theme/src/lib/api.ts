@@ -117,7 +117,8 @@ export type SwitchPort = {
   vlan_id: number | null;
   ip_address: string;
   details: string;
-  source: 'manual' | 'snmp';
+  /** `manual` was typed in the console; `device` (or an older `snmp` row) came from the switch. */
+  source: 'manual' | 'device' | 'snmp';
   updated_at: string;
 };
 
@@ -130,7 +131,7 @@ export type SwitchPort = {
  * if the switch had learned it.
  *
  *   arp    - the switch's own ARP table, read over the console with the ports
- *   snmp   - the switch's ipNetToMedia table, over SNMP
+ *   snmp   - a row written by an older version, when SNMP was still used
  *   sweep  - this machine pinged the subnet and read its own ARP cache
  *   camera - the camera/NVR inventory (the address is certain, the port is inferred)
  *   name   - matched to a port by the name on the patch panel
@@ -160,7 +161,12 @@ export type IpBinding = {
   lastSeenAt: string;
 };
 
-/** The stored IP-per-port choice for a switch: sweep the subnet, or read SNMP. */
+/**
+ * The stored address settings for a switch.
+ *
+ * `method` is always `arp` now: the console reads the switch's own ARP table, and the sweep is
+ * the fallback for a switch that has none. A stored `snmp` is a leftover from a removed feature.
+ */
 export type IpBindingSettings = {
   deviceId: string;
   method: 'arp' | 'snmp';
@@ -168,6 +174,7 @@ export type IpBindingSettings = {
   lastRunAt: string;
   lastMethod: string;
   lastMessage: string;
+  /** Always false: SNMP was removed, so there is no community to report. */
   hasSnmpCommunity: boolean;
   localSubnets: string[];
 };
@@ -536,7 +543,15 @@ export type SwitchSnapshot = {
 };
 
 export type SwitchServices = {
-  snmp: { hasCommunity: boolean; port: number };
+  /**
+   * No SNMP.
+   *
+   * Reported: *if SNMP is not needed at all, remove it.* It was removed — the port table and the
+   * address table both come from the console session — so the only thing an older build's field
+   * can be is absent. Kept in the type as a fixed `false` so a screen cannot be written that
+   * expects a community to configure.
+   */
+  snmp: { supported: false };
   ftp: { username: string; hasPassword: boolean; port: number };
   updatedAt: string;
 };
@@ -862,10 +877,16 @@ export const api = {
         `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/${encodeURIComponent(portId)}`,
         json('DELETE'),
       ),
-    discover: (deviceId: string, community: string, port?: number) =>
+    /**
+     * Removed with SNMP.
+     *
+     * The port table is read from the switch's own CLI by a read, so this route only answers
+     * with where the ports come from now; it is kept typed so nothing else breaks on it.
+     */
+    discover: (deviceId: string) =>
       request<PortDiscovery>(
         `/api/v1/devices/${encodeURIComponent(deviceId)}/ports/discover`,
-        json('POST', { community, ...(port ? { port } : {}) }),
+        json('POST', {}),
       ),
   },
   /**
@@ -1072,7 +1093,11 @@ export const api = {
   },
   terminal: {
     sessions: () => request<TerminalSession[]>('/api/v1/terminal/sessions'),
-    create: (input: { kind: 'local' | 'ssh'; deviceId?: string; shell?: string; columns?: number; rows?: number }) =>
+    /**
+     * `manual` opens a telnet switch without the console logging in: the operator types the
+     * username, the password and `enable` on the screen, and every keystroke goes to the device.
+     */
+    create: (input: { kind: 'local' | 'ssh'; deviceId?: string; shell?: string; columns?: number; rows?: number; manual?: boolean }) =>
       request<TerminalSession>('/api/v1/terminal/sessions', json('POST', input)),
     close: (id: string) => request<{ success: boolean }>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}`, json('DELETE')),
     /** The websocket URL for a session; the session cookie travels with it. */

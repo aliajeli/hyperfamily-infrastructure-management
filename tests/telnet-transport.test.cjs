@@ -678,3 +678,69 @@ test('telnet: a recovery login whose stored password is refused says why, and st
     await device.close();
   }
 });
+
+/**
+ * A session the console does not log in to at all.
+ *
+ * Reported requirement: open the switch, type the username, the password and `enable`, then
+ * collect everything from that session. The stored credential is not used and no prompt is
+ * answered by the client — what the device sees is exactly what the operator typed, and the
+ * session exists before the device's first prompt arrives.
+ */
+test('telnet: a manual session opens before the login and leaves every prompt to the operator', async () => {
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const started = Date.now();
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      // Nothing stored, and nothing is sent from here either.
+      username: '',
+      password: '',
+      readyTimeoutMs: 15000,
+      manualLogin: true,
+    });
+    assert.equal(session.manual, true);
+    // Open immediately: nothing waits for a login this client is not performing.
+    assert.ok(Date.now() - started < 2_000, 'a manual session must not wait for a login');
+    const channel = await session.shell(120, 32);
+    for (const line of ['admin\r\n', 'switch-pass\r\n', 'enable\r\n', 'enable-secret\r\n']) {
+      channel.write(line);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    // The device received the operator's four lines, in order, and nothing else from the client.
+    assert.deepEqual(device.state.input, ['admin', 'switch-pass', 'enable', 'enable-secret']);
+    assert.equal(device.state.privileged, true);
+    session.close();
+  } finally {
+    await device.close();
+  }
+});
+
+test('telnet: a manual session over a device that refuses the login stays a plain telnet client', async () => {
+  const device = await startTelnetSwitch();
+  const { openTelnetSession } = dist('telnet.client.js');
+  try {
+    const session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: '',
+      password: '',
+      readyTimeoutMs: 9000,
+      manualLogin: true,
+    });
+    const channel = await session.shell(120, 32);
+    channel.write('admin\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    channel.write('wrong-password\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // The device said so, and the screen still shows it: nothing was closed by the client and
+    // nothing was answered for the operator, which is what makes a retry possible.
+    assert.match(session.transcript(), /Login invalid|Authentication failed/i);
+    assert.equal(session.loginFailure(), '');
+    session.close();
+  } finally {
+    await device.close();
+  }
+});

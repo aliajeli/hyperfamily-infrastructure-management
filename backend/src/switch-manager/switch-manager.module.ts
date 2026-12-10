@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
-import { SnmpModule } from '../snmp/snmp.module';
+import { SwitchTablesModule } from '../switch-tables/switch-tables.module';
 import { CommandLibrarySeeder } from './command-library.seed';
 import { SwitchManagerController, TerminalController } from './switch-manager.controller';
 import { SwitchManagerService } from './switch-manager.service';
@@ -8,7 +8,7 @@ import { TerminalGateway } from './terminal.gateway';
 import { TerminalService } from './terminal.service';
 
 @Module({
-  imports: [AuthModule, SnmpModule],
+  imports: [AuthModule, SwitchTablesModule],
   controllers: [SwitchManagerController, TerminalController],
   providers: [SwitchManagerService, TerminalService, CommandLibrarySeeder, TerminalGateway],
   exports: [TerminalGateway, SwitchManagerService],

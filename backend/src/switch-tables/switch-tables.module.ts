@@ -11,4 +11,4 @@ import { SwitchPortsService } from './switch-ports.service';
   providers: [SwitchPortsService, SwitchIpBindingsService],
   exports: [SwitchIpBindingsService],
 })
-export class SnmpModule {}
+export class SwitchTablesModule {}

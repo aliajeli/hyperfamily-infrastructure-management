@@ -93,7 +93,7 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
   /**
    * The IP addresses resolved for this port.
    *
-   * The switch cannot supply these, but the console can: an IP-per-port run (SNMP's
+   * The switch cannot supply these, but the console can: the read supplies its ARP table
    * own ARP table, or a sweep of the subnet) ties each MAC it found to the port the
    * switch learned it on. Showing them here is the whole point of that feature — the
    * operator reads *what is plugged into port 7* in one place.
@@ -329,7 +329,7 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
                     ? 'camera inventory'
                     : binding.source === 'sweep'
                       ? 'sweep'
-                      : 'SNMP'}
+                      : 'the switch\'s ARP table'}
                 </span>
               </li>
             ))}

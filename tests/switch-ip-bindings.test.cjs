@@ -7,7 +7,7 @@
  * the operator chooses:
  *
  *   arp  - sweep the subnet from this machine, then read its ARP cache
- *   snmp - read the switch's own ipNetToMedia table
+ *   the switch's own ARP table, read by the console and handed to `ingest`
  *
  * These tests cover the pure parts (subnet arithmetic, ARP output parsing) and the
  * storage behaviour, because those are what decide whether the map shows a wrong
@@ -19,7 +19,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
-const { hostRange } = require('../backend-dist/snmp/switch-ip-bindings.service');
+const { hostRange } = require('../backend-dist/switch-tables/switch-ip-bindings.service');
 
 /* ------------------------------------------------------------ subnet maths */
 
@@ -57,7 +57,7 @@ test('a subnet that crosses an octet boundary still enumerates correctly', () =>
  * `parseArpTable` is exported from the compiled module only for the test: the parsing
  * is where a platform difference would silently produce a wrong address.
  */
-const { parseArpTable } = require('../backend-dist/snmp/switch-ip-bindings.service');
+const { parseArpTable } = require('../backend-dist/switch-tables/switch-ip-bindings.service');
 
 test('the ARP cache of a Linux machine is read, and neighbours without a MAC are skipped', () => {
   const output = [
@@ -132,11 +132,11 @@ function database() {
 }
 
 const createService = (connection) => {
-  const { SwitchIpBindingsService } = require('../backend-dist/snmp/switch-ip-bindings.service');
+  const { SwitchIpBindingsService } = require('../backend-dist/switch-tables/switch-ip-bindings.service');
   return new SwitchIpBindingsService({ connection });
 };
 
-test('the chosen method and subnet are stored on the switch, and survive a reload', () => {
+test('the subnet is stored on the switch and survives a reload', () => {
   const db = database();
   try {
     const service = createService(db.connection);
@@ -145,10 +145,9 @@ test('the chosen method and subnet are stored on the switch, and survive a reloa
     assert.equal(settings.method, 'arp');
     assert.equal(settings.subnet, '192.168.20.0/24');
 
-    service.saveSettings('switch-1', { method: 'snmp' });
-    const again = service.settings('switch-1');
-    assert.equal(again.method, 'snmp');
-    assert.equal(again.subnet, '192.168.20.0/24', 'changing the method keeps the subnet');
+    // SNMP was removed; a stored community's switch is still on the sweep.
+    service.saveSettings('switch-1', {});
+    assert.equal(service.settings('switch-1').subnet, '192.168.20.0/24', 'saving nothing keeps the subnet');
   } finally {
     db.cleanup();
   }
@@ -158,7 +157,9 @@ test('an invalid method or subnet is refused instead of being stored', () => {
   const db = database();
   try {
     const service = createService(db.connection);
-    assert.throws(() => service.saveSettings('switch-1', { method: 'magic' }), /arp or snmp/);
+    assert.throws(() => service.saveSettings('switch-1', { method: 'magic' }), /only address method/i);
+    // The SNMP method is gone, and asking for it says where addresses come from instead.
+    assert.throws(() => service.saveSettings('switch-1', { method: 'snmp' }), /only address method/i);
     assert.throws(() => service.saveSettings('switch-1', { subnet: 'not-a-subnet' }), /192\.168\.10\.0\/24/);
   } finally {
     db.cleanup();
@@ -204,13 +205,13 @@ test('an address is tied to a port through the MAC the switch learned there', ()
   }
 });
 
-test('the settings page reports that SNMP cannot be used without a community', () => {
+test('the settings page never offers SNMP, even on a switch that has a community stored', () => {
   const db = database();
   try {
     const service = createService(db.connection);
     assert.equal(service.settings('switch-1').hasSnmpCommunity, false);
-    // The ARP method is still offered: this is the switch the sweep exists for.
-    assert.equal(service.settings('switch-1').method, 'snmp', 'the default method is snmp');
+    const method = createService(db.connection).settings('switch-1').method;
+    assert.equal(method, 'arp', 'the console reads the switch\'s own ARP table; SNMP is not needed');
   } finally {
     db.cleanup();
   }

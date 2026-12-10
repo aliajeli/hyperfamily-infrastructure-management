@@ -43,8 +43,15 @@ export function sourceSuffix(source?: string): string {
       return ' · camera';
     case 'sweep':
       return ' · sweep';
+    /**
+     * A row written before SNMP was removed.
+     *
+     * Reported: *if SNMP is not needed at all, remove it.* New rows never carry this source, but
+     * an old one still has to be readable, and labelling it "SNMP" would suggest a feature that
+     * is still there. It is described by where the address came from — the switch.
+     */
     case 'snmp':
-      return ' · SNMP';
+      return ' · switch';
     case 'arp':
       return ' · ARP';
     default:

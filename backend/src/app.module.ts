@@ -12,7 +12,7 @@ import { BackupsModule } from './backups/backups.module';
 import { MonitoringModule } from './monitoring/monitoring.module';
 import { SystemModule } from './system/system.module';
 import { CamerasModule } from './cameras/cameras.module';
-import { SnmpModule } from './snmp/snmp.module';
+import { SwitchTablesModule } from './switch-tables/switch-tables.module';
 import { SwitchManagerModule } from './switch-manager/switch-manager.module';
 
 @Module({
@@ -25,7 +25,7 @@ import { SwitchManagerModule } from './switch-manager/switch-manager.module';
     MonitoringModule,
     SystemModule,
     CamerasModule,
-    SnmpModule,
+    SwitchTablesModule,
     SwitchManagerModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],

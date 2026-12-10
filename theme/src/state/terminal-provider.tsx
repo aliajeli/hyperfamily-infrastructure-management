@@ -40,7 +40,11 @@ export type TerminalState = {
    * switch pages use it, because a full-width terminal appearing over a port map
    * is not what clicking "Terminal" there should do.
    */
-  openSwitchSession: (deviceId: string, options?: { silent?: boolean }) => Promise<string | null>;
+  /**
+   * `manual` opens the switch with no login of its own: the operator types the username, the
+   * password and `enable` in the terminal, which is the way in when the stored ones are unknown.
+   */
+  openSwitchSession: (deviceId: string, options?: { silent?: boolean; manual?: boolean }) => Promise<string | null>;
   openLocalSession: (shell: 'powershell' | 'cmd' | 'bash') => Promise<string | null>;
   closeSession: (sessionId: string) => Promise<void>;
   reconnect: (sessionId: string) => void;
@@ -101,11 +105,17 @@ export function TerminalProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const openSwitchSession = useCallback(
-    async (deviceId: string, options?: { silent?: boolean }) => {
+    async (deviceId: string, options?: { silent?: boolean; manual?: boolean }) => {
       setBusy(true);
       setError('');
       try {
-        const session = await api.terminal.create({ kind: 'ssh', deviceId, columns: 120, rows: 30 });
+        const session = await api.terminal.create({
+          kind: 'ssh',
+          deviceId,
+          columns: 120,
+          rows: 30,
+          ...(options?.manual ? { manual: true } : {}),
+        });
         return addPane(session, !options?.silent);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'The session could not be opened.');

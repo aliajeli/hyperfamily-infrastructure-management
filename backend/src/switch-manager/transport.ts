@@ -30,6 +30,8 @@ export type CliSession = {
   loginFailure?: () => string;
   /** Telnet only: true while the login waits for the operator to type the account. */
   waitingForAccount?: () => boolean;
+  /** Telnet only: true when the console never drives this login. */
+  manual?: boolean;
   exec(command: string, timeoutMs?: number): Promise<ExecResult>;
   shell(columns: number, rows: number): Promise<SshShellChannel>;
   close(): void;
@@ -78,7 +80,13 @@ export function normaliseProtocol(value: unknown): 'ssh' | 'telnet' {
 
 export async function openTransport(
   target: StoredTransport,
-  options: { allowFirstUse?: boolean; readyTimeoutMs?: number; recoveredCredentials?: boolean } = {},
+  options: {
+    allowFirstUse?: boolean;
+    readyTimeoutMs?: number;
+    recoveredCredentials?: boolean;
+    /** Telnet only: the operator types the whole login (see `TelnetOptions.manualLogin`). */
+    manualLogin?: boolean;
+  } = {},
 ): Promise<OpenedTransport> {
   const protocol = normaliseProtocol(target.protocol);
   if (protocol === 'telnet') {
@@ -98,6 +106,7 @@ export async function openTransport(
        * stored is typed by hand, so the login must not be refused before it starts.
        */
       recoveredCredentials: options.recoveredCredentials,
+      manualLogin: options.manualLogin,
     });
     return {
       protocol,
@@ -130,6 +139,7 @@ export async function openTransport(
         loginSettled: () => session.loginSettled(),
         loginFailure: () => session.loginFailure(),
         waitingForAccount: () => session.waitingForAccount?.() ?? false,
+        manual: session.manual === true,
       },
     };
   }

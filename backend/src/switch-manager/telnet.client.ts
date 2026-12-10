@@ -66,6 +66,16 @@ export type TelnetOptions = {
    */
   recoveredCredentials?: boolean;
   /**
+   * A session the console does not try to log in on at all.
+   *
+   * Reported requirement: open the switch, type the username, the password and `enable`, and then
+   * collect everything from that same session. A device whose credentials are not stored — or not
+   * right — cannot be logged in by the console, and driving the handshake anyway would answer a
+   * prompt with the wrong thing and take the keyboard away from the operator. Here the stream is
+   * handed over as soon as it connects and every prompt is answered by what is typed.
+   */
+  manualLogin?: boolean;
+  /**
    * The privileged-mode secret.
    *
    * Supplied here — not by the caller after the session opens — because telnet has
@@ -117,6 +127,8 @@ export type TelnetSession = {
   loginSettled(): boolean;
   /** True while the login is waiting for the operator's account at `Username:`. */
   waitingForAccount(): boolean;
+  /** True when the console never drives this login; the operator types all of it. */
+  manual?: boolean;
   /** A reason the login could not proceed, when it already knows one. */
   loginFailure(): string;
 };
@@ -127,6 +139,8 @@ export type TelnetShellChannel = {
   onData(handler: (chunk: string) => void): void;
   onClose(handler: (reason: string) => void): void;
   close(): void;
+  /** The tail of what the device has already printed, for a read over this same session. */
+  recent(): string;
 };
 
 /** A CLI prompt: `Switch#`, `Switch>`, `CompNet>`, `<Switch>`. */
@@ -532,6 +546,14 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * never asked for. `noteTypedAccount()` resumes the handshake at the password step.
        */
       if (waitingForTypedAccount) return;
+      /**
+       * A manual session is the operator's.
+       *
+       * Nothing is sent from here: the login, `enable` and every command come from the keyboard,
+       * so an answer from the state machine would be a second answer to a prompt the operator is
+       * already typing at.
+       */
+      if (options.manualLogin) return;
 
       const tail = raw.slice(consumed);
       if (!tail.trim()) return;
@@ -664,7 +686,10 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
                 : ' The device never asked for a username — that is a vty with `password …` and `login`,' +
                   ' which ignores the username and checks only that one line password.') +
               ' The vty lines must accept telnet (`transport input telnet` or `all`), and their ' +
-              '`login` method decides which of the two shapes above applies.',
+              '`login` method decides which of the two shapes above applies. To get in regardless, ' +
+              'open the switch and press "Log in by hand": the username, the password and `enable` ' +
+              'are then typed in the terminal, and one press of "Read switch" collects everything ' +
+              'from that session.',
             'auth',
           ),
         );
@@ -912,6 +937,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       },
       loginSettled: () => loggedIn,
       /**
+       * A manual session is never "settled" by the console, and that is not a failure: the
+       * terminal does not put it through the login guard at all. Saying so here is what keeps a
+       * read on that session honest.
+       */
+      manual: options.manualLogin === true,
+      /**
        * True while the login is waiting for the operator to type the account.
        *
        * The terminal uses this to decide whether keystrokes belong on the wire: before the
@@ -935,6 +966,14 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         socket.destroy();
       },
     });
+
+    /**
+     * A manual session opens immediately.
+     *
+     * There is nothing to wait for: the device's first prompt is answered by the operator, so the
+     * screen has to exist before it arrives.
+     */
+    if (options.manualLogin) socket.once('connect', () => deliverForRecovery());
 
     socket.on('data', (chunk: Buffer) => push(filter(chunk)));
     socket.on('error', (error: NodeJS.ErrnoException) => {
@@ -994,6 +1033,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         socket.end();
         socket.destroy();
       },
+      recent,
     };
   }
 }

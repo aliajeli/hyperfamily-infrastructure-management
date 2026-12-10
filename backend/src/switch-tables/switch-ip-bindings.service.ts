@@ -11,9 +11,11 @@
  *  - `arp` — the console sweeps the subnet (ICMP, fire and forget) and reads its own
  *    ARP cache afterwards. Needs no SNMP at all, works on unmanaged switches, and is
  *    limited to the subnet of the machine running the console.
- *  - `snmp` — the switch's own `ipNetToMediaTable` (RFC 1213 `ipNetToMediaPhysAddress`)
- *    and `ipAdEntAddr` are read over SNMP. No sweep, no broadcast, and it sees every
- *    VLAN the switch routes — but it needs a community string and a layer-3 switch.
+ *  - the switch's own ARP table is read by the *console*, in the same session as the ports
+ *    (`show ip arp`), and handed to `ingest()`. No SNMP, no extra credential.
+ *
+ * SNMP used to be the third option and was removed on request: *if it is not needed at all,
+ * remove it.* It was not needed — the console already supplies the same table.
  *
  * Rows are kept when they age out so "last seen" can be shown instead of a port
  * silently losing its address. Nothing is invented: a MAC with no observation is
@@ -25,8 +27,17 @@ import { execFile } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
 import { openSecret } from '../cameras/camera-crypto';
 import { DatabaseService } from '../database/database.service';
-import { SNMP_OIDS, SnmpError, snmpGet, walkTable, type SnmpOptions, type SnmpValue } from './snmp.client';
 
+
+/**
+ * How addresses were found — no SNMP anywhere in it.
+ *
+ * Reported: *if SNMP is not needed at all, remove it.* It was not needed. The console already
+ * reads the switch's own `show ip arp` in the same session as the ports, so the only remaining
+ * method is a sweep of a subnet from this machine (`arp`) for a switch that has no ARP table.
+ * `snmp` is kept in the type so rows written by an older version still read back, and is never
+ * produced again.
+ */
 export type IpMethod = 'arp' | 'snmp';
 
 /**
@@ -90,13 +101,20 @@ export class SwitchIpBindingsService {
     const arpAvailable = process.platform !== 'win32' || true; // documented, not gated
     return {
       deviceId,
-      method: (row?.method === 'arp' ? 'arp' : 'snmp') as IpMethod,
+      /**
+       * Always `arp` from now on.
+       *
+       * The console's own read supplies the switch's ARP table, so a stored `snmp` choice is a
+       * leftover from a version that needed it — showing it would offer a method that no longer
+       * exists.
+       */
+      method: 'arp' as IpMethod,
       subnet: row?.subnet ?? '',
       lastRunAt: row?.lastRunAt ?? '',
       lastMethod: row?.lastMethod ?? '',
       lastMessage: row?.lastMessage ?? '',
-      /** Whether an SNMP community is stored: the snmp method cannot work without one. */
-      hasSnmpCommunity: Boolean(this.storedCommunity(deviceId)),
+      /** Kept in the payload so an older client does not break; nothing depends on it. */
+      hasSnmpCommunity: false,
       arpAvailable,
       /** The subnets this machine can sweep, offered as the default. */
       localSubnets: localSubnets(),
@@ -106,8 +124,10 @@ export class SwitchIpBindingsService {
   saveSettings(deviceId: string, input: Record<string, unknown>) {
     this.requireSwitch(deviceId);
     const method = input.method === undefined ? undefined : String(input.method);
-    if (method !== undefined && method !== 'arp' && method !== 'snmp') {
-      throw new BadRequestException('method must be arp or snmp.');
+    if (method !== undefined && method !== 'arp') {
+      throw new BadRequestException(
+        'The only address method is the subnet sweep: the switch\'s own ARP table is read by the console, without SNMP.',
+      );
     }
     const subnet = input.subnet === undefined ? undefined : String(input.subnet).trim();
     if (subnet !== undefined && subnet && !isCidr(subnet)) {
@@ -123,7 +143,7 @@ export class SwitchIpBindingsService {
       )
       .run(deviceId);
     if (method !== undefined) {
-      this.db.connection.prepare('UPDATE device_services SET ip_method = ? WHERE device_id = ?').run(method, deviceId);
+      this.db.connection.prepare('UPDATE device_services SET ip_method = ? WHERE device_id = ?').run('arp', deviceId);
     }
     if (subnet !== undefined) {
       this.db.connection.prepare('UPDATE device_services SET ip_subnet = ? WHERE device_id = ?').run(subnet, deviceId);
@@ -216,7 +236,7 @@ export class SwitchIpBindingsService {
     },
   ): { observed: number; matched: number; cameraMatches: number; message: string } {
     const now = new Date().toISOString();
-    const method: IpMethod = source.method ?? 'snmp';
+    const method: IpMethod = source.method === 'snmp' ? 'snmp' : 'arp';
     const portFor = new Map<string, { interfaceName: string; vlanId: number | null }>();
     for (const row of source.macs ?? []) {
       if (row.mac && row.interfaceName) portFor.set(row.mac.toLowerCase(), { interfaceName: row.interfaceName, vlanId: row.vlanId });
@@ -323,10 +343,15 @@ export class SwitchIpBindingsService {
           row.mac,
           row.ip,
           row.vlanId,
-          // The column holds where the pair came from: the switch's own table, the
-          // sweep, or the camera inventory. Keeping the camera rows separate is what
-          // stops them from overwriting a real observation.
-          row.source === 'camera' ? 'snmp' : method,
+          /**
+           * One row per address, whichever observation produced it.
+           *
+           * The *source* column is where it came from (the switch's own table, the sweep, the
+           * camera inventory); the method column is the run. Keeping the camera row on the same
+           * key as the switch's own pair is what lets the camera's name ride along with the
+           * address instead of becoming a second, label-only row for one device.
+           */
+          method,
           row.interfaceName,
           now,
           now,
@@ -428,59 +453,17 @@ export class SwitchIpBindingsService {
   async resolve(deviceId: string, input: Record<string, unknown>): Promise<IpResolution> {
     const device = this.requireSwitch(deviceId);
     const settings = this.settings(deviceId);
-    const method = (String(input.method ?? settings.method) === 'arp' ? 'arp' : 'snmp') as IpMethod;
+    const method: IpMethod = 'arp';
     const subnet = String(input.subnet ?? settings.subnet ?? '').trim();
 
     let observations: { mac: string; ip: string; vlanId: number | null; interfaceName: string }[] = [];
     let message = '';
     let subnets: string[] = [];
-    if (method === 'snmp') {
-      const community = this.storedCommunity(deviceId);
-      if (!community) {
-        throw new BadRequestException(
-          'The SNMP method needs the community string. Save it under SNMP and FTP in this switch\'s settings, or choose the ARP method.',
-        );
-      }
-      if (!isIpv4(device.management_ip)) {
-        throw new BadRequestException('The management address of this switch is not an IPv4 address.');
-      }
-      const options: SnmpOptions = {
-        host: device.management_ip,
-        community,
-        port: this.storedSnmpPort(deviceId) ?? 161,
-        timeoutMs: 4000,
-      };
-      try {
-        const rows = await walkTable([SNMP_OIDS.ipNetToMediaPhysAddress], { ...options, maxRows: 4096 });
-        for (const row of rows) {
-          // The value is the MAC (`PhysAddress`); the instance is
-          // `<ifIndex>.<a>.<b>.<c>.<d>`, which carries the interface and the address.
-          const mac = normaliseMac(row.value);
-          const instance = row.index ?? row.oid.slice(SNMP_OIDS.ipNetToMediaPhysAddress.length + 1);
-          const parts = instance.split('.').map(Number);
-          const address = parts.length >= 5 ? parts.slice(-4).join('.') : '';
-          if (!mac || !isIpv4(address)) continue;
-          observations.push({ mac, ip: address, vlanId: null, interfaceName: '' });
-        }
-        subnets = ['the switch\'s own ARP table'];
-        message = observations.length
-          ? `The switch reported ${observations.length} address${observations.length === 1 ? '' : 'es'}.`
-          : 'The switch answered but its ARP table is empty. Layer-2-only switches never fill it.';
-      } catch (error) {
-        if (error instanceof SnmpError) {
-          throw new BadGatewayException(
-            error.kind === 'authorization'
-              ? 'The switch rejected the SNMP community string.'
-              : `SNMP read failed: ${error.message}`,
-          );
-        }
-        throw new BadGatewayException('SNMP read failed: ' + (error as Error).message);
-      }
-    } else {
+    {
       const target = subnet || localSubnets()[0] || '';
       if (!target || !isCidr(target)) {
         throw new BadRequestException(
-          'The ARP method needs a subnet to sweep, for example 192.168.10.0/24. Pick one of the subnets this machine is on.',
+          'A subnet is needed to sweep, for example 192.168.10.0/24. Pick one of the subnets this machine is on.',
         );
       }
       subnets = [target];
@@ -495,9 +478,9 @@ export class SwitchIpBindingsService {
     /**
      * Tie each address to a port through the switch's own forwarding table.
      *
-     * This is the step that makes the answer useful: the sweep and the SNMP table both
-     * produce `MAC -> IP`, and `switch_mac_entries` holds `port -> MAC`. Neither alone
-     * can answer "which IP is on port 7".
+     * This is the step that makes the answer useful: the sweep and the switch's own ARP
+     * table both produce `MAC -> IP`, and `switch_mac_entries` holds `port -> MAC`. Neither
+     * alone can answer "which IP is on port 7".
      */
     const macRows = this.db.connection
       .prepare('SELECT mac, interface_name, vlan_id FROM switch_mac_entries WHERE device_id = ?')
@@ -537,7 +520,7 @@ export class SwitchIpBindingsService {
           port?.interfaceName ?? '',
           now,
           now,
-          method === 'arp' ? 'sweep' : 'snmp',
+          'sweep',
           '',
         );
       }
@@ -575,23 +558,6 @@ export class SwitchIpBindingsService {
     return device;
   }
 
-  private storedCommunity(deviceId: string): string {
-    const row = this.db.connection
-      .prepare(
-        'SELECT snmp_community_ciphertext AS c, snmp_community_iv AS iv, snmp_community_tag AS tag FROM device_services WHERE device_id = ?',
-      )
-      .get(deviceId) as { c: string; iv: string; tag: string } | undefined;
-    if (!row?.c) return '';
-    return openSecret({ ciphertext: row.c, iv: row.iv, tag: row.tag });
-  }
-
-  private storedSnmpPort(deviceId: string): number | null {
-    const row = this.db.connection
-      .prepare('SELECT snmp_port AS port FROM device_services WHERE device_id = ?')
-      .get(deviceId) as { port: number | null } | undefined;
-    const port = Number(row?.port ?? 0);
-    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
-  }
 }
 
 /* ------------------------------------------------------------------ network */
@@ -606,8 +572,8 @@ const isCidr = (value: string): boolean => {
   return Boolean(address) && isIpv4(address) && Number(bits) >= 8 && Number(bits) <= 32;
 };
 
-/** A MAC a MIB returned, normalised to aa:bb:cc:dd:ee:ff, or '' when it is not one. */
-function normaliseMac(value: SnmpValue['value']): string {
+/** A MAC a table returned, normalised to aa:bb:cc:dd:ee:ff, or '' when it is not one. */
+function normaliseMac(value: unknown): string {
   const hex = String(value ?? '')
     .trim()
     .toLowerCase()
@@ -617,7 +583,7 @@ function normaliseMac(value: SnmpValue['value']): string {
 }
 
 /** A leftover helper kept for the value shape some firmware uses. */
-function normaliseIp(value: SnmpValue['value']): string {
+function normaliseIp(value: unknown): string {
   const text = String(value ?? '').trim().toLowerCase();
   const hex = text.replace(/[^0-9a-f]/g, '');
   if (hex.length === 12) return hex.match(/.{2}/g)!.join(':');
