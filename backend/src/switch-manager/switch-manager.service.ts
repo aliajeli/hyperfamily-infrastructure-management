@@ -181,6 +181,9 @@ const SWITCH_VENDOR_IDS = [
   'auto', 'cisco_ios', 'cisco_iosxe', 'hp_comware', 'hp_procurve', 'aruba_os', 'mikrotik_routeros', 'generic',
 ] as const;
 
+/** How many addresses one port's cell carries; the rest are counted by `byInterface`. */
+const MACS_PER_PORT = 24;
+
 export const CREDENTIAL_FIELDS = [
   'username', 'password', 'protocol', 'sshPort', 'vendor', 'execMode', 'clearHostKey',
   'enableSecret', 'clearEnableSecret',
@@ -625,16 +628,24 @@ export class SwitchManagerService {
     };
   }
 
-  /* ------------------------------------------------------------------ FTP */
+  /* --------------------------------------------------------- device services */
 
+  /**
+   * The device_services row, which now holds only what a read itself uses.
+   *
+   * Reported: *the FTP account is not used either, so remove it.* It was not: this application
+   * reads a configuration and a firmware version over the console, and nothing transfers files
+   * over FTP. The account, its port and its password had no reader left, so nothing is offered,
+   * stored or returned any more — only the columns a read writes (`ip_method`,
+   * `learned_commands_json`, the last-run report) remain in the table, so a database written by an
+   * older version keeps working without a rebuild.
+   */
   private serviceRow(deviceId: string):
     | {
-        ftp_username: string;
-        ftp_password_ciphertext: string;
-        ftp_password_iv: string;
-        ftp_password_tag: string;
-        ftp_port: number;
-        updated_at: string;
+        ip_method: string;
+        ip_last_run_at: string;
+        ip_last_message: string;
+        learned_commands_json: string;
       }
     | undefined {
     return this.db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(deviceId) as
@@ -642,104 +653,30 @@ export class SwitchManagerService {
       | undefined;
   }
 
+  /**
+   * The device services settings, kept only so an older screen is answered rather than broken.
+   *
+   * Both settings that ever lived here are gone on request: SNMP (*if it is not needed at all,
+   * remove it*) and then the FTP account (*the FTP account is not used either, so remove it*).
+   * Neither had a reader — the port table, the forwarding table and the address table all come
+   * from the console session, and nothing transfers files over FTP — so the honest answer is that
+   * there is nothing to configure, stated as facts a screen can test.
+   */
   getServices(deviceId: string) {
     this.requireSwitch(deviceId);
-    const row = this.serviceRow(deviceId);
     return {
-      /**
-       * No SNMP.
-       *
-       * Reported: *if SNMP is not needed at all, remove it.* It was not needed — the address
-       * table comes from the switch's own ARP cache read over the console session, and the port
-       * table from that same session — so the community string, its port and its stored columns
-       * have no reader left. `false` is still reported so an older screen can be told plainly
-       * that there is nothing to configure, instead of being shown an empty field.
-       */
       snmp: { supported: false },
-      ftp: {
-        username: row?.ftp_username ?? '',
-        hasPassword: Boolean(row?.ftp_password_ciphertext),
-        port: row?.ftp_port ?? 21,
-      },
-      updatedAt: row?.updated_at ?? '',
+      ftp: { supported: false },
+      updatedAt: this.serviceRow(deviceId)?.ip_last_run_at ?? '',
     };
   }
 
-  /**
-   * Save the FTP account (a firmware upload or a config archive is pushed from here).
-   *
-   * A blank secret means "keep the stored one" so the form can be saved without retyping a
-   * password, and `clearFtpPassword` removes it. Values are validated against what a switch CLI
-   * accepts before they are sealed, because a username with a space is refused by the device and
-   * would only surface as a transfer that never starts.
-   */
-  saveServices(deviceId: string, input: Input, actorId: string) {
+  /** Saving a service setting that no longer exists is refused, with the reason. */
+  saveServices(deviceId: string, _input: Input, _actorId: string) {
     this.requireSwitch(deviceId);
-    const existing = this.serviceRow(deviceId);
-
-    const readPort = (value: unknown, fallback: number, field: string): number => {
-      if (value === undefined || value === null || value === '') return fallback;
-      const port = Number(value);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new BadRequestException(`${field} must be between 1 and 65535.`);
-      }
-      return port;
-    };
-
-    const ftpPort = readPort(input.ftpPort, existing?.ftp_port ?? 21, 'ftpPort');
-
-    const ftpUsername = input.ftpUsername === undefined ? existing?.ftp_username ?? '' : String(input.ftpUsername).trim();
-    if (ftpUsername.length > 120) throw new BadRequestException('ftpUsername is longer than 120 characters.');
-    if (ftpUsername && !/^[A-Za-z0-9._@\\-]+$/.test(ftpUsername)) {
-      throw new BadRequestException('ftpUsername contains characters a switch CLI would reject.');
-    }
-    const ftpPassword = typeof input.ftpPassword === 'string' ? input.ftpPassword : '';
-    if (ftpPassword.length > 256) throw new BadRequestException('ftpPassword is longer than 256 characters.');
-    const clearFtpPassword = input.clearFtpPassword === true;
-
-    const sealedFtp = ftpPassword ? sealSecret(ftpPassword) : null;
-    const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-
-    this.db.connection
-      .prepare(
-        `INSERT INTO device_services
-           (device_id, ftp_username, ftp_password_ciphertext, ftp_password_iv, ftp_password_tag, ftp_port, updated_at)
-         VALUES (@deviceId, @ftpUsername, @ftpCiphertext, @ftpIv, @ftpTag, @ftpPort, ${now})
-         ON CONFLICT(device_id) DO UPDATE SET
-           ftp_username = excluded.ftp_username,
-           ftp_password_ciphertext = CASE
-             WHEN @clearFtpPassword = 1 THEN ''
-             WHEN @ftpProvided = 1 THEN excluded.ftp_password_ciphertext
-             ELSE ftp_password_ciphertext END,
-           ftp_password_iv = CASE
-             WHEN @clearFtpPassword = 1 THEN ''
-             WHEN @ftpProvided = 1 THEN excluded.ftp_password_iv
-             ELSE ftp_password_iv END,
-           ftp_password_tag = CASE
-             WHEN @clearFtpPassword = 1 THEN ''
-             WHEN @ftpProvided = 1 THEN excluded.ftp_password_tag
-             ELSE ftp_password_tag END,
-           ftp_port = excluded.ftp_port,
-           updated_at = ${now}`,
-      )
-      .run({
-        deviceId,
-        ftpUsername,
-        ftpCiphertext: sealedFtp?.ciphertext ?? '',
-        ftpIv: sealedFtp?.iv ?? '',
-        ftpTag: sealedFtp?.tag ?? '',
-        ftpPort,
-        ftpProvided: sealedFtp ? 1 : 0,
-        clearFtpPassword: clearFtpPassword ? 1 : 0,
-      });
-
-    // Which fields changed is recorded; the values never are.
-    this.audit(actorId, 'switch.services.saved', deviceId, {
-      ftpUsername,
-      ftpPassword: clearFtpPassword ? 'cleared' : Boolean(sealedFtp),
-      ftpPort,
-    });
-    return this.getServices(deviceId);
+    throw new BadRequestException(
+      'There are no service settings to save: SNMP and the FTP account were removed, and the switch is read over its console session.',
+    );
   }
 
   /* ---------------------------------------------------------- credentials */
@@ -2295,10 +2232,34 @@ export class SwitchManagerService {
       )
       .all(deviceId) as { interface_name: string; total: number; captured_at: string }[];
     const total = rows.reduce((sum, row) => sum + row.total, 0);
+    /**
+     * The addresses themselves, not only how many.
+     *
+     * Reported requirement: the port map gets a MAC column, and a port holding more than one
+     * address shows the rest on hover. That needs the addresses, so they travel with the summary
+     * the map already loads — bounded per port, newest first, because a core port can learn
+     * hundreds and the map has one cell to print them in.
+     */
+    const perPort = this.db.connection
+      .prepare(
+        `SELECT interface_name, mac, vlan_id, entry_type
+           FROM switch_mac_entries
+          WHERE device_id = ? AND source = 'device' AND interface_name <> ''
+          ORDER BY interface_name, captured_at DESC, mac`,
+      )
+      .all(deviceId) as { interface_name: string; mac: string; vlan_id: number | null; entry_type: string }[];
+    const macsByInterface: Record<string, { mac: string; vlanId: number | null; entryType: string }[]> = {};
+    for (const macRow of perPort) {
+      const list = (macsByInterface[macRow.interface_name] ??= []);
+      if (list.length < MACS_PER_PORT) {
+        list.push({ mac: macRow.mac, vlanId: macRow.vlan_id, entryType: macRow.entry_type });
+      }
+    }
     return {
       total,
       capturedAt: rows[0]?.captured_at ?? this.capabilityRow(deviceId)?.last_probe_at ?? '',
       byInterface: Object.fromEntries(rows.filter((row) => row.interface_name).map((row) => [row.interface_name, row.total])),
+      macsByInterface,
     };
   }
 

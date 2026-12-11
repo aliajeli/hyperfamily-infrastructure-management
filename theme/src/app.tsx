@@ -11,7 +11,6 @@ import { BranchesView } from '@/views/branches-view';
 import { BranchView } from '@/views/branch-view';
 import { BranchEditorView, DeviceEditorView } from '@/views/editors';
 import { DevicesView } from '@/views/devices-view';
-import { SwitchPortsView } from '@/views/switch-ports-view';
 import { MonitoringView } from '@/views/monitoring-view';
 import { SettingsView } from '@/views/settings-view';
 import { CamerasView } from '@/views/cameras-view';
@@ -28,7 +27,6 @@ type Theme = 'dark' | 'light';
 function pageTitle(page: string): string {
   return page === 'BranchEditor' ? 'Branch editor'
     : page === 'DeviceEditor' ? 'Device editor'
-    : page === 'SwitchPorts' ? 'Switch ports'
     : page === 'Branch' ? 'Branch details'
     : page === 'SwitchManager' ? 'Switch Manager'
     : page === 'SwitchDetails' ? 'Switch details'
@@ -56,7 +54,7 @@ function Shell() {
   }, [route]);
 
   const navId = route.page === 'Branch' || route.page === 'BranchEditor' ? 'Branches'
-    : route.page === 'DeviceEditor' || route.page === 'SwitchPorts' ? 'Devices'
+    : route.page === 'DeviceEditor' ? 'Devices'
     : route.page === 'SwitchDetails' ? 'SwitchManager'
     : route.page === 'Notifications' ? 'Notifications'
     : route.page;
@@ -69,7 +67,6 @@ function Shell() {
       case 'BranchEditor': return <BranchEditorView branchId={route.branchId} />;
       case 'Devices': return <DevicesView />;
       case 'DeviceEditor': return <DeviceEditorView deviceId={route.deviceId} />;
-      case 'SwitchPorts': return <SwitchPortsView deviceId={route.deviceId} />;
       case 'Monitoring': return <MonitoringView />;
       case 'Cameras': return <CamerasView />;
       case 'Topology': return <TopologyView />;

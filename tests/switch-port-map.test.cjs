@@ -155,7 +155,7 @@ function renderSync(interfaces) {
   );
 }
 
-async function render(interfaces) {
+async function render(interfaces, extra = {}) {
   const loaded = await whenReady();
   return renderToStaticMarkup(
     React.createElement(loaded.PortMap, {
@@ -164,6 +164,7 @@ async function render(interfaces) {
       onSelect: () => undefined,
       onOpen: () => undefined,
       onContextMenu: () => undefined,
+      ...extra,
     }),
   );
 }
@@ -356,4 +357,66 @@ test('the search finds a port by number, description, VLAN or address', () => {
   }
   // An empty search is everything, not nothing.
   assert.equal(map.matchesQuery(one, '   '), true);
+});
+
+/* ------------------------------------------------- the MAC column and the groups */
+
+/**
+ * Reported requirement: the port map's list needs a MAC address column, and a port that has
+ * learned more than one address shows the rest on hover.
+ *
+ * The hover is a `title`, which is what the browser shows; the `+N` badge says the same thing in
+ * words, so the count is not locked behind a pointer.
+ */
+test('the port list carries a MAC address column, and a busy port says how many more it has', async () => {
+  const markup = await render([port('Gi0/7', { description: 'Front door' })], {
+    macsByInterface: {
+      'Gi0/7': [
+        { mac: 'aa:bb:cc:dd:ee:01', vlanId: 10, entryType: 'dynamic' },
+        { mac: 'aa:bb:cc:dd:ee:02', vlanId: 10, entryType: 'dynamic' },
+        { mac: 'aa:bb:cc:dd:ee:03', vlanId: 20, entryType: 'static' },
+      ],
+    },
+  });
+  assert.match(markup, />MAC</);
+  // The newest address is the one printed.
+  assert.match(markup, /aa:bb:cc:dd:ee:01/);
+  // The others are named in the hover, and counted in the open.
+  assert.match(markup, /\+2/);
+  assert.match(markup, /title="aa:bb:cc:dd:ee:01[^"]*aa:bb:cc:dd:ee:02[^"]*aa:bb:cc:dd:ee:03/);
+});
+
+test('a port that has learned no address says so, and never invents one', async () => {
+  const markup = await render([port('Gi0/8')]);
+  assert.match(markup, /no MAC/);
+});
+
+/**
+ * Reported requirement: hide groups, so that only `Fa0` or only `Gi0` is shown.
+ *
+ * Server-rendered markup has no click, so what is asserted is the control: one chip per group,
+ * pressed = shown, and the switch's own vocabulary (the group key) on it.
+ */
+test('each port group has a chip that shows or hides it', async () => {
+  const markup = await render([port('Fa0/1'), port('Fa0/2'), port('Gi0/1')]);
+  assert.match(markup, />Groups</);
+  assert.match(markup, /aria-pressed="true"[^>]*>Fa0/);
+  assert.match(markup, /Hide Fa0 \(2 ports/);
+  assert.match(markup, /Hide Gi0 \(1 port/);
+});
+
+test('hiding a group removes exactly that group and leaves the others alone', async () => {
+  const loaded = await whenReady();
+  const groups = loaded.buildGroups([port('Fa0/1'), port('Fa0/2'), port('Gi0/1'), port('Te1/1/1')]);
+  const keys = groups.map((group) => group.key);
+  assert.deepEqual(keys.sort(), ['Fa0', 'Gi0', 'Te1/1'].sort());
+
+  // The reported case: only `Fa0` is left.
+  const onlyFa0 = loaded.shownGroupsOf(groups, ['Gi0', 'Te1/1']);
+  assert.deepEqual(onlyFa0.map((group) => group.key), ['Fa0']);
+  assert.deepEqual(onlyFa0[0].entries.map((entry) => entry.interfaceName), ['Fa0/1', 'Fa0/2']);
+
+  // Hiding nothing changes nothing, and an unknown key is ignored rather than hiding everything.
+  assert.equal(loaded.shownGroupsOf(groups, []).length, groups.length);
+  assert.equal(loaded.shownGroupsOf(groups, ['nothing-here']).length, groups.length);
 });

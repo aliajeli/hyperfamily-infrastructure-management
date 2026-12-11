@@ -1563,6 +1563,65 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ab. The card opens the switch, and the read is a pop-up on the port map (1.1.8, eighteenth review)
+
+Reported as eleven separate changes, all on the switch screens. Nothing here needed new device
+behaviour; what needed care was keeping the read rules from earlier reviews — the hand-typed login,
+the borrowed screen, the learned command names — intact while the buttons moved.
+
+**1. The port list is gone; the MAC address is a column of the port map.** `theme/src/views/
+switch-ports-view.tsx`, its `SwitchPorts` route in `app.tsx` and its state in `use-console.ts` were
+deleted; Devices' *Ports* button navigates to the switch's details instead. The map's
+`InspectionRow` grid is now `32px 84px 44px minmax(110px,1fr) minmax(120px,1fr) minmax(0,1.1fr)
+58px` with a `MAC` column that shows the newest address, a `+N` badge, and every address in the
+cell's `title`. `macSummary()` answers `macsByInterface` (≤24 per port, newest first,
+`captured_at DESC`) so the column never depends on the address table's own paging.
+
+**2. Hiding a group is a display concern.** The chips row builds from `groups`, `hiddenGroups` is
+component state, and `shownGroupsOf(groups, hiddenKeys)` (exported, pure) is what the sections
+render from. The old group *selector* decided what the read collected; that is unchanged — the read
+still collects every group, and hiding only stops drawing a section. `MacOnPort`, the `+N` badge
+and `shownGroupsOf` all have unit tests in `tests/switch-port-map.test.cjs` (19).
+
+**3. The card, the gear, and what each opens.** The card is `role="link"` with click and Enter →
+`SwitchDetails`; the gear is a button that stops propagation and opens `ConnectionDialog`
+(connection type, username, password, enable password; Save persists, a blank secret keeps the
+stored one, *Read switch* uses them without persisting). The old *Manage*, *Read device* and
+terminal buttons came off the card, along with the `busy` state that only served them.
+
+**4. The read is a session with credentials of its own, closed on success.**
+`POST /api/v1/terminal/sessions` accepts `protocol`, `username`, `password`, `enableSecret`
+(grouped into `credentials`, **never persisted**) and `closeAfterRead`. `TerminalService.create()`
+forwards them to `deviceInfo()` and `openTransport()` — `enableSecret` reaches both the SSH and the
+telnet login, which is what makes `en` answerable on a session opened from the pop-up.
+`closesAfterRead(id)` / `closeQuietly(id)` live next to the session map; `POST /sessions/:id/read`
+is `async` and calls `closeQuietly()` only when `result.problem` is empty. A failed read keeps its
+session on purpose: that screen is the only copy of the device's answer.
+
+Sequence, unchanged for both protocols: SSH — username/password, `en`, enable secret, read, close on
+a clean read; telnet — connect, username, password, `en`, enable secret, read, close. Both are
+driven by the mock-switch fixtures; **no hardware was available**, so the line order is proven
+against the fixtures' recorded input, not against a real vty.
+
+**5. The mini terminal shows every line it sends.** `mini-terminal-dialog.tsx` (xterm) opens the
+session on mount and writes each command it sends into the terminal before sending it, redacting
+passwords, then replays the device's output. The *Read device* button inside the dialogue reads on
+the session that is already open rather than opening a second one.
+
+Tests: `tests/switch-port-map.test.cjs` **19** (MAC column, `+N`, a port with no MAC, the chip row,
+`shownGroupsOf`); `tests/switch-manager.test.cjs` **50** (a typed login used for one session and not
+stored; the typed protocol beating the stored one; an SSH login typed with a password and no account
+refused; `closeQuietly`/`closesAfterRead` as the closing mechanism);
+`tests/switch-manager-http.integration.test.cjs` (a pop-up-style session: the mock receives exactly
+`['admin','switch-pass','enable']`, a clean read closes the session, and the stored row is unchanged
+afterwards). Two traps worth remembering: a unit test must create its own `app_users` row rather
+than rely on a sibling suite's fixture (a `FOREIGN KEY constraint failed` from the session table),
+and a `local` shell needs `HYPERFAMILY_LOCAL_SHELL=1` plus an allow-list, so the closing mechanism
+is tested directly instead.
+
+Baseline: `npm test` **344 tests, 343 pass, 0 fail, 1 skipped** (341 unit + 3 HTTP); `tsc --noEmit`,
+`backend:build`, `theme:build` clean. Fixture-tested only — no hardware.
+
 ## 6z. Log in by hand, then one button reads the session (1.1.8, seventeenth review)
 
 Reported, verbatim: *“It says `Username :`, then `%Authentication faild`, and after a few seconds

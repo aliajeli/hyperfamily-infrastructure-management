@@ -69,6 +69,9 @@ import { NEUTRAL_RING, VLAN_COLOR_VARS, type PortLinkState } from './port-palett
  * address, and the grid does not pretend to be the hardware.
  */
 
+/** One address the switch learned on a port, as the port map prints it. */
+export type MacOnPort = { mac: string; vlanId: number | null; entryType: string };
+
 export type PortGroup = {
   key: string;
   /** What the group is called: the module/stack part of the identifier, or 'Ports'. */
@@ -150,6 +153,19 @@ export function columnCountOf(groups: PortGroup[]): number {
     const rows = splitRows(group.entries);
     return Math.max(widest, rows.top.length, rows.bottom.length);
   }, 1);
+}
+
+/**
+ * The groups to draw, given the ones the operator hid.
+ *
+ * A pure function because hiding is the whole feature: it must be provable without a browser, and
+ * the rule is one line — a group is drawn unless its key is in the hidden list. Hiding a group
+ * never changes the switch's own names, the filters or the selection; it is a view of the same
+ * data.
+ */
+export function shownGroupsOf(groups: PortGroup[], hiddenKeys: readonly string[]): PortGroup[] {
+  if (hiddenKeys.length === 0) return groups;
+  return groups.filter((group) => !hiddenKeys.includes(group.key));
 }
 
 /**
@@ -471,6 +487,7 @@ function InspectionRow({
   vlanColor,
   dimmed,
   isSelected,
+  macs,
   onSelect,
   onContextMenu,
   onHover,
@@ -479,6 +496,8 @@ function InspectionRow({
   vlanColor: string | null;
   dimmed: boolean;
   isSelected: boolean;
+  /** Every address the switch learned on this port, newest first. */
+  macs: MacOnPort[];
   onSelect: (event: React.MouseEvent) => void;
   onContextMenu: (event: React.MouseEvent) => void;
   onHover: (name: string) => void;
@@ -506,6 +525,9 @@ function InspectionRow({
         stateLabelOf(state),
         speedLabelOf(entry.speedMbps) || 'speed auto',
         found ? `${found.ip}${sourceSuffix(found.source)}` : 'no address resolved',
+        macs.length
+          ? `${macs.length} MAC address${macs.length === 1 ? '' : 'es'}: ${macs.slice(0, 6).map((mac) => mac.mac).join(', ')}${macs.length > 6 ? '…' : ''}`
+          : 'no MAC address learned',
         'Right-click for actions and details',
       ].join(' · ')}
       className={cn(
@@ -515,7 +537,9 @@ function InspectionRow({
         dimmed && 'opacity-30',
       )}
       style={{
-        gridTemplateColumns: '32px 84px 44px minmax(120px, 1fr) minmax(0, 1.2fr) 58px',
+        // The MAC column sits beside the address: the two are the same fact from both ends
+        // (`IP -> MAC` from the ARP table, `MAC -> port` from the forwarding table).
+        gridTemplateColumns: '32px 84px 44px minmax(110px, 1fr) minmax(120px, 1fr) minmax(0, 1.1fr) 58px',
       }}
       onClick={onSelect}
       onContextMenu={onContextMenu}
@@ -575,6 +599,31 @@ function InspectionRow({
         )}
       </span>
 
+      {/*
+        The addresses learned on this port.
+        
+        Reported requirement: a MAC address column in the port list, and a port holding more than
+        one address shows the rest on hover — which is what the `title` below is for, and what the
+        `+N` count says in words so the information is not locked behind a mouse.
+      */}
+      <span
+        className="flex min-w-0 items-baseline gap-1"
+        title={
+          macs.length === 0
+            ? 'The switch has learned no MAC address on this port'
+            : macs.map((row) => `${row.mac}${row.vlanId === null ? '' : `  ·  VLAN ${row.vlanId}`}  ·  ${row.entryType}`).join('\n')
+        }
+      >
+        <span className={cn('truncate font-mono text-[10.5px]', macs.length ? 'text-foreground/85' : 'text-muted-foreground/50')}>
+          {macs.length ? macs[0].mac : 'no MAC'}
+        </span>
+        {macs.length > 1 && (
+          <span className="shrink-0 rounded bg-secondary px-1 text-[9px] font-semibold text-muted-foreground">
+            +{macs.length - 1}
+          </span>
+        )}
+      </span>
+
       {/* The description, which is what the operator wrote on the port. */}
       <span className="truncate text-[10.5px] text-muted-foreground">
         {entry.description || entry.manual?.name || <span className="text-muted-foreground/50">—</span>}
@@ -593,12 +642,13 @@ function InspectionHeader() {
   return (
     <div
       className="grid items-center gap-2 px-2 pb-1 pl-3 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground"
-      style={{ gridTemplateColumns: '32px 84px 44px minmax(120px, 1fr) minmax(0, 1.2fr) 58px' }}
+      style={{ gridTemplateColumns: '32px 84px 44px minmax(110px, 1fr) minmax(120px, 1fr) minmax(0, 1.1fr) 58px' }}
     >
       <span>#</span>
       <span>Status</span>
       <span>VLAN</span>
       <span>Address</span>
+      <span>MAC</span>
       <span>Description</span>
       <span className="text-right">Speed</span>
     </div>
@@ -695,22 +745,41 @@ function Overview({
 
 type Props = {
   interfaces: ManagedInterface[];
+  /**
+   * The MAC addresses learned per port, keyed by interface name.
+   *
+   * Reported requirement: a MAC column in the port list, and the other addresses of a busy port on
+   * hover. They come from the summary the page already loads, so the map prints them without a
+   * second request.
+   */
+  macsByInterface?: Record<string, MacOnPort[]>;
   selection: Selection;
   onSelect: (selection: Selection) => void;
   onOpen: (entry: ManagedInterface) => void;
   onContextMenu: (entry: ManagedInterface, point: { x: number; y: number }) => void;
 };
 
-export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu }: Props) {
+export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOpen, onContextMenu }: Props) {
   void onOpen;
   /** A VLAN to highlight, or a state to isolate; never both, so the map has one question. */
   const [vlanEmphasis, setVlanEmphasis] = useState<number | null>(null);
   const [stateEmphasis, setStateEmphasis] = useState<PortLinkState | null>(null);
   const [query, setQuery] = useState('');
+  /**
+   * The port groups the operator has hidden.
+   *
+   * Reported requirement: it must be possible to hide groups, so that only `Fa0` or only `Gi0` is
+   * shown. A group is a module or a stack member — the part of the name before the last number —
+   * and the chips below the toolbar toggle each one; hiding is a *view*, so the switch's own
+   * numbers and the other filters are untouched and the choice is remembered while the page is
+   * open.
+   */
+  const [hiddenGroups, setHiddenGroups] = useState<string[]>([]);
   /** The port under the pointer in the inspection grid, mirrored on the faceplate. */
   const [hovered, setHovered] = useState('');
 
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
+  const shownGroups = useMemo(() => shownGroupsOf(groups, hiddenGroups), [groups, hiddenGroups]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const palette = useMemo(() => buildPalette(interfaces), [interfaces]);
   const columns = useMemo(() => columnCountOf(groups), [groups]);
@@ -733,7 +802,9 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
     );
   }
 
+  const groupHidden = (entry: ManagedInterface) => hiddenGroups.includes(groupKeyOf(entry.interfaceName));
   const visible = (entry: ManagedInterface) =>
+    !groupHidden(entry) &&
     matchesQuery(entry, query) &&
     (stateEmphasis === null || portStateOf(entry) === stateEmphasis) &&
     (vlanEmphasis === null || entry.vlanId === vlanEmphasis);
@@ -823,6 +894,52 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
         </div>
       </div>
 
+      {/* The group chips: show only `Fa0`, only `Gi0`, … Reported requirement. */}
+      {groups.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Groups</span>
+          {groups.map((group) => {
+            const isHidden = hiddenGroups.includes(group.key);
+            const connected = group.entries.filter((entry) => portStateOf(entry) === 'up').length;
+            return (
+              <button
+                type="button"
+                key={group.key}
+                aria-pressed={!isHidden}
+                onClick={() =>
+                  setHiddenGroups((current) =>
+                    current.includes(group.key) ? current.filter((key) => key !== group.key) : [...current, group.key],
+                  )
+                }
+                title={
+                  isHidden
+                    ? `Show ${group.label} again (${group.entries.length} ports)`
+                    : `Hide ${group.label} (${group.entries.length} ports, ${connected} online)`
+                }
+                className={cn(
+                  'flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                  isHidden
+                    ? 'border-border/60 bg-secondary/40 text-muted-foreground/70 line-through'
+                    : 'border-primary/50 bg-primary/10 text-foreground',
+                )}
+              >
+                {group.label}
+                <span className="font-sans text-[9px] text-muted-foreground">{group.entries.length}</span>
+              </button>
+            );
+          })}
+          {hiddenGroups.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHiddenGroups([])}
+              className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+            >
+              <IconX className="size-3" /> Show all
+            </button>
+          )}
+        </div>
+      )}
+
       {hidden > 0 && (
         <p className="text-[11px] text-muted-foreground">
           {hidden === interfaces.length
@@ -831,7 +948,7 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
         </p>
       )}
 
-      {groups.map((group) => {
+      {shownGroups.map((group) => {
         const isOpen = openKey === group.key;
         const connected = group.entries.filter((entry) => portStateOf(entry) === 'up').length;
         const rows = splitRows(group.entries);
@@ -897,6 +1014,7 @@ export function PortMap({ interfaces, selection, onSelect, onOpen, onContextMenu
                           <InspectionRow
                             key={entry.id}
                             entry={entry}
+                            macs={macsByInterface?.[entry.interfaceName] ?? []}
                             vlanColor={vlanColorOf(entry.vlanId, palette)}
                             dimmed={dimmedFor(entry)}
                             isSelected={selected.has(entry.interfaceName)}

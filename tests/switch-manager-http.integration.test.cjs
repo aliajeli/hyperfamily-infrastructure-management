@@ -395,7 +395,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.match(learned?.learned ?? '', /show port-status/);
   }
 
-  /* ------------------- the settings hold an FTP account and no SNMP */
+  /* ------------------- the service settings are gone, and say so */
 
   {
     const services = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
@@ -403,28 +403,105 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       cookie: authCookie,
     });
     assert.equal(services.status, 200, JSON.stringify(services.body));
-    // Reported: *if SNMP is not needed at all, remove it.* The settings now say there is
-    // nothing to configure rather than showing a community field nothing reads.
+    // Reported: *if SNMP is not needed at all, remove it*, then *the FTP account is not used
+    // either, so remove it*. Nothing is configurable, and the screen is told rather than shown
+    // a form that stores a credential no feature reads.
     assert.deepEqual(services.body.snmp, { supported: false });
+    assert.deepEqual(services.body.ftp, { supported: false });
 
-    const saved = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
-      method: 'PATCH',
-      cookie: authCookie,
-      body: { ftpUsername: 'backup', ftpPassword: 'a-password', ftpPort: 2121 },
-    });
-    assert.equal(saved.status, 200, JSON.stringify(saved.body));
-    assert.equal(saved.body.ftp.username, 'backup');
-    assert.equal(saved.body.ftp.port, 2121);
-    assert.equal(JSON.stringify(saved.body).includes('a-password'), false);
-
-    // A client still sending the removed field is told, not silently ignored.
     const refused = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
       method: 'PATCH',
       cookie: authCookie,
-      body: { snmpCommunity: 'prtg' },
+      body: { ftpUsername: 'backup' },
     });
     assert.equal(refused.status, 400, JSON.stringify(refused.body));
-    assert.match(refused.body.message, /snmpCommunity/);
+    assert.match(refused.body.message, /ftpUsername|no service settings/i);
+  }
+
+  /* ------------- a login typed in the settings pop-up, used for that one read */
+
+  /**
+   * Reported requirement: the switch card has a settings pop-up — connection type, username,
+   * password, enable password — and the read that follows uses them. It also says what to do with
+   * them afterwards: *after the read, if there was no error, close the connection.*
+   *
+   * Nothing is stored: the device row keeps its old, wrong password, and the read still works,
+   * which is the whole point of a login that has not been proved good enough to save.
+   */
+  {
+    const typedSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(typedSwitch);
+    const typedSwitchId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(typedSwitchId, branchId, 'Typed login switch', 'switch', '127.0.0.1');
+    // A stored password the device does not accept: exactly the state the pop-up is for.
+    await call(`/api/v1/switch-manager/switches/${typedSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: 'admin', password: 'stale-password', protocol: 'telnet', sshPort: typedSwitch.port, vendor: 'cisco_ios', enableSecret: 'stale-enable' },
+    });
+
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: {
+        kind: 'ssh',
+        deviceId: typedSwitchId,
+        columns: 120,
+        rows: 28,
+        // What the pop-up sends: the login typed there, for this session only.
+        protocol: 'telnet',
+        username: 'admin',
+        password: 'switch-pass',
+        enableSecret: 'enable-secret',
+        // And the rule: closed once a clean read finishes.
+        closeAfterRead: true,
+      },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    assert.equal(opened.body.protocol, 'telnet');
+    /**
+     * The device saw the typed login, then `enable`, then the typed enable secret.
+     *
+     * That is the handshake the requirement describes: the account, the password, `en`, the enable
+     * password — and only then a `#` prompt to read from.
+     */
+    assert.deepEqual(typedSwitch.state.input.slice(0, 3), ['admin', 'switch-pass', 'enable']);
+    assert.ok(typedSwitch.state.input.includes('enable-secret'), 'the enable password from the pop-up was sent');
+    assert.equal(typedSwitch.state.privileged, true);
+
+    // The read runs over that session and closes it, because it reported no problem.
+    const read = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '');
+    assert.equal(read.body.interfaces, 2);
+    const after = await call('/api/v1/terminal/sessions', { method: 'GET', cookie: authCookie });
+    assert.equal(
+      after.body.some((row) => row.id === opened.body.id),
+      false,
+      'a clean read closes its session',
+    );
+
+    /**
+     * A failed read keeps its session open — proved where the rule is decided.
+     *
+     * Running a genuinely failing read over HTTP takes minutes (every command waits for its
+     * prompt), and `tests/switch-manager.test.cjs` asserts both halves of the rule against the
+     * controller directly: a problem keeps the session, a clean read closes it.
+     */
+
+    // And the stored password was never replaced by the typed one.
+    const stored = await call(`/api/v1/switch-manager/switches/${typedSwitchId}/credentials`, {
+      method: 'GET',
+      cookie: authCookie,
+    });
+    assert.equal(stored.body.username, 'admin');
+    assert.equal(stored.body.hasPassword, true);
   }
 
   /* ------------------- a telnet vty that asks for an account, solved in the terminal */

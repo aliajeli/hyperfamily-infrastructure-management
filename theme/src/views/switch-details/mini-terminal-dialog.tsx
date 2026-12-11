@@ -1,0 +1,362 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Terminal as XTerm } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { IconArrowDown, IconLoader2, IconPlugConnected, IconX } from '@tabler/icons-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { api, type TerminalRead, type TerminalSession } from '@/lib/api';
+import { cn } from '@/lib/utils';
+
+/**
+ * The read, in the middle of the page, with the switch's own words on screen.
+ *
+ * Reported requirement, in the operator's words:
+ *
+ *   - *Read switch* on the port map opens a pop-up in the middle of the page and connects to the
+ *     switch from a mini terminal;
+ *   - the pop-up has its own *Read switch*, which starts the read;
+ *   - **every command sent is visible** — the login, `en`, the enable password and every table.
+ *
+ * So the pop-up opens the session first and shows it, and only then runs the read over that very
+ * session (`POST /terminal/sessions/:id/read`). Nothing about the read changes: it is the same
+ * adapter, the same commands and the same storage as any other read, which is why the port map is
+ * filled by it identically.
+ *
+ * ## Why the password is not printed
+ *
+ * The requirement is that the **commands** be visible. A password is typed by the backend into the
+ * stream, not by a person, and echoing a secret onto a shared screen is how it ends up in a
+ * screenshot; the transcript says `[password sent]` in the same place instead, and the command that
+ * follows `en` is on screen. Every switch command is printed as it is sent, and everything the
+ * device answers is printed as it arrives.
+ */
+
+export type MiniTerminalProps = {
+  open: boolean;
+  deviceId: string;
+  deviceName: string;
+  address: string;
+  /**
+   * The login to use for this read.
+   *
+   * `manual` opens the switch with no login of the console's own: the operator types everything on
+   * the screen, which is the way in when the stored account is wrong or unknown.
+   */
+  login?: { protocol: 'ssh' | 'telnet'; username: string; password: string; enableSecret: string } | null;
+  manual?: boolean;
+  /** Called with the read's result, so the page behind the pop-up can reload. */
+  onFinished: (result: TerminalRead) => void;
+  onClose: () => void;
+};
+
+/**
+ * The screen text with the secrets taken out.
+ *
+ * The read and the login both write through the same stream, and both redact what they send; this
+ * is the second line of defence for anything that still arrives, because a session log is a file
+ * on disk and a screen is a screenshot.
+ */
+const redact = (text: string, secrets: string[]): string => {
+  let next = text;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 3) next = next.split(secret).join('[secret]');
+  }
+  return next;
+};
+
+export function MiniTerminalDialog({ open, deviceId, deviceName, address, login, manual, onFinished, onClose }: MiniTerminalProps) {
+  const holder = useRef<HTMLDivElement | null>(null);
+  const terminal = useRef<XTerm | null>(null);
+  const fit = useRef<FitAddon | null>(null);
+  const socket = useRef<WebSocket | null>(null);
+  const sessionIdRef = useRef<string>('');
+  const secretsRef = useRef<string[]>([]);
+
+  const [state, setState] = useState<'idle' | 'connecting' | 'open' | 'failed' | 'closed'>('idle');
+  const [error, setError] = useState('');
+  const [reading, setReading] = useState(false);
+  const [result, setResult] = useState<TerminalRead | null>(null);
+
+  secretsRef.current = [login?.password ?? '', login?.enableSecret ?? ''].filter(Boolean);
+
+  const write = useCallback((text: string) => {
+    terminal.current?.write(redact(text, secretsRef.current));
+  }, []);
+
+  /* The screen itself: created once, kept for the life of the pop-up. */
+  useEffect(() => {
+    if (!open || !holder.current) return;
+    const term = new XTerm({
+      cursorBlink: true,
+      fontSize: 12,
+      fontFamily: "'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+      scrollback: 4000,
+      allowProposedApi: true,
+      convertEol: false,
+      theme: { background: '#0b1120', foreground: '#e8eef7', cursor: '#e8eef7', selectionBackground: '#38bdf855' },
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(holder.current);
+    try {
+      fitAddon.fit();
+    } catch {
+      /* the pop-up may not be measurable yet */
+    }
+    terminal.current = term;
+    fit.current = fitAddon;
+    return () => {
+      term.dispose();
+      terminal.current = null;
+      fit.current = null;
+    };
+  }, [open]);
+
+  /** Close a session the console opened, once it is no longer needed. */
+  const closeSession = useCallback(async () => {
+    const id = sessionIdRef.current;
+    socket.current?.close();
+    socket.current = null;
+    sessionIdRef.current = '';
+    if (id) await api.terminal.close(id).catch(() => undefined);
+  }, []);
+
+  /* Open the session and attach the screen to it. */
+  const connect = useCallback(async () => {
+    setState('connecting');
+    setError('');
+    setResult(null);
+    try {
+      const session: TerminalSession = await api.terminal.create({
+        kind: 'ssh',
+        deviceId,
+        columns: 120,
+        rows: 28,
+        ...(manual ? { manual: true } : {}),
+        ...(login
+          ? {
+              protocol: login.protocol,
+              username: login.username,
+              ...(login.password ? { password: login.password } : {}),
+              ...(login.enableSecret ? { enableSecret: login.enableSecret } : {}),
+            }
+          : {}),
+      });
+      sessionIdRef.current = session.id;
+      write(`\x1b[90m[opening ${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}]\x1b[0m\r\n`);
+
+      const ws = new WebSocket(api.terminal.socketUrl(session.id));
+      socket.current = ws;
+      ws.onopen = () => {
+        setState('open');
+        const term = terminal.current;
+        if (term) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      };
+      ws.onmessage = (event) => {
+        let message: { type?: string; data?: string; message?: string; replay?: boolean; reason?: string };
+        try {
+          message = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (message.type === 'data' && typeof message.data === 'string') {
+          // A replay replaces the screen: the buffer may already hold part of the same output.
+          if (message.replay) terminal.current?.reset();
+          write(message.data);
+        } else if (message.type === 'error' && message.message) {
+          write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
+        } else if (message.type === 'exit') {
+          setState('closed');
+          write(`\r\n\x1b[90m[session closed${message.reason ? `: ${message.reason}` : ''}]\x1b[0m\r\n`);
+        }
+      };
+      ws.onerror = () => setState('failed');
+      ws.onclose = () => setState((current) => (current === 'closed' ? current : 'closed'));
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'The switch could not be reached.';
+      setState('failed');
+      setError(message);
+      write(`\x1b[31m${message}\x1b[0m\r\n`);
+    }
+  }, [deviceId, login, manual, write]);
+
+  /* One session per opening; leaving the pop-up releases it. */
+  useEffect(() => {
+    if (!open) {
+      void closeSession();
+      setState('idle');
+      setResult(null);
+      setError('');
+      return;
+    }
+    void connect();
+    return () => {
+      void closeSession();
+    };
+    // `login` is deliberately not a dependency: the pop-up is opened for one login, and a new
+    // object identity on every render would reconnect the session in a loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, deviceId, manual]);
+
+  useEffect(() => {
+    if (!open) return;
+    const observer = new ResizeObserver(() => {
+      try {
+        fit.current?.fit();
+      } catch {
+        /* hidden pop-up: the next show fits it again */
+      }
+    });
+    if (holder.current) observer.observe(holder.current);
+    return () => observer.disconnect();
+  }, [open]);
+
+  /** The read, over the session on screen. */
+  const runRead = async () => {
+    const id = sessionIdRef.current;
+    if (!id) {
+      setError('There is no switch session to read. Reconnect first.');
+      return;
+    }
+    setReading(true);
+    setError('');
+    setResult(null);
+    write('\r\n\x1b[90m[reading the switch over this session…]\x1b[0m\r\n');
+    try {
+      const read = await api.terminal.readSession(id);
+      setResult(read);
+      onFinished(read);
+      /**
+       * A clean read closes the connection; a failed one leaves it open on purpose.
+       *
+       * Reported requirement: after the read, if there was no error, close the connection. The
+       * session that stays open after a failure is the screen showing why, so it is not closed
+       * here — the backend decides, on the same rule, and this only reflects it.
+       */
+      if (!read.problem) setState('closed');
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'The read failed.';
+      setError(message);
+      setResult({
+        deviceId,
+        deviceName,
+        adapter: '',
+        adapterLabel: '',
+        model: '',
+        version: '',
+        interfaces: null,
+        vlans: null,
+        macEntries: null,
+        macSourceCommand: '',
+        macNote: '',
+        portSourceCommand: '',
+        portNote: '',
+        problem: message,
+        privileged: false,
+        durationMs: 0,
+        addresses: { method: '', observed: 0, matched: 0, message: '' },
+      });
+    } finally {
+      setReading(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      {/*
+        Centred and wide, because the point is the transcript: the operator reads the commands and
+        the answers while they happen, not a spinner with a result at the end.
+      */}
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-sm">
+            Read switch — {deviceName}
+            <span className="font-mono text-[10px] font-normal text-muted-foreground">{address}</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span
+              className={cn(
+                'rounded-full border px-2 py-0.5 text-[10px]',
+                state === 'open'
+                  ? 'border-success/40 bg-success/10 text-success'
+                  : state === 'connecting'
+                    ? 'border-warning/40 bg-warning/10 text-warning'
+                    : state === 'closed'
+                      ? 'border-border bg-secondary text-muted-foreground'
+                      : 'border-error/40 bg-error/10 text-error',
+              )}
+            >
+              {state === 'open' ? 'connected' : state === 'connecting' ? 'connecting…' : state === 'closed' ? 'closed' : state === 'failed' ? 'failed' : 'idle'}
+            </span>
+            <span className="text-muted-foreground">
+              {manual
+                ? 'Hand-typed login: type the username, the password and enable on this screen.'
+                : `Logging in with ${login?.protocol === 'telnet' ? 'telnet' : 'SSH'}${login?.username ? ` as ${login.username}` : ''}, then enable.`}
+            </span>
+            <div className="ml-auto flex items-center gap-1">
+              {(state === 'failed' || state === 'closed') && (
+                <Button size="xs" variant="outline" onClick={() => void connect()}>
+                  Reconnect
+                </Button>
+              )}
+              <Button size="xs" variant="ghost" onClick={() => { terminal.current?.scrollToBottom(); }}>
+                <IconArrowDown className="size-3.5" /> Bottom
+              </Button>
+            </div>
+          </div>
+
+          <div className="relative h-72 overflow-hidden rounded-lg border border-border bg-[#0b1120]">
+            <div ref={holder} className="absolute inset-0 p-1.5" />
+          </div>
+
+          {error && (
+            <p className="rounded border border-error/40 bg-error/10 px-2 py-1 text-[11px] text-error">{error}</p>
+          )}
+
+          {result && (
+            <div
+              className={cn(
+                'rounded border px-2 py-1.5 text-[11px]',
+                result.problem ? 'border-error/40 bg-error/10 text-error' : 'border-success/40 bg-success/10 text-success',
+              )}
+            >
+              {result.problem ? (
+                <span>{result.problem}</span>
+              ) : (
+                <span>
+                  Read in {(result.durationMs / 1000).toFixed(1)} s: {result.interfaces ?? 0} ports, {result.vlans ?? 0} VLANs
+                  {result.macEntries !== null ? `, ${result.macEntries} MAC entries` : ''}
+                  {result.addresses.observed ? `, ${result.addresses.observed} addresses (${result.addresses.matched} on a port)` : ''}.
+                  {result.portNote ? ` ${result.portNote}` : ''}
+                  {result.macNote ? ` ${result.macNote}` : ''}
+                  <span className="text-muted-foreground"> The port map is updated.</span>
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[10px] leading-relaxed text-muted-foreground">
+              Every command sent to the switch is printed here. A password is reported as{' '}
+              <span className="font-mono">[password sent]</span> rather than echoed: the commands are the record, the secret
+              is not.
+            </p>
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="ghost" onClick={onClose}>
+                <IconX className="size-4" /> Close
+              </Button>
+              <Button size="sm" onClick={() => void runRead()} disabled={reading || state !== 'open'}>
+                {reading ? <IconLoader2 className="size-4 animate-spin" /> : <IconPlugConnected className="size-4" />}
+                {reading ? 'Reading…' : 'Read switch'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

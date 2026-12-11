@@ -4,21 +4,21 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconNetwork,
-  IconPlugConnected,
   IconRefresh,
   IconSearch,
   IconServer,
-  IconTerminal2,
+  IconSettings,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { api, type ManagedSwitch } from '@/lib/api';
-import { describeProbe } from '@/lib/switch-privilege';
+import { api, type ManagedSwitch, type SwitchConnection } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { ConnectionDialog, type ConnectionInput } from './switch-details/connection-dialog';
+import { MiniTerminalDialog } from './switch-details/mini-terminal-dialog';
 
 /**
  * Switch Manager, grouped by branch.
@@ -66,7 +66,6 @@ export function SwitchManagerView() {
   const [branch, setBranch] = useState('all');
   const [sort, setSort] = useState<SortKey>('branch');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [busy, setBusy] = useState('');
 
   const load = useMemo(
     () => async () => {
@@ -120,18 +119,28 @@ export function SwitchManagerView() {
     return filtered.map((group) => ({ ...group, switches: [...group.switches].sort(compare) }));
   }, [groups, query, branch, sort]);
 
-  const probe = async (entry: ManagedSwitch) => {
-    setBusy(entry.deviceId);
+  /**
+   * The connection pop-up, opened from the gear on a card.
+   *
+   * Reported requirement: an icon on the switch card opens the four connection fields
+   * (type, username, password, enable password) in a pop-up. The read itself opens from the port
+   * map — one place for it, the page the read fills.
+   */
+  const [connectionFor, setConnectionFor] = useState<{ entry: ManagedSwitch; connection: SwitchConnection | null } | null>(null);
+
+  const openConnection = async (entry: ManagedSwitch) => {
+    setConnectionFor({ entry, connection: null });
     try {
-      const result = await api.switchManager.probe(entry.deviceId, false);
-      notify(`${entry.name}: ${describeProbe(result, entry.hasEnableSecret)}`);
-      await load();
+      const connection = await api.switchManager.credentials(entry.deviceId);
+      setConnectionFor({ entry, connection });
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : 'The switch could not be read.');
-    } finally {
-      setBusy('');
+      notify(cause instanceof Error ? cause.message : 'The connection settings could not be loaded.');
+      setConnectionFor(null);
     }
   };
+
+  /** A login typed on a card is used for the read that follows, not stored — *Save* stores it. */
+  const [readFor, setReadFor] = useState<{ entry: ManagedSwitch; login: ConnectionInput } | null>(null);
 
   if (loading) {
     return <p className="py-16 text-center text-xs text-muted-foreground">Loading switch inventory…</p>;
@@ -241,29 +250,62 @@ export function SwitchManagerView() {
             {!isCollapsed && (
               <div className="grid gap-2 border-t border-border/70 p-2 md:grid-cols-2 xl:grid-cols-3">
                 {group.switches.map((entry) => (
+                  /*
+                    The whole card is the way in, and the gear is the only button on it.
+
+                    Reported requirements: clicking the card itself opens the details and the other
+                    pages, an icon on the card opens the connection settings in a pop-up, and the
+                    *Read device* / *Manage* buttons are gone. Read device now lives above the port
+                    map — the page it fills — so it is not offered here from a distance.
+                  */
                   <div
                     key={entry.deviceId}
-                    className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3 transition-colors hover:border-primary/40"
+                    role="link"
+                    tabIndex={0}
+                    aria-label={`Open ${entry.name}`}
+                    onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId })}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        navigate({ page: 'SwitchDetails', deviceId: entry.deviceId });
+                      }
+                    }}
+                    className="flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3 text-left transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        className="min-w-0 text-left"
-                        onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId })}
-                      >
+                      <div className="min-w-0">
                         <p className="truncate text-sm font-semibold">{entry.name}</p>
                         <p className="truncate text-[11px] text-muted-foreground">
                           {[entry.vendorLabel, entry.model].filter(Boolean).join(' · ') || 'Vendor unknown'}
                         </p>
-                      </button>
-                      <span
-                        className={cn(
-                          'shrink-0 rounded-full border px-2 py-0.5 text-[10px] capitalize',
-                          statusTone[entry.status] ?? statusTone.unknown,
-                        )}
-                      >
-                        {entry.status}
-                      </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span
+                          className={cn(
+                            'rounded-full border px-2 py-0.5 text-[10px] capitalize',
+                            statusTone[entry.status] ?? statusTone.unknown,
+                          )}
+                        >
+                          {entry.status}
+                        </span>
+                        {/*
+                          The gear: the connection type, the username, the password and the enable
+                          password, in a pop-up. It stops the click, or the card would navigate away
+                          before the pop-up could be used.
+                        */}
+                        <button
+                          type="button"
+                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          title="Connection settings: type, username, password and enable password"
+                          aria-label={`Connection settings for ${entry.name}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void openConnection(entry);
+                          }}
+                        >
+                          <IconSettings className="size-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -303,35 +345,7 @@ export function SwitchManagerView() {
                       )}
                     </div>
 
-                    <div className="mt-auto flex items-center gap-1 pt-1">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-[11px]"
-                        onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId })}
-                      >
-                        Manage
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-[11px]"
-                        disabled={!entry.hasCredentials || busy === entry.deviceId}
-                        onClick={() => void probe(entry)}
-                      >
-                        <IconPlugConnected className={cn('size-3.5', busy === entry.deviceId && 'animate-pulse')} />
-                        {busy === entry.deviceId ? 'Reading…' : 'Read device'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="ml-auto h-7 px-2 text-[11px]"
-                        onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId, tab: 'terminal' })}
-                        title="Open the terminal for this switch"
-                      >
-                        <IconTerminal2 className="size-3.5" />
-                      </Button>
-                    </div>
+                    {/* The card is the way in; nothing else is offered here. */}
                   </div>
                 ))}
               </div>
@@ -342,6 +356,49 @@ export function SwitchManagerView() {
 
       {allSwitches.length > 0 && visible.length === 0 && (
         <p className="py-10 text-center text-xs text-muted-foreground">No switch matches the current filter.</p>
+      )}
+
+      {/*
+        The connection pop-up behind the gear.
+        
+        *Save* stores the values and reloads the list; *Read switch* uses them once and takes the
+        operator to the page the read belongs on — the port map of that switch, where the read
+        pop-up and the ports it fills are.
+      */}
+      <ConnectionDialog
+        open={connectionFor !== null}
+        deviceId={connectionFor?.entry.deviceId ?? ''}
+        deviceName={connectionFor?.entry.name ?? ''}
+        address={connectionFor?.entry.ipAddress ?? ''}
+        connection={connectionFor?.connection ?? null}
+        onClose={() => setConnectionFor(null)}
+        onRead={(input) => {
+          const entry = connectionFor?.entry;
+          setConnectionFor(null);
+          if (entry) setReadFor({ entry, login: input });
+        }}
+        onSaved={async () => {
+          setConnectionFor(null);
+          await load();
+        }}
+        notify={notify}
+      />
+
+      {/*
+        A read started from a card opens the *same* mini terminal the port map uses — one
+        implementation, two places it can be opened from. Reported requirement: the read runs from a
+        mini terminal in the middle of the page, and every command it sends is visible.
+      */}
+      {readFor && (
+        <MiniTerminalDialog
+          open
+          deviceId={readFor.entry.deviceId}
+          deviceName={readFor.entry.name}
+          address={readFor.entry.ipAddress}
+          login={readFor.login}
+          onFinished={() => void load()}
+          onClose={() => setReadFor(null)}
+        />
       )}
     </div>
   );

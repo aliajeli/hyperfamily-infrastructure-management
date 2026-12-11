@@ -5,6 +5,39 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Eighteenth review: the card opens the switch, and reading is one button on the port map
+
+Eleven changes reported from use, all on the switch screens.
+
+- **The port list is gone; its MAC column moved into the port map.** Reported: *the port list is
+  extra — remove it, and put the MAC address in the port map's port list.* Each row of the map now
+  carries the newest MAC learnt on that port, and a port with more than one address shows `+N` with
+  the rest one hover away, so a port that has seen several devices says so instead of hiding them.
+- **The Settings tab is gone, and so is the FTP account.** *The FTP account is not used either — remove
+  it*, and with SNMP already out there was nothing left in that tab: `GET …/services` answers
+  `snmp: { supported: false }, ftp: { supported: false }` and the save endpoint refuses every field
+  by name rather than storing a credential nothing reads.
+- **Groups can be hidden, so the map shows one group.** The map draws `Fa0`, `Gi0`, `Te1`… as chips;
+  pressing one hides that group, and *Show all* brings the rest back. The group selector used to
+  decide what was *read*; it now decides what is *shown*, and a hidden group's ports are still part
+  of the table (`shownGroupsOf(groups, hidden)` is a pure function with its own tests).
+- **The card opens the switch; the gear opens its connection.** Clicking the card (or pressing
+  Enter on it — it is a `link`) goes to the switch's details with the port map, VLANs, MAC table,
+  statistics and activity. The gear on the card opens a dialogue with the connection type
+  (telnet/ssh), the username, the password and the **enable password**, saved from the pop-up.
+- **Read device is at the top of the port map, in a window that stays on the page.** The old
+  *Read device* and *Manage* buttons are gone from the card, and reading has its own pop-up centred
+  over the details page with a mini terminal connected to the switch. Its *Read device* button reads
+  the device on that very session: SSH logs in with the username and password, sends `en`, answers
+  the enable password, reads, and closes on success without an error; telnet connects, then types
+  the username, the password, `en` and the enable secret in that order. **Every line sent is visible
+  in the terminal**, login lines included, so the screen shows what the switch was told.
+- **A login typed in the pop-up is not written into the stored row.** It travels with the session
+  only (`credentials` on `POST /api/v1/terminal/sessions`), so opening one read with a different
+  account never changes what the next ordinary read does; a blank secret keeps the stored one.
+  `closeAfterRead: true` asks the session to close itself once a read reports no problem, and a read
+  that *does* report one keeps it open — the failure is on that screen and nowhere else.
+
 ### Seventeenth review: log in by hand, then one button reads the switch
 
 Reported with the screen in hand: *“It says `Username :`, then `%Authentication faild`, and after a
