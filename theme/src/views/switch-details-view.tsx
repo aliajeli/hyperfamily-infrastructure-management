@@ -2,7 +2,6 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import {
   IconAlertTriangle,
   IconArrowLeft,
-  IconCheck,
   IconCircleDot,
   IconDeviceAnalytics,
   IconKeyboard,
@@ -15,8 +14,6 @@ import {
   IconSearch,
   IconServer,
   IconSettings,
-  IconShieldCheck,
-  IconStethoscope,
   IconTerminal2,
   IconPencil,
   IconPlus,
@@ -27,22 +24,20 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   api,
   type ActivityEntry,
-  type ConnectionTest,
   type MacEntry,
   type MacSummary,
   type ManagedInterface,
   type ManagedVlan,
   type OperationResult,
   type SwitchDetail,
-  type SwitchServices,
   type SwitchSnapshot,
+  type TerminalRead,
   type VlanChangeResult,
 } from '@/lib/api';
 import { describeProbe } from '@/lib/switch-privilege';
@@ -51,13 +46,14 @@ import { useTerminal } from '@/state/terminal-provider';
 import { cn } from '@/lib/utils';
 import {
   clearSelection,
-  clickSelection,
   pruneSelection,
   selectAll,
   type Selection,
 } from '@/lib/port-selection';
-import { PortMap, groupKeyOf, portNumberOf, portStateOf } from './switch-details/port-map';
+import { PortMap } from './switch-details/port-map';
 import { PortContextMenu, type ContextAction } from './switch-details/port-context-menu';
+import { ConnectionDialog, type ConnectionInput } from './switch-details/connection-dialog';
+import { MiniTerminalDialog } from './switch-details/mini-terminal-dialog';
 import { OperationDialog } from './switch-details/operation-dialog';
 import { PortDetailsDialog } from './switch-details/port-details';
 import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
@@ -74,15 +70,21 @@ import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
  * The page never shows a metric it did not receive: an unknown counter is a dash.
  */
 
-type TabId = 'port-map' | 'port-list' | 'vlans' | 'mac-table' | 'statistics' | 'settings' | 'activity';
+/**
+ * The tabs the page has.
+ *
+ * Two were removed on request: **Port list** (the port map's inspection grid already lists every
+ * port, and now carries the MAC address as well, so a second table of the same ports was a second
+ * place for the same facts to disagree) and **Settings** (the connection is a pop-up on the switch
+ * card, and the only other thing there — an FTP account nothing used — is gone).
+ */
+type TabId = 'port-map' | 'vlans' | 'mac-table' | 'statistics' | 'activity';
 
 const TAB_LABELS: Record<TabId, string> = {
   'port-map': 'Port map',
-  'port-list': 'Port list',
   vlans: 'VLANs',
   'mac-table': 'MAC table',
   statistics: 'Statistics',
-  settings: 'Settings',
   activity: 'Activity',
 };
 
@@ -129,7 +131,29 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState<TabId>((tab as TabId) ?? 'port-map');
+  /**
+   * The tab is whitelisted, and a request for one that no longer exists lands on the port map.
+   *
+   * Two tabs were removed on request (Port list, Settings). A link or a bookmark that still names
+   * one of them must open the page, not an empty panel — and the port map is what that link was
+   * actually for.
+   */
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    const requested = (tab as TabId | undefined) ?? 'port-map';
+    return (Object.keys(TAB_LABELS) as TabId[]).includes(requested) ? requested : 'port-map';
+  });
+  /** The connection pop-up, opened from the switch card in Switch Manager or from this page. */
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  /**
+   * The read pop-up: a mini terminal in the middle of the page.
+   *
+   * Reported requirement: *Read device* sits above the port map, and pressing it opens a pop-up
+   * that connects to the switch from a mini terminal; that pop-up has its own *Read device*, and
+   * every command it sends is visible.
+   */
+  const [readOpen, setReadOpen] = useState(false);
+  /** The login the read pop-up uses: the stored one, or what was typed in the connection pop-up. */
+  const [readLogin, setReadLogin] = useState<ConnectionInput | null>(null);
 
   const [selection, setSelection] = useState<Selection>(clearSelection());
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
@@ -216,21 +240,23 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
     [interfaces, detailsFor, selectedEntries],
   );
 
-  const probe = async () => {
-    setBusy('probe');
-    try {
-      const result = await api.switchManager.probe(deviceId, false);
-      const message = describeProbe(result, Boolean(detail?.connection.hasEnableSecret));
-      // Any read that did not collect the ports is a failure the user has to act on,
-      // so it is shown as an error rather than a success notice.
-      if (result.problem) setError(message);
-      else notify(message);
-      await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The device could not be read.');
-    } finally {
-      setBusy('');
-    }
+  /**
+   * Open the read pop-up, with the login it should use.
+   *
+   * No login is passed when the switch has one stored: the pop-up then opens the session exactly
+   * as the console would, which is the ordinary path. A login typed in the connection pop-up is
+   * passed for that read only.
+   */
+  const openRead = (login: ConnectionInput | null = null) => {
+    setReadLogin(login);
+    setReadOpen(true);
+  };
+
+  /** The read finished inside the pop-up: say what happened and reload everything behind it. */
+  const onReadFinished = async (result: TerminalRead) => {
+    if (result.problem) setError(result.problem);
+    else notify(describeProbe(result as never, Boolean(detail?.connection.hasEnableSecret)));
+    await load();
   };
 
   /**
@@ -312,8 +338,17 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       void openTerminal();
       return;
     }
-    if (action === 'history' || action === 'statistics' || action === 'command') {
-      setActiveTab(action === 'command' ? 'settings' : 'statistics');
+    if (action === 'history' || action === 'statistics') {
+      setActiveTab('statistics');
+      return;
+    }
+    /**
+     * A single command needs the connection settings, which are a pop-up now — the tab that held
+     * them is gone. Rather than run a command with a login the operator cannot see, open the
+     * pop-up, where the account and the secrets are.
+     */
+    if (action === 'command') {
+      setConnectionOpen(true);
       return;
     }
     setDialogAction(action);
@@ -385,18 +420,27 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             device (that is what `password …` means), and it used to leave Refresh disabled with no
             explanation. Only a device with nothing stored is unreadable.
           */}
-          <Button size="sm" variant="outline" onClick={() => void probe()} disabled={busy === 'probe' || !detail.connection.hasPassword}>
-            {busy === 'probe' ? <IconLoader2 className="size-4 animate-spin" /> : <IconRefresh className="size-4" />}
-            Refresh
+          {/*
+            One button, and it opens the read pop-up — not a probe behind a spinner. Reported
+            requirement: the read runs from a mini terminal in the middle of the page, where every
+            command it sends is visible, and the pop-up has its own *Read device*.
+          */}
+          <Button size="sm" variant="outline" onClick={() => openRead()}>
+            <IconRefresh className="size-4" />
+            Read device
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setConnectionOpen(true)} title="Connection type, username, password and enable password">
+            <IconSettings className="size-4" />
+            Connection
           </Button>
           {/*
             Two ways in, because they answer two different situations. "Open terminal" uses the
             stored credentials, which is what an operator wants once they are known to be right.
             "Log in by hand" opens the switch with the console taking no part in the login: the
             username, the password and `enable` are typed on the screen, and *Read switch* then
-            collects everything from that same session — which is the requirement, and the only
-            way in when the stored password is wrong, the account is unknown, or the vty has just
-            been reconfigured.
+            collects everything from that same session — the only way in when the stored password
+            is wrong, the account is unknown, or the vty has just been reconfigured. The read
+            pop-up offers the same thing over its own mini terminal.
           */}
           <Button
             size="sm"
@@ -434,11 +478,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       {!detail.connection.username && detail.connection.protocol !== 'telnet' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
           <span>
-            This switch has no SSH credentials, so it cannot be read or managed. Register the connection details in
-            Settings.
+            This switch has no SSH account, so it cannot log in by itself. Type the connection once and read the switch, or
+            log in by hand in the terminal.
           </span>
-          <Button size="xs" variant="outline" onClick={() => setActiveTab('settings')}>
-            Open settings
+          <Button size="xs" variant="outline" onClick={() => setConnectionOpen(true)}>
+            Set the connection
           </Button>
         </div>
       )}
@@ -461,8 +505,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                 <span className="font-normal text-error/70">· {new Date(detail.lastRead.at).toLocaleString()}</span>
               )}
             </span>
-            <Button size="xs" variant="outline" onClick={() => setActiveTab('settings')}>
-              Open connection settings
+            <Button size="xs" variant="outline" onClick={() => setReadOpen(true)}>
+              Read again
             </Button>
           </div>
           <p className="text-error/90">{detail.lastRead.message || 'No reason was recorded.'}</p>
@@ -582,13 +626,32 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                     : 'No ports reported by the switch yet; read the device to collect them.'}
                 </CardDescription>
               </div>
-              <Button size="xs" variant="outline" onClick={() => setSelection(selectAll(order))} disabled={!order.length}>
-                Select all
-              </Button>
+              <div className="flex items-center gap-1">
+                {/*
+                  Reported requirement: *Read device* belongs above the port map — this is the
+                  screen the read is for, and it used to live on a card in Switch Manager, one page
+                  away from the ports it fills.
+                */}
+                <Button size="xs" onClick={() => openRead()}>
+                  {busy === 'probe' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconRefresh className="size-3.5" />}
+                  Read device
+                </Button>
+                <Button size="xs" variant="outline" onClick={() => setSelection(selectAll(order))} disabled={!order.length}>
+                  Select all
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="pt-1">
               <PortMap
                 interfaces={interfaces}
+                /**
+                 * The MAC addresses per port, from the summary the page already loads.
+                 *
+                 * Reported requirement: a column for the MAC address in the port map, and a port
+                 * with more than one shows the rest on hover. The summary carries them so this
+                 * does not need a second request for a table that can hold thousands of rows.
+                 */
+                macsByInterface={macSummary?.macsByInterface}
                 selection={selection}
                 onSelect={setSelection}
                 onOpen={(entry) => setDetailsFor(entry.interfaceName)}
@@ -601,17 +664,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           </Card>
         </TabsContent>
 
-        {/* -------------------------------------------------------- port list */}
-        <TabsContent value="port-list" className="mt-2">
-          <PortListTab
-            interfaces={interfaces}
-            selection={selection}
-            onSelect={setSelection}
-            onOpen={(entry) => setDetailsFor(entry.interfaceName)}
-            onContextMenu={(point) => setMenu(point)}
-            onAction={handleAction}
-          />
-        </TabsContent>
+        {/*
+          The *Port list* tab lived here. Reported: remove it, and put a MAC address column in the
+          port map's own list instead — two tables of the same ports are two places for the same
+          facts to disagree, and the map's inspection grid already lists every port.
+        */}
 
         {/* ------------------------------------------------------------ vlans */}
         <TabsContent value="vlans" className="mt-2">
@@ -726,10 +783,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           />
         </TabsContent>
 
-        {/* --------------------------------------------------------- settings */}
-        <TabsContent value="settings" className="mt-2">
-          <SettingsTab detail={detail} deviceId={deviceId} onSaved={load} notify={notify} />
-        </TabsContent>
+        {/*
+          The *Settings* tab lived here. Reported: remove it. The connection is now a pop-up opened
+          from the switch card (protocol, username, password, enable password), and the only other
+          thing on the tab — an FTP account nothing transferred over — is gone entirely.
+        */}
 
         {/* --------------------------------------------------------- activity */}
         <TabsContent value="activity" className="mt-2">
@@ -760,6 +818,48 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         onAction={() => setMenu({ x: window.innerWidth / 2 - 120, y: 160 })}
       />
 
+      {/*
+        The connection pop-up: four fields and two exits. *Read switch* uses them once (nothing is
+        stored); *Save* stores them. It is opened from the switch card in Switch Manager, from the
+        header here, and by a context action that needs the login.
+      */}
+      <ConnectionDialog
+        open={connectionOpen}
+        deviceId={deviceId}
+        deviceName={detail.device.name}
+        address={detail.device.ipAddress}
+        connection={detail.connection}
+        onClose={() => setConnectionOpen(false)}
+        onRead={(input) => {
+          setConnectionOpen(false);
+          openRead(input);
+        }}
+        onSaved={async () => {
+          setConnectionOpen(false);
+          await load();
+        }}
+        notify={notify}
+      />
+
+      {/*
+        The read pop-up: a mini terminal in the middle of the page. Reported requirement — the
+        read button opens it, it connects to the switch, it has its own *Read device*, and every
+        command sent is visible on it.
+      */}
+      <MiniTerminalDialog
+        open={readOpen}
+        deviceId={deviceId}
+        deviceName={detail.device.name}
+        address={detail.device.ipAddress}
+        login={readLogin}
+        manual={readLogin === null && detail.connection.protocol === 'telnet' && !detail.connection.hasPassword}
+        onFinished={(result) => void onReadFinished(result)}
+        onClose={() => {
+          setReadOpen(false);
+          setReadLogin(null);
+        }}
+      />
+
       <VlanDialog
         open={Boolean(vlanDialog)}
         deviceId={deviceId}
@@ -780,221 +880,6 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         onFinished={onFinished}
       />
     </div>
-  );
-}
-
-/* --------------------------------------------------------------- port list */
-
-function PortListTab({
-  interfaces,
-  selection,
-  onSelect,
-  onOpen,
-  onContextMenu,
-  onAction,
-}: {
-  interfaces: ManagedInterface[];
-  selection: Selection;
-  onSelect: (selection: Selection) => void;
-  onOpen: (entry: ManagedInterface) => void;
-  onContextMenu: (point: { x: number; y: number }) => void;
-  onAction: (action: ContextAction) => void;
-}) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'connected' | 'disconnected' | 'disabled'>('all');
-  const [vlan, setVlan] = useState('all');
-  const [type, setType] = useState('all');
-  const [sort, setSort] = useState<'index' | 'name' | 'vlan' | 'speed'>('index');
-
-  const vlanIds = useMemo(
-    () => [...new Set(interfaces.map((entry) => entry.vlanId).filter((value): value is number => value !== null))].sort((a, b) => a - b),
-    [interfaces],
-  );
-  const types = useMemo(() => [...new Set(interfaces.map((entry) => entry.interfaceType))], [interfaces]);
-
-  const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const filtered = interfaces.filter((entry) => {
-      const state = portStateOf(entry);
-      if (filter === 'connected' && state !== 'up') return false;
-      if (filter === 'disconnected' && state !== 'down') return false;
-      if (filter === 'disabled' && state !== 'disabled') return false;
-      if (vlan !== 'all' && String(entry.vlanId ?? '') !== vlan) return false;
-      if (type !== 'all' && entry.interfaceType !== type) return false;
-      if (!needle) return true;
-      return [entry.interfaceName, entry.description, entry.manual?.name ?? '', String(entry.vlanId ?? '')]
-        .join(' ')
-        .toLowerCase()
-        .includes(needle);
-    });
-    const sorted = [...filtered];
-    sorted.sort((left, right) => {
-      switch (sort) {
-        case 'name':
-          return (
-            groupKeyOf(left.interfaceName).localeCompare(groupKeyOf(right.interfaceName)) ||
-            portNumberOf(left.interfaceName) - portNumberOf(right.interfaceName)
-          );
-        case 'vlan':
-          return (left.vlanId ?? 0) - (right.vlanId ?? 0);
-        case 'speed':
-          return (right.speedMbps ?? 0) - (left.speedMbps ?? 0);
-        default:
-          // Port order means the order on the hardware: first by port group, then
-          // by the port number in the name. Sorting by the device's index put the
-          // ports in whatever order the CLI listed them, which is not the order an
-          // operator reads a switch in.
-          return (
-            groupKeyOf(left.interfaceName).localeCompare(groupKeyOf(right.interfaceName)) ||
-            portNumberOf(left.interfaceName) - portNumberOf(right.interfaceName) ||
-            left.interfaceName.localeCompare(right.interfaceName)
-          );
-      }
-    });
-    return sorted;
-  }, [interfaces, query, filter, vlan, type, sort]);
-
-  const order = useMemo(() => rows.map((entry) => entry.interfaceName), [rows]);
-  const selected = useMemo(() => new Set(selection.selected), [selection.selected]);
-
-  return (
-    <Card>
-      <CardHeader className="gap-2 pb-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative">
-            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ports…" className="h-8 w-48 pl-8 text-[11px]" />
-          </div>
-          <Select value={filter} onValueChange={(value) => setFilter(value as typeof filter)}>
-            <SelectTrigger className="h-8 w-36 text-[11px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All states</SelectItem>
-              <SelectItem value="connected">Connected</SelectItem>
-              <SelectItem value="disconnected">Disconnected</SelectItem>
-              <SelectItem value="disabled">Disabled</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={vlan} onValueChange={setVlan}>
-            <SelectTrigger className="h-8 w-28 text-[11px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All VLANs</SelectItem>
-              {vlanIds.map((id) => (
-                <SelectItem key={id} value={String(id)}>
-                  VLAN {id}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={type} onValueChange={setType}>
-            <SelectTrigger className="h-8 w-32 text-[11px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All types</SelectItem>
-              {types.map((entry) => (
-                <SelectItem key={entry} value={entry}>
-                  {entry}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={sort} onValueChange={(value) => setSort(value as typeof sort)}>
-            <SelectTrigger className="h-8 w-32 text-[11px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="index">Port order</SelectItem>
-              <SelectItem value="name">Name</SelectItem>
-              <SelectItem value="vlan">VLAN</SelectItem>
-              <SelectItem value="speed">Speed</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <CardDescription className="text-[11px]">
-          {rows.length} of {interfaces.length} ports · {selection.selected.length} selected
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="px-2 pb-2 pt-0">
-        <Table>
-          <THead>
-            <TR>
-              <TH className="w-8" />
-              <TH>Port</TH>
-              <TH>Description</TH>
-              <TH>Status</TH>
-              <TH>VLAN</TH>
-              <TH>Speed</TH>
-              <TH>Duplex</TH>
-              <TH>PoE</TH>
-            </TR>
-          </THead>
-          <TBody>
-            {rows.map((entry) => {
-              const state = portStateOf(entry);
-              const isSelected = selected.has(entry.interfaceName);
-              return (
-                <TR
-                  key={entry.id}
-                  className={cn('cursor-pointer', isSelected && 'bg-primary/10')}
-                  onClick={(event) => onSelect(clickSelection(selection, order, entry.interfaceName, event))}
-                  onDoubleClick={() => onOpen(entry)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    onSelect(selection.selected.includes(entry.interfaceName) ? selection : { selected: [entry.interfaceName], anchor: entry.interfaceName });
-                    onContextMenu({ x: event.clientX, y: event.clientY });
-                  }}
-                >
-                  <TD>
-                    <span
-                      className={cn(
-                        'inline-block size-2 rounded-full',
-                        state === 'up' ? 'bg-success' : state === 'disabled' ? 'bg-warning' : state === 'down' ? 'bg-muted-foreground' : 'bg-border',
-                      )}
-                    />
-                  </TD>
-                  <TD className="font-mono text-[11px]">{entry.interfaceName}</TD>
-                  <TD className="max-w-[220px] truncate text-[11px] text-muted-foreground">
-                    {entry.description || entry.manual?.name || '—'}
-                  </TD>
-                  <TD className="text-[11px]">
-                    <span className={cn(state === 'up' ? 'text-success' : state === 'disabled' ? 'text-warning' : 'text-muted-foreground')}>
-                      {state === 'up' ? 'Connected' : state === 'disabled' ? 'Disabled' : state === 'down' ? 'Disconnected' : 'Unknown'}
-                    </span>
-                  </TD>
-                  <TD className="text-[11px]">{entry.vlanId ?? '—'}</TD>
-                  <TD className="text-[11px]">{entry.speedMbps === null ? '—' : entry.speedMbps >= 1000 ? `${entry.speedMbps / 1000}G` : `${entry.speedMbps}M`}</TD>
-                  <TD className="text-[11px]">{entry.duplex || '—'}</TD>
-                  <TD className="text-[11px]">{entry.poeSupported ? (entry.poeEnabled ? 'on' : 'off') : '—'}</TD>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-        {rows.length === 0 && <p className="py-8 text-center text-[11px] text-muted-foreground">No port matches the filter.</p>}
-        {rows.length > 0 && (
-          <div className="flex items-center justify-end gap-1 px-2 pt-2">
-            <Button size="xs" variant="ghost" onClick={() => onSelect(selectAll(order))}>
-              Select all {rows.length}
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => onSelect(clearSelection())}>
-              Clear
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!selection.selected.length}
-              onClick={() => onAction('vlan')}
-            >
-              Bulk action
-            </Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
   );
 }
 
@@ -1126,543 +1011,6 @@ function StatisticsTab({
         )}
       </CardContent>
     </Card>
-  );
-}
-
-/* ---------------------------------------------------------------- settings */
-
-function SettingsTab({
-  detail,
-  deviceId,
-  onSaved,
-  notify,
-}: {
-  detail: SwitchDetail;
-  deviceId: string;
-  onSaved: () => Promise<void>;
-  notify: (message: string) => void;
-}) {
-  const [username, setUsername] = useState(detail.connection.username);
-  const [password, setPassword] = useState('');
-  const [sshPort, setSshPort] = useState(String(detail.connection.sshPort));
-  // The transport the device is stored with. Telnet is offered because some switches
-  // answer on 23 and nothing else; the port follows the protocol when it is switched.
-  const [protocol, setProtocol] = useState(detail.connection.protocol === 'telnet' ? 'telnet' : 'ssh');
-  const [vendor, setVendor] = useState(detail.connection.vendorChoice);
-  const [execMode, setExecMode] = useState(detail.connection.execMode || 'auto');
-  const [enableSecret, setEnableSecret] = useState('');
-  const [busy, setBusy] = useState('');
-  /**
-   * The step-by-step connection test.
-   *
-   * Reported: "telnet still fails" left no way to tell whether the network, the login,
-   * privileged mode or the command itself was the problem. The test reports each step with
-   * the device's own words, so the failed step is the answer.
-   */
-  const [connectionTest, setConnectionTest] = useState<ConnectionTest | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [error, setError] = useState('');
-  /**
-   * The FTP account lives on the device, not in this app, so it is recorded here to be editable
-   * later rather than retyped for every transfer.
-   *
-   * SNMP used to sit next to it — community, port, and an "address method" that chose between
-   * SNMP and a subnet sweep. It was removed on request (*if it is not needed at all, remove it*):
-   * the console reads the switch's own ARP table in the same session as the ports, so nothing in
-   * this application needs a community string or UDP/161 any more.
-   */
-  const [services, setServices] = useState<SwitchServices | null>(null);
-  const [ftpUsername, setFtpUsername] = useState('');
-  const [ftpPassword, setFtpPassword] = useState('');
-  const [ftpPort, setFtpPort] = useState('21');
-
-  useEffect(() => {
-    void api.switchManager
-      .services(deviceId)
-      .then((loaded) => {
-        setServices(loaded);
-        setFtpUsername(loaded.ftp.username);
-        setFtpPort(String(loaded.ftp.port));
-      })
-      .catch(() => setServices(null));
-  }, [deviceId]);
-
-  const saveServices = async (clear?: 'ftp') => {
-    setBusy('services');
-    setError('');
-    try {
-      const saved = await api.switchManager.saveServices(deviceId, {
-        ...(clear === 'ftp' ? { clearFtpPassword: true } : ftpPassword ? { ftpPassword } : {}),
-        ftpUsername,
-        ftpPort: Number(ftpPort),
-      });
-      setServices(saved);
-      setFtpPassword('');
-      notify('FTP settings saved. The password is stored encrypted and never shown again.');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The service settings could not be saved.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  /**
-   * Ask the backend to walk the connection step by step.
-   *
-   * Reported: "telnet still fails" with no way to tell whether it was the network, the
-   * login, privileged mode or the command. This runs the same steps a read runs and shows
-   * each one with the device's own words, so the failed step is the answer.
-   */
-  const runConnectionTest = async () => {
-    setTesting(true);
-    setConnectionTest(null);
-    try {
-      setConnectionTest(await api.switchManager.testConnection(deviceId));
-    } catch (cause) {
-      /**
-       * A failure with no step is still an answer: the request itself did not get through
-       * (the password is missing, the switch is not registered, the session expired). Say
-       * that, rather than an empty panel.
-       */
-      const text = cause instanceof Error ? cause.message : 'The test could not run.';
-      setConnectionTest({
-        deviceId,
-        protocol,
-        host: '',
-        port: 0,
-        ok: false,
-        message: /paused|timeout|abort/i.test(text)
-          ? `The test did not finish in time: ${text}`
-          : text,
-        steps: [],
-      });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const save = async () => {
-    setBusy('save');
-    setError('');
-    try {
-      await api.switchManager.saveCredentials(deviceId, {
-        username,
-        ...(password ? { password } : {}),
-        protocol,
-        // Telnet has no exec channel; sending a stale `exec` preference would be stored
-        // and then ignored, so the honest value is `shell` for that transport.
-        execMode: protocol === 'telnet' ? 'shell' : execMode,
-        sshPort: Number(sshPort),
-        vendor,
-        ...(enableSecret ? { enableSecret } : {}),
-      });
-      setPassword('');
-      setEnableSecret('');
-      notify('Connection settings saved. Passwords are stored encrypted and never shown again.');
-      await onSaved();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The settings could not be saved.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const clearHostKey = async () => {
-    setBusy('hostkey');
-    try {
-      await api.switchManager.saveCredentials(deviceId, { clearHostKey: true });
-      notify('The pinned host key was cleared. The next connection will pin the key the device presents.');
-      await onSaved();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The host key could not be cleared.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  return (
-    <div className="grid gap-2 lg:grid-cols-2">
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle className="flex items-center gap-1.5">
-              <IconSettings className="size-4 text-primary" /> Device and connection
-            </CardTitle>
-            <CardDescription>The password is encrypted at rest and is never returned by the API.</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 pt-0">
-          <div className="grid grid-cols-2 gap-2 text-[11px]">
-            <div>
-              <p className="text-muted-foreground">Name</p>
-              <p className="font-medium">{detail.device.name}</p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Branch</p>
-              <p className="font-medium">{detail.device.branchName}</p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Address</p>
-              <p className="font-mono font-medium">{detail.device.ipAddress || 'not set'}</p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Model</p>
-              <p className="font-medium">{detail.device.model || 'unknown'}</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            {/*
-              The connection type is asked first, because it decides what the rest of the form
-              is allowed to ask for.
-
-              Reported: the form asked for a username and a password even when telnet was the
-              chosen transport, which is not what a telnet login is. A telnet vty uses one of
-              two shapes — `password …` / `login` (password only, no account) or a local
-              account — so telnet asks for a **password** and offers the username as optional;
-              SSH always needs the account, because ssh2 hands it to the server.
-            */}
-            <div className="flex flex-col gap-1 md:col-span-2">
-              <Label className="text-[11px]">Connection type</Label>
-              <Select
-                value={protocol}
-                onValueChange={(value) => {
-                  setProtocol(value);
-                  // The port follows the protocol: 22 for SSH, 23 for telnet. Leaving 22 on a
-                  // telnet device connects to the wrong listener or to nothing.
-                  setSshPort(value === 'telnet' ? '23' : '22');
-                }}
-              >
-                <SelectTrigger className="h-8 text-[11px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ssh">SSH (encrypted, needs a username and password)</SelectItem>
-                  <SelectItem value="telnet">Telnet (password only, or an account if the vty has one)</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-[10px] text-muted-foreground">
-                {protocol === 'telnet' ? (
-                  <span className="text-warning">
-                    Telnet is unencrypted: the password crosses the network in clear text. Use it only on a management
-                    network you control.
-                  </span>
-                ) : (
-                  <>SSH is encrypted and pins the device&apos;s host key on first use.</>
-                )}
-              </p>
-            </div>
-
-            {protocol === 'ssh' ? (
-              <div className="flex flex-col gap-1">
-                <Label className="text-[11px]">Username</Label>
-                <Input
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                  className="h-8 text-[11px]"
-                  autoComplete="off"
-                />
-                <p className="text-[10px] text-muted-foreground">The account SSH logs in with.</p>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1">
-                <Label className="text-[11px]">Username (optional)</Label>
-                <Input
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                  placeholder="leave empty for a password-only vty"
-                  className="h-8 text-[11px]"
-                  autoComplete="off"
-                />
-                <p className="text-[10px] text-muted-foreground">
-                  Leave empty when the vty is <span className="font-mono">password …</span> and{' '}
-                  <span className="font-mono">login</span>: nothing is sent at the username prompt, and the password is
-                  the only credential.
-                </p>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">
-                {protocol === 'telnet' ? 'Telnet password' : 'Password'} {detail.connection.hasPassword && '(stored)'}
-              </Label>
-              <Input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder={detail.connection.hasPassword ? 'leave blank to keep' : 'required'}
-                className="h-8 text-[11px]"
-                autoComplete="new-password"
-              />
-              {protocol === 'telnet' && (
-                <p className="text-[10px] text-muted-foreground">
-                  The line password, or the account password when a username is given.
-                </p>
-              )}
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">
-                Enable secret {detail.connection.hasEnableSecret && <span className="text-success">(stored)</span>}
-              </Label>
-              <Input
-                type="password"
-                value={enableSecret}
-                onChange={(event) => setEnableSecret(event.target.value)}
-                placeholder={detail.connection.hasEnableSecret ? 'leave blank to keep' : 'the password enable asks for'}
-                className="h-8 text-[11px]"
-                autoComplete="new-password"
-              />
-              <p className="text-[10px] text-muted-foreground">
-                Needed when the switch asks for a password after <span className="font-mono">enable</span>. Without it the
-                session stays unprivileged and every command is refused.
-              </p>
-            </div>
-            {/*
-              Reported: on a telnet connection this dropdown offered "SSH exec channel" —
-              a channel telnet does not have. A telnet session is a single stream, so the
-              only honest thing to show is that the transport is fixed for it.
-            */}
-            {protocol === 'telnet' ? (
-              <div className="flex flex-col gap-1">
-                <Label className="text-[11px]">Command transport</Label>
-                <p className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5 text-[10px] text-muted-foreground">
-                  Telnet is a single interactive stream: there is no exec channel to choose, and the session is
-                  always driven over its shell. Every command (including the port list) is read that way.
-                </p>
-              </div>
-            ) : (
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Command transport</Label>
-              <Select value={execMode} onValueChange={setExecMode}>
-                <SelectTrigger className="h-8 text-[11px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">Detect automatically (recommended)</SelectItem>
-                  <SelectItem value="shell">Interactive shell (always works on Cisco)</SelectItem>
-                  <SelectItem value="exec">SSH exec channel (only if the switch has no enable password)</SelectItem>
-                </SelectContent>
-              </Select>
-              {/*
-                Reported bug: this dropdown offered "SSH exec channel" as a plain
-                choice, and a switch that rejects exec (or answers it with nothing)
-                then returned empty output for every command while the app called it
-                a success. The measured value is shown so a wrong choice is visible,
-                and the warning names the consequence.
-              */}
-              <p className="text-[10px] text-muted-foreground">
-                {detail.connection.execMode === 'exec' || execMode === 'exec' ? (
-                  <span className="text-warning">
-                    Exec cannot answer a password prompt, so a switch that needs <span className="font-mono">enable</span>{' '}
-                    will refuse every command. Use “Detect automatically” unless you are sure it has no enable password.
-                  </span>
-                ) : (
-                  <>The exec channel is measured on the first read and remembered. A switch whose session needs{' '}
-                  <span className="font-mono">enable</span> must be driven over a shell.</>
-                )}
-              </p>
-              <p className="text-[10px] text-muted-foreground">
-                Measured on the last connection: <span className="font-mono">{detail.connection.execMode}</span>
-              </p>
-            </div>
-            )}
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">{protocol === 'telnet' ? 'Telnet port' : 'SSH port'}</Label>
-              <Input value={sshPort} onChange={(event) => setSshPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">Vendor</Label>
-              <Select value={vendor} onValueChange={setVendor}>
-                <SelectTrigger className="h-8 text-[11px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">Detect automatically</SelectItem>
-                  <SelectItem value="cisco_ios">Cisco IOS</SelectItem>
-                  <SelectItem value="cisco_iosxe">Cisco IOS-XE</SelectItem>
-                  <SelectItem value="hp_comware">HPE Comware</SelectItem>
-                  <SelectItem value="hp_procurve">HP ProCurve</SelectItem>
-                  <SelectItem value="aruba_os">ArubaOS-Switch</SelectItem>
-                  <SelectItem value="mikrotik_routeros">MikroTik RouterOS</SelectItem>
-                  <SelectItem value="generic">Generic (read-only)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="rounded border border-border bg-secondary/20 p-2 text-[10px]">
-            <p className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Host key</span>
-              {detail.connection.hostKeyPinned ? (
-                <span className="flex items-center gap-1 text-success">
-                  <IconCheck className="size-3" /> pinned {detail.connection.hostKeyAlgorithm}
-                </span>
-              ) : (
-                <span className="text-warning">not pinned yet</span>
-              )}
-            </p>
-            {detail.connection.hostKeyPinned && (
-              <>
-                <p className="mt-1 break-all font-mono text-[9px] text-muted-foreground">{detail.connection.hostKeyFingerprint}</p>
-                <Button size="xs" variant="ghost" className="mt-1 h-6 px-1 text-[10px]" onClick={() => void clearHostKey()} disabled={busy === 'hostkey'}>
-                  Clear pin (only if the device was replaced)
-                </Button>
-              </>
-            )}
-          </div>
-
-          {error && <p className="rounded border border-error/40 bg-error/10 px-2 py-1 text-[11px] text-error">{error}</p>}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void save()} disabled={busy === 'save'}>
-              {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save settings
-            </Button>
-            {/*
-              Reported: "telnet still fails" and there was no way to see which step failed.
-              This runs the same steps a read runs — log in, privileged mode, one command,
-              the port table — with the device's own words for each, and needs no SNMP.
-            */}
-            <Button size="sm" variant="outline" onClick={() => void runConnectionTest()} disabled={testing}>
-              {testing ? <IconLoader2 className="size-4 animate-spin" /> : <IconStethoscope className="size-4" />} Test connection
-            </Button>
-          </div>
-
-          {connectionTest && (
-            <div
-              className={cn(
-                'rounded border px-2 py-1.5 text-[11px]',
-                connectionTest.ok ? 'border-success/40 bg-success/10' : 'border-error/40 bg-error/10',
-              )}
-            >
-              <p className={cn('font-semibold', connectionTest.ok ? 'text-success' : 'text-error')}>{connectionTest.message}</p>
-              {connectionTest.steps.length > 0 && (
-                <ul className="mt-1 space-y-0.5">
-                  {connectionTest.steps.map((step) => (
-                    <li key={step.step} className="flex gap-1.5">
-                      <span className={step.ok ? 'text-success' : 'text-error'}>{step.ok ? '✓' : '✕'}</span>
-                      <span className="min-w-0">
-                        <span className="font-medium">{step.step}</span>
-                        {step.durationMs ? <span className="text-muted-foreground"> · {step.durationMs} ms</span> : null}
-                        <span className="block break-words text-muted-foreground">{step.detail}</span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle className="flex items-center gap-1.5">
-              <IconShieldCheck className="size-4 text-primary" /> Capabilities
-            </CardTitle>
-            <CardDescription>
-              {detail.lastRead.result === 'incomplete' || detail.lastRead.result === 'failed'
-                ? 'What this app supports on this vendor. The last read did not collect anything, so these are not evidence that the ports are unreadable.'
-                : 'Measured when the device was last read; an operation is only offered when its entry is true.'}
-            </CardDescription>
-          </div>
-          <Badge variant="outline" className={detail.capabilities.vendorDetected ? undefined : 'border-warning/40 text-warning'}>
-            {detail.capabilities.adapterLabel}
-          </Badge>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 pt-0">
-          {!detail.capabilities.vendorDetected && detail.capabilities.detectedAt && (
-            <div className="rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
-              <p className="font-medium">The vendor was not recognised, so this device is read-only.</p>
-              <p className="mt-0.5 text-warning/90">
-                The device answered, but its banner matched no known adapter. Choose the vendor explicitly in
-                Settings — the text the detection ran on is shown there so the choice is not a guess.
-              </p>
-              {detail.capabilities.detectionBanner && (
-                <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all rounded bg-background/60 p-1 font-mono text-[9px] text-muted-foreground">
-                  {detail.capabilities.detectionBanner}
-                </pre>
-              )}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-1">
-            {Object.entries(detail.capabilities.detected).map(([name, supported]) => (
-              <span
-                key={name}
-                className={cn(
-                  'rounded-full border px-2 py-0.5 text-[10px]',
-                  supported ? 'border-success/30 bg-success/10 text-success' : 'border-border text-muted-foreground',
-                )}
-              >
-                {name}
-              </span>
-            ))}
-          </div>
-          {detail.capabilities.detectedAt && (
-            <span className="text-[10px] text-muted-foreground">
-              read {new Date(detail.capabilities.detectedAt).toLocaleString()}
-            </span>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle className="flex items-center gap-1.5">
-              <IconServer className="size-4 text-primary" /> FTP account
-            </CardTitle>
-            <CardDescription>
-              The account saved on the device itself (<span className="font-mono">ip ftp username</span>). Saving here
-              records it for this application only — nothing is written to the switch.
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 pt-0">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">FTP username</Label>
-              <Input value={ftpUsername} onChange={(event) => setFtpUsername(event.target.value)} placeholder="from ip ftp username" className="h-8 text-[11px]" autoComplete="off" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">
-                FTP password {services?.ftp.hasPassword && <span className="text-success">(stored)</span>}
-              </Label>
-              <Input
-                type="password"
-                value={ftpPassword}
-                onChange={(event) => setFtpPassword(event.target.value)}
-                placeholder={services?.ftp.hasPassword ? 'leave blank to keep' : 'from ip ftp password'}
-                className="h-8 text-[11px]"
-                autoComplete="new-password"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-[11px]">FTP port</Label>
-              <Input value={ftpPort} onChange={(event) => setFtpPort(event.target.value)} className="h-8 text-[11px]" inputMode="numeric" />
-            </div>
-            <div className="flex flex-col justify-end gap-1">
-              <p className="text-[10px] text-muted-foreground">
-                Addresses are collected by the read itself — the switch&apos;s own ARP table and the camera inventory.
-                No SNMP is used anywhere in this application.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1">
-            <Button size="sm" onClick={() => void saveServices()} disabled={busy === 'services'}>
-              {busy === 'services' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} Save
-            </Button>
-            {services?.ftp.hasPassword && (
-              <Button size="xs" variant="ghost" className="h-6 px-1 text-[10px] text-destructive" onClick={() => void saveServices('ftp')} disabled={busy === 'services'}>
-                Clear FTP password
-              </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-    </div>
   );
 }
 

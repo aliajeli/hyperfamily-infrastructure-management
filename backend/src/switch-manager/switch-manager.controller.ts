@@ -8,14 +8,14 @@ import { TerminalService } from './terminal.service';
 const PROBE_FIELDS = ['refreshStats'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
 /**
- * Only the FTP account.
+ * Nothing is configurable here any more.
  *
- * Reported: *if SNMP is not needed at all, remove it.* The community string and its port were
- * accepted here long after nothing read them, which kept a credential in the settings form that
- * no feature used. They are refused now, like any other unknown field, so a client cannot store
- * one and believe it matters.
+ * SNMP was removed first (*if it is not needed at all, remove it*), then the FTP account (*the
+ * FTP account is not used either, so remove it*). Both were credentials with no reader, and
+ * accepting them kept a form alive that did nothing. Any field is now an unknown field, so a
+ * client is told plainly instead of storing something nothing uses.
  */
-const SERVICE_FIELDS = ['ftpUsername', 'ftpPassword', 'ftpPort', 'clearFtpPassword'] as const;
+const SERVICE_FIELDS: readonly string[] = [];
 
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
 const VLAN_FIELDS = ['kind', 'vlanId', 'name'] as const;
@@ -262,10 +262,21 @@ export class TerminalController {
    * and already privileged, which is the only way past a login the client cannot perform.
    */
   @Post('sessions/:id/read')
-  read(@Param('id') id: string, @Req() request: Request) {
+  async read(@Param('id') id: string, @Req() request: Request) {
     const actor = actorOf(request);
+    /** Whether this session asked to be closed once the read finished cleanly. */
+    const closeAfterRead = this.terminals.closesAfterRead(id);
     const target = this.terminals.readTarget(id, actor.id);
-    return this.switches.readFromTerminal(target.deviceId, actor.id, target, { refreshStats: false });
+    const result = await this.switches.readFromTerminal(target.deviceId, actor.id, target, { refreshStats: false });
+    /**
+     * A clean read closes the connection; a failed one keeps it.
+     *
+     * Reported requirement: after the read, if there was no error, close the connection. The
+     * session that stays open on a failure is the point — it shows what the device actually
+     * answered, which is the only place that answer exists.
+     */
+    if (closeAfterRead && !result.problem) this.terminals.closeQuietly(id);
+    return result;
   }
 
   @Get('sessions')
@@ -275,7 +286,19 @@ export class TerminalController {
 
   @Post('sessions')
   create(@Body() body: unknown, @Req() request: Request) {
-    const input = parseInputObject(body, ['kind', 'deviceId', 'shell', 'columns', 'rows', 'manual']);
+    const input = parseInputObject(body, [
+      'kind',
+      'deviceId',
+      'shell',
+      'columns',
+      'rows',
+      'manual',
+      'closeAfterRead',
+      'protocol',
+      'username',
+      'password',
+      'enableSecret',
+    ]);
     const kind = input.kind === 'local' ? 'local' : 'ssh';
     return this.terminals.create(actorOf(request), request.ip ?? request.socket.remoteAddress ?? '', {
       kind,
@@ -285,6 +308,22 @@ export class TerminalController {
       rows: input.rows === undefined ? undefined : Number(input.rows),
       /** Telnet only: the operator types the username, password and `enable` on the screen. */
       manual: input.manual === true,
+      /**
+       * A login typed in the switch's settings pop-up, used for this session and nothing else.
+       *
+       * Reported requirement: the pop-up offers the connection type, the username, the password
+       * and the enable password, and the read then runs with them. Writing them into the stored
+       * rows to open one session would change what every later read does, so they travel with the
+       * request instead.
+       */
+      credentials: {
+        ...(input.protocol === undefined ? {} : { protocol: String(input.protocol) }),
+        ...(input.username === undefined ? {} : { username: String(input.username) }),
+        ...(input.password === undefined ? {} : { password: String(input.password) }),
+        ...(input.enableSecret === undefined ? {} : { enableSecret: String(input.enableSecret) }),
+      },
+      /** Closed as soon as a read over it reports no problem. */
+      closeAfterRead: input.closeAfterRead === true,
     });
   }
 

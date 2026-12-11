@@ -42,6 +42,8 @@ type Runtime = {
   pty: IPty | null;
   listeners: Set<(message: unknown) => void>;
   lastActivityMs: number;
+  /** Close this session after a read over it that reported no problem (see `create`). */
+  closeAfterRead?: boolean;
   /** The line being typed on a hand-logged-in session, and how much output was already judged. */
   typedLine?: string;
   typedSeen?: number;
@@ -313,12 +315,27 @@ export class TerminalService implements OnModuleInit {
   }
 
   /** Fill in the inventory fields the terminal header shows. */
-  private deviceInfo(deviceId: string, manual = false): {
+  /**
+   * The connection this session will use: the inventory's, with anything typed for it this once.
+   *
+   * `overrides` is what the operator typed in the switch's settings pop-up — the protocol, the
+   * account, the password and the enable secret — and it applies to *this session only*. Nothing
+   * here writes to the database: a session opened with a hand-typed password must not silently
+   * replace the stored one for every later read. A field that is not given falls back to the
+   * stored value, so the pop-up can change one thing without losing the rest.
+   */
+  private deviceInfo(
+    deviceId: string,
+    manual = false,
+    overrides?: { protocol?: string; username?: string; password?: string; enableSecret?: string },
+  ): {
     name: string; branchName: string; ip: string; port: number; protocol: 'ssh' | 'telnet';
     username: string; password: string; hostKey: { algorithm: string; base64: string } | null;
     title: string;
     /** No stored login is used: the operator types it (telnet only). */
     manual?: boolean;
+    /** The privileged-mode secret to use for this session, from the stored row or the override. */
+    enableSecret?: string;
   } {
     const device = this.db.connection
       .prepare(
@@ -332,13 +349,15 @@ export class TerminalService implements OnModuleInit {
       | {
           username: string; password_ciphertext: string; password_iv: string; password_tag: string;
           ssh_port: number; host_key_base64: string; host_key_algorithm: string; protocol?: string;
+          enable_ciphertext?: string; enable_iv?: string; enable_tag?: string;
         }
       | undefined;
     /**
      * Telnet may have no username: the line password is the credential. SSH cannot — the
      * transport hands the account to ssh2 — so only that combination is refused.
      */
-    const protocol = normaliseProtocol((credentials as { protocol?: string } | undefined)?.protocol);
+    const typedProtocol = overrides?.protocol === undefined ? undefined : normaliseProtocol(overrides.protocol);
+    const protocol = typedProtocol ?? normaliseProtocol(credentials?.protocol);
     /**
      * A manual login needs nothing stored.
      *
@@ -353,39 +372,64 @@ export class TerminalService implements OnModuleInit {
         branchName: device.branch_name,
         ip: device.management_ip,
         port: credentials?.ssh_port ?? DEFAULT_PORTS.telnet,
-        protocol: normaliseProtocol((credentials as { protocol?: string } | undefined)?.protocol) ?? protocol,
-        username: credentials?.username ?? '',
+        protocol,
+        username: overrides?.username ?? credentials?.username ?? '',
         password: '',
         hostKey: null,
+        enableSecret: overrides?.enableSecret ?? '',
         title: `${device.name} (${device.management_ip})`,
         manual: true,
       };
     }
-    if (!credentials || (!credentials.username && protocol !== 'telnet')) {
+    /**
+     * A typed login is a login.
+     *
+     * The settings pop-up exists so the operator can type the account, the password and the
+     * enable secret and then press *Read switch* without anything being saved first, so a typed
+     * username satisfies the requirement that would otherwise refuse the session.
+     */
+    const username = overrides?.username ?? credentials?.username ?? '';
+    if (!overrides?.password && (!credentials || (!credentials.username && protocol !== 'telnet'))) {
       throw new BadRequestException(
         protocol === 'telnet'
           ? 'Register the telnet password for this switch before opening a terminal.'
           : 'Register SSH credentials for this switch before opening a terminal.',
       );
     }
+    if (overrides?.password && !username && protocol !== 'telnet') {
+      throw new BadRequestException('An SSH login needs a username as well as a password.');
+    }
     if (!device.management_ip) throw new BadRequestException('This switch has no management address in the inventory.');
-    const password = openSecret({
-      ciphertext: credentials.password_ciphertext,
-      iv: credentials.password_iv,
-      tag: credentials.password_tag,
-    });
+    const password =
+      overrides?.password ??
+      (credentials
+        ? openSecret({
+            ciphertext: credentials.password_ciphertext,
+            iv: credentials.password_iv,
+            tag: credentials.password_tag,
+          })
+        : '');
     if (!password) throw new BadRequestException('The stored password could not be read; re-enter it first.');
+    const storedEnable =
+      credentials?.enable_ciphertext
+        ? openSecret({
+            ciphertext: credentials.enable_ciphertext,
+            iv: credentials.enable_iv ?? '',
+            tag: credentials.enable_tag ?? '',
+          })
+        : '';
     return {
       name: device.name,
       branchName: device.branch_name,
       ip: device.management_ip,
-      port: credentials.ssh_port,
-      protocol: normaliseProtocol(credentials.protocol),
-      username: credentials.username,
+      port: credentials?.ssh_port ?? DEFAULT_PORTS[protocol],
+      protocol,
+      username,
       password,
-      hostKey: credentials.host_key_base64
+      hostKey: credentials?.host_key_base64
         ? { algorithm: credentials.host_key_algorithm, base64: credentials.host_key_base64 }
         : null,
+      enableSecret: overrides?.enableSecret ?? storedEnable,
       title: `${device.name} (${device.management_ip})`,
     };
   }
@@ -397,8 +441,10 @@ export class TerminalService implements OnModuleInit {
     columns: number,
     rows: number,
     manual = false,
+    overrides?: { protocol?: string; username?: string; password?: string; enableSecret?: string },
+    closeAfterRead = false,
   ): Promise<Runtime> {
-    const target = this.deviceInfo(deviceId, manual === true);
+    const target = this.deviceInfo(deviceId, manual === true, overrides);
     /**
      * A hand-typed login is a telnet idea only.
      *
@@ -444,6 +490,7 @@ export class TerminalService implements OnModuleInit {
       pty: null,
       listeners: new Set(),
       lastActivityMs: Date.now(),
+      closeAfterRead,
       close: (reason) => this.finish(info.id, reason, 'closed'),
     };
 
@@ -471,6 +518,8 @@ export class TerminalService implements OnModuleInit {
               password: target.password,
               protocol: target.protocol,
               hostKey: target.hostKey,
+              /** Used by the runner's own `enable` step (SSH asks for it after the shell opens). */
+              enableSecret: target.enableSecret,
             },
             { allowFirstUse: !target.hostKey },
           )
@@ -563,7 +612,15 @@ export class TerminalService implements OnModuleInit {
    * one thing we do not.
    */
   private async openTelnetForTerminal(
-    target: { ip: string; port: number; username: string; password: string; hostKey: { algorithm: string; base64: string } | null },
+    target: {
+      ip: string;
+      port: number;
+      username: string;
+      password: string;
+      hostKey: { algorithm: string; base64: string } | null;
+      /** The privileged-mode secret, when the pop-up or the stored row supplies one. */
+      enableSecret?: string;
+    },
     runtime: Runtime,
     manual = false,
   ): Promise<{
@@ -578,6 +635,14 @@ export class TerminalService implements OnModuleInit {
         password: target.password,
         protocol: 'telnet',
         hostKey: target.hostKey,
+        /**
+         * The enable step, inside the login.
+         *
+         * Reported requirement: enter `en`, send the enable password from the settings, and *then*
+         * start reading. Telnet has one stream and one reader, so the `enable` belongs to the login
+         * handshake — doing it afterwards would race the operator's screen for the same bytes.
+         */
+        enableSecret: target.enableSecret,
       },
       /**
        * The login resolves at a prompt. On a password-only vty that happens without the
@@ -839,6 +904,25 @@ export class TerminalService implements OnModuleInit {
       rows?: number;
       /** Telnet only: the operator types the whole login instead of the console using stored ones. */
       manual?: boolean;
+      /**
+       * A login supplied for this session only, not stored anywhere.
+       *
+       * Reported requirement: the switch's settings card offers "type the connection", and the
+       * read then uses what was typed there. Some of that is a whole different device — the
+       * protocol, the account, the password, the enable secret — and writing it into the stored
+       * rows to open one session would silently change what every later read does. So the values
+       * are used for this session and for nothing else. A field that is not given falls back to
+       * the stored one.
+       */
+      credentials?: { protocol?: string; username?: string; password?: string; enableSecret?: string };
+      /**
+       * Close the session as soon as a read over it has finished without a problem.
+       *
+       * Reported requirement: after the read, if there was no error, close the connection. A
+       * failed read keeps the session open, because that is the screen the operator needs to see
+       * what the device actually answered.
+       */
+      closeAfterRead?: boolean;
     },
   ): Promise<TerminalSessionInfo> {
     const columns = Number(input.columns ?? 120);
@@ -848,7 +932,16 @@ export class TerminalService implements OnModuleInit {
 
     const runtime =
       input.kind === 'ssh'
-        ? await this.openSsh(String(input.deviceId ?? ''), actor, clientIp, safeColumns, safeRows, input.manual === true)
+        ? await this.openSsh(
+            String(input.deviceId ?? ''),
+            actor,
+            clientIp,
+            safeColumns,
+            safeRows,
+            input.manual === true,
+            input.credentials,
+            input.closeAfterRead === true,
+          )
         : this.openLocal(actor, clientIp, (input.shell ?? 'powershell') as ShellName, safeColumns, safeRows);
     return runtime.info;
   }
@@ -1004,6 +1097,21 @@ export class TerminalService implements OnModuleInit {
   }
 
   /**
+   * Close a session on the console's own initiative, after a read it ran.
+   *
+   * Reported requirement: when the read finishes without an error, the connection is closed.
+   * The operator's terminal is a way *into* the switch, not a place to leave open in the
+   * background — but a read that failed keeps it open, because that is the screen showing what
+   * the device actually answered.
+   */
+  closeQuietly(sessionId: string, reason = 'Closed after the switch was read.'): void {
+    const runtime = this.sessions.get(sessionId);
+    if (!runtime) return;
+    this.finish(sessionId, reason, 'closed');
+    this.sessions.delete(sessionId);
+  }
+
+  /**
    * The live shell a read can borrow, plus the device it is connected to.
    *
    * Reported requirement: open the terminal, log in, run `enable`, and *then* press a button
@@ -1016,6 +1124,11 @@ export class TerminalService implements OnModuleInit {
    * A local shell is refused: there is no switch behind it, and pretending otherwise would
    * read the workstation.
    */
+  /** Whether this session asked to be closed once a read over it succeeded. */
+  closesAfterRead(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.closeAfterRead === true;
+  }
+
   readTarget(sessionId: string, actorId: string): {
     deviceId: string;
     deviceName: string;

@@ -542,17 +542,18 @@ export type SwitchSnapshot = {
   operStatus: string;
 };
 
+/**
+ * The FTP account, and nothing else.
+ *
+ * SNMP was removed outright, and the FTP account followed it: nothing in this application
+ * uploads or downloads over FTP — a config archive and a firmware image are read and written
+ * with console commands — so a stored account was a credential with no reader. The endpoint is
+ * kept (and answers an empty account) so an older build's request does not fail, but the switch
+ * page no longer offers it.
+ */
 export type SwitchServices = {
-  /**
-   * No SNMP.
-   *
-   * Reported: *if SNMP is not needed at all, remove it.* It was removed — the port table and the
-   * address table both come from the console session — so the only thing an older build's field
-   * can be is absent. Kept in the type as a fixed `false` so a screen cannot be written that
-   * expects a community to configure.
-   */
   snmp: { supported: false };
-  ftp: { username: string; hasPassword: boolean; port: number };
+  ftp: { supported: false };
   updatedAt: string;
 };
 
@@ -622,6 +623,15 @@ export type MacSummary = {
   capturedAt: string;
   /** Addresses learned per interface name. */
   byInterface: Record<string, number>;
+  /**
+   * The addresses themselves, per interface name.
+   *
+   * Reported requirement: the port map needs a MAC column, and a port with more than one address
+   * has to show the others on hover — which the count alone cannot do. `byInterface` stays, so a
+   * caller that only needs "how many" does not have to count an array, and this list is the same
+   * rows the MAC table tab shows (newest first, capped per port).
+   */
+  macsByInterface?: Record<string, { mac: string; vlanId: number | null; entryType: string }[]>;
 };
 
 export type SwitchProbeResult = {
@@ -1097,8 +1107,23 @@ export const api = {
      * `manual` opens a telnet switch without the console logging in: the operator types the
      * username, the password and `enable` on the screen, and every keystroke goes to the device.
      */
-    create: (input: { kind: 'local' | 'ssh'; deviceId?: string; shell?: string; columns?: number; rows?: number; manual?: boolean }) =>
-      request<TerminalSession>('/api/v1/terminal/sessions', json('POST', input)),
+    /**
+     * `credentials` is a login typed in the switch's settings pop-up, used for this session only;
+     * `closeAfterRead` closes the session once a read over it reports no problem.
+     */
+    create: (input: {
+      kind: 'local' | 'ssh';
+      deviceId?: string;
+      shell?: string;
+      columns?: number;
+      rows?: number;
+      manual?: boolean;
+      closeAfterRead?: boolean;
+      protocol?: 'ssh' | 'telnet';
+      username?: string;
+      password?: string;
+      enableSecret?: string;
+    }) => request<TerminalSession>('/api/v1/terminal/sessions', json('POST', input)),
     close: (id: string) => request<{ success: boolean }>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}`, json('DELETE')),
     /** The websocket URL for a session; the session cookie travels with it. */
     /**

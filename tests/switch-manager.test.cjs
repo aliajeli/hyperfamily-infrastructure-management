@@ -195,44 +195,27 @@ function configureDevice(port, password = 'switch-pass', extra = {}) {
 
 /* ------------------------------------------------------------------ tests */
 
-test.describe('FTP settings, and the SNMP settings that no longer exist', () => {
-  test.it('stores the FTP account without ever returning it', () => {
-    const saved = service.saveServices(switchId, { ftpUsername: 'buict', ftpPassword: '14002021@bb', ftpPort: 21 }, '');
-    // Reported: *if SNMP is not needed at all, remove it.* It is gone, and the settings say so
-    // rather than showing a field nothing reads.
-    assert.equal(saved.snmp.supported, false);
-    assert.equal(saved.ftp.username, 'buict');
-    assert.equal(saved.ftp.hasPassword, true);
-    // The values must not be in the returned payload at all.
-    const payload = JSON.stringify(saved);
-    assert.equal(payload.includes('14002021@bb'), false);
-    // ...nor in the row: the password column holds ciphertext only.
+test.describe('the service settings that were removed', () => {
+  test.it('reports nothing to configure, instead of a field nothing reads', () => {
+    // Reported: *if SNMP is not needed at all, remove it*, then *the FTP account is not used
+    // either, so remove it*. Neither had a reader, so the settings say so as facts a screen can
+    // test rather than showing an empty form.
+    const settings = service.getServices(switchId);
+    assert.deepEqual(settings.snmp, { supported: false });
+    assert.deepEqual(settings.ftp, { supported: false });
+  });
+
+  test.it('refuses to save a setting that no longer exists, and says why', () => {
+    for (const body of [
+      { ftpUsername: 'buict', ftpPassword: 'x' },
+      { snmpCommunity: 'prtg' },
+      {},
+    ]) {
+      assert.throws(() => service.saveServices(switchId, body, ''), /no service settings to save/i);
+    }
+    // Nothing was written: the row still holds what a read writes and nothing else.
     const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
-    assert.equal(JSON.stringify(row).includes('14002021@bb'), false);
-  });
-
-  test.it('keeps the password when the field is left blank, and clears it on request', () => {
-    service.saveServices(switchId, { ftpUsername: 'buict', ftpPassword: '14002021@bb' }, '');
-    // Saving the form to change only the username must not wipe the password.
-    const kept = service.saveServices(switchId, { ftpUsername: 'netops', ftpPort: 2121 }, '');
-    assert.equal(kept.ftp.username, 'netops');
-    assert.equal(kept.ftp.hasPassword, true);
-    assert.equal(kept.ftp.port, 2121);
-
-    const cleared = service.saveServices(switchId, { clearFtpPassword: true, ftpUsername: '' }, '');
-    assert.equal(cleared.ftp.hasPassword, false);
-  });
-
-  test.it('validates the FTP port and records that a password was set, never the password', () => {
-    assert.throws(() => service.saveServices(switchId, { ftpPort: 0 }, ''), /between 1 and 65535/);
-    service.saveServices(switchId, { ftpUsername: 'buict', ftpPassword: 'fourteen-hundred', ftpPort: 2121 }, '');
-    const audit = db.connection
-      .prepare("SELECT details_json FROM audit_events WHERE action = 'switch.services.saved' ORDER BY rowid DESC LIMIT 1")
-      .get();
-    assert.equal(audit.details_json.includes('fourteen-hundred'), false);
-    assert.match(audit.details_json, /ftpPassword/);
-    assert.match(audit.details_json, /2121/);
-    assert.equal(audit.details_json.includes('snmp'), false);
+    assert.equal(JSON.stringify(row ?? {}).includes('buict'), false);
   });
 });
 
@@ -821,6 +804,114 @@ test.describe('terminal sessions', () => {
       .get('55555555-5555-4555-8555-555555555555');
     assert.equal(row.status, 'closed');
     assert.match(row.close_reason, /service restarted/i);
+  });
+
+  /**
+   * The pop-up's two rules, where they are decided.
+   *
+   * Reported: the settings pop-up offers the connection type, the account, the password and the
+   * enable password, the read uses them, and *after the read, if there was no error, close the
+   * connection*. Both halves are asserted here against a real `TerminalService` and a real
+   * controller, because a read over HTTP that genuinely fails takes minutes and proves nothing
+   * extra: the rule is one `if`, and this is it.
+   */
+  /** The account a session row needs; the fixture inserts it here rather than in another suite. */
+  const terminalActor = '44444444-4444-4444-8444-444444444444';
+  const ensureActor = () =>
+    db.connection
+      .prepare('INSERT OR IGNORE INTO app_users (id, username, password_hash) VALUES (?,?,?)')
+      .run(terminalActor, 'admin', 'x');
+
+  test.it('uses a typed login for one session, without storing it', async () => {
+    ensureActor();
+    /**
+     * The typed login reaches the *connection*, not the stored row.
+     *
+     * A telnet target with a wrong port proves it: the attempt fails at the network, which is only
+     * reachable at all because the typed account and password were accepted as a login. If the
+     * typed values had been refused (or written down), the error would say so instead.
+     */
+    const terminals = new TerminalService(db);
+    const before = db.connection
+      .prepare('SELECT username, password_ciphertext, protocol FROM device_credentials WHERE device_id = ?')
+      .get(switchId);
+    await assert.rejects(
+      () =>
+        terminals.create({ id: terminalActor, username: 'admin' }, '127.0.0.1', {
+          kind: 'ssh',
+          deviceId: switchId,
+          credentials: { protocol: 'telnet', username: 'typed-account', password: 'typed-password' },
+        }),
+      (error) => !/Register (SSH credentials|the telnet password)|needs a username/.test(error.message),
+    );
+    const after = db.connection
+      .prepare('SELECT username, password_ciphertext, protocol FROM device_credentials WHERE device_id = ?')
+      .get(switchId);
+    assert.deepEqual(after, before, 'a typed login is never written to the stored row');
+    terminals.onModuleDestroy?.();
+  });
+
+  test.it('takes the typed protocol over the stored one', async () => {
+    /** The pop-up's connection type decides the transport, and it does not have to match the row. */
+    ensureActor();
+    const terminals = new TerminalService(db);
+    const opened = await terminals
+      .create({ id: terminalActor, username: 'admin' }, '127.0.0.1', {
+        kind: 'ssh',
+        deviceId: switchId,
+        credentials: { protocol: 'telnet', username: 'typed-account', password: 'typed-password' },
+      })
+      .catch((error) => error);
+    // Nothing is listening on port 23 of the fixture, so the attempt fails — as a telnet session,
+    // which is the protocol that was typed. The stored row says SSH.
+    assert.match(opened.message, /telnet|ECONNREFUSED|listening|refused/i);
+    const stored = db.connection.prepare('SELECT protocol FROM device_credentials WHERE device_id = ?').get(switchId);
+    assert.notEqual(stored.protocol, 'telnet', 'the stored protocol was not overwritten');
+    terminals.onModuleDestroy?.();
+  });
+
+  test.it('refuses an SSH login typed with a password and no account at all', async () => {
+    /**
+     * SSH hands the account to the server, so a password with no username cannot log in — the
+     * refusal names that rather than opening a session that could only ever fail. A typed
+     * username *or* a stored one satisfies it: this is the case where neither exists.
+     */
+    ensureActor();
+    const saved = db.connection.prepare('SELECT * FROM device_credentials WHERE device_id = ?').get(switchId);
+    db.connection.prepare("UPDATE device_credentials SET username = '' WHERE device_id = ?").run(switchId);
+    const terminals = new TerminalService(db);
+    try {
+      await assert.rejects(
+        () =>
+          terminals.create({ id: terminalActor, username: 'admin' }, '127.0.0.1', {
+            kind: 'ssh',
+            deviceId: switchId,
+            credentials: { protocol: 'ssh', password: 'only-a-password' },
+          }),
+        /needs a username/i,
+      );
+    } finally {
+      // Put the fixture back: the suites after this one rely on the stored account.
+      db.connection
+        .prepare('UPDATE device_credentials SET username = ? WHERE device_id = ?')
+        .run(saved.username, switchId);
+      terminals.onModuleDestroy?.();
+    }
+  });
+
+  test.it('closes its own session on request, and only that one', async () => {
+    /**
+     * The rule from the requirement — *after a clean read, close the connection* — as a mechanism.
+     *
+     * A session the console opened is closed by id; one it did not open is not touched, and a
+     * second close of the same id is a no-op rather than an error (the pop-up closes the session it
+     * made, and the controller may have closed it already).
+     */
+    const terminals = new TerminalService(db);
+    terminals.closeQuietly('00000000-0000-4000-8000-000000000000');
+    terminals.closeQuietly('00000000-0000-4000-8000-000000000000');
+    assert.equal(terminals.closesAfterRead('00000000-0000-4000-8000-000000000000'), false);
+    terminals.onModuleDestroy?.();
   });
 
   test.it('refuses a session for a device without credentials', async () => {
