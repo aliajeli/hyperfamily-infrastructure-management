@@ -82,6 +82,15 @@ export type MiniTerminalProps = {
    * `enable` — so the login, the enable and the commands that follow are all in this transcript.
    */
   interfaces?: ManagedInterface[];
+  /**
+   * The change the pop-up was opened for, straight from the right-click menu.
+   *
+   * Reported requirement: right-clicking a port to send a command (*Enable*, *Disable*, …) has to
+   * open this mini terminal first, log in, run `en`, and only then — when the operator presses
+   * **Send** — do the thing. The port and the action are therefore carried in, and the button is
+   * gated on the switch actually being at a privileged prompt.
+   */
+  initialAction?: { port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null;
   /** Called with the read's result, so the page behind the pop-up can reload. */
   onFinished: (result: TerminalRead) => void;
   /** Called after a port change finished, so the page behind the pop-up can reload. */
@@ -120,6 +129,7 @@ export function MiniTerminalDialog({
   login,
   manual,
   interfaces,
+  initialAction,
   onFinished,
   onChanged,
   onClose,
@@ -141,8 +151,25 @@ export function MiniTerminalDialog({
   const [changeValue, setChangeValue] = useState('');
   const [changing, setChanging] = useState(false);
   const [changeMessage, setChangeMessage] = useState('');
+  /**
+   * Where the switch's own prompt is: `enabled` is `hostname#`, `user` is `hostname>`.
+   *
+   * Reported requirement: nothing runs on a port until the terminal is logged in, `en` has been
+   * done, and the operator presses Send. A login and an `en` are claims; the prompt is the
+   * evidence. The Send button below is disabled until the device itself shows `#`.
+   */
+  const [promptMode, setPromptMode] = useState<'unknown' | 'enabled' | 'user'>('unknown');
 
   secretsRef.current = [login?.password ?? '', login?.enableSecret ?? ''].filter(Boolean);
+
+  /** The port and the action the menu asked for, put in the form as the pop-up opens. */
+  useEffect(() => {
+    if (!open || !initialAction) return;
+    setChangePort(initialAction.port);
+    setChangeAction(initialAction.action);
+    setChangeValue('');
+    setChangeMessage('');
+  }, [open, initialAction]);
 
   /**
    * Write to the screen — or hold the text until there is one.
@@ -247,6 +274,7 @@ export function MiniTerminalDialog({
     setState('connecting');
     setError('');
     setResult(null);
+    setPromptMode('unknown');
     /**
      * The screen is cleared before the first line, and the first line is always written by this
      * component: a pop-up that opened on a blank screen is exactly what was reported, and a
@@ -302,6 +330,18 @@ export function MiniTerminalDialog({
           return;
         }
         if (message.type === 'data' && typeof message.data === 'string') {
+          /**
+           * Read the prompt off the stream.
+           *
+           * The last line the device printed, with the colour codes taken out: `core-sw-1#` means
+           * the session is in `en` and the switch will accept a configuration command, `core-sw-1>`
+           * means it is not and the change would be refused. Only the last line is judged, so a
+           * `#` inside a table cannot be mistaken for a prompt.
+           */
+          const plain = message.data.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+          const lastLine = plain.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() ?? '';
+          if (/^[\w.\-]*(?:\([^)]*\))?#$/.test(lastLine)) setPromptMode('enabled');
+          else if (/^[\w.\-]*(?:\([^)]*\))?>$/.test(lastLine)) setPromptMode('user');
           if (message.replay) {
             /**
              * A replay replaces the screen, not appends to it.
@@ -415,6 +455,26 @@ export function MiniTerminalDialog({
   };
 
   /**
+   * Type `en` into the session, from here, so the prompt the change needs is reached on screen.
+   *
+   * Reported requirement: the mini terminal logs in, runs `en`, and only then can Send do the
+   * change. On a telnet session this pop-up does not type — it watches — so the `en` goes through
+   * the console's own echo channel into the session: the line appears on the screen exactly as if
+   * the operator had typed it, and the device answers it.
+   */
+  const enablePrompt = useCallback(() => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    api.terminal
+      .typeLine(id, 'en')
+      .then(() => undefined)
+      .catch((cause) => {
+        const message = cause instanceof Error ? cause.message : 'The session would not take a command.';
+        write(`\x1b[31m${message}\x1b[0m\r\n`);
+      });
+  }, []);
+
+  /**
    * A change on one port, over the session on screen.
    *
    * Preview first — the exact commands — then execute. Both carry the session id, so the change is
@@ -468,7 +528,7 @@ export function MiniTerminalDialog({
       <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
-            Read device — {deviceName}
+            {initialAction ? 'Send a command' : 'Read device'} — {deviceName}
             <span className="font-mono text-[10px] font-normal text-muted-foreground">{address}</span>
           </DialogTitle>
         </DialogHeader>
@@ -540,7 +600,45 @@ export function MiniTerminalDialog({
 
           {/* A change on one port, on this screen and over this session. */}
           {interfaces && interfaces.length > 0 && (
-            <div className="flex flex-wrap items-end gap-1 rounded-lg border border-border bg-secondary/20 p-2">
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-secondary/20 p-2">
+              {/**
+                * The gate, said in one line.
+                *
+                * Reported requirement: nothing runs on a port until the mini terminal is logged in,
+                * `en` has been done, and Send is pressed. The state is shown rather than assumed —
+                * a Send button that is greyed out with no reason is the thing that gets reported
+                * next.
+                */}
+              <p
+                className={cn(
+                  'flex flex-wrap items-center gap-1.5 rounded px-1.5 py-1 text-[10px]',
+                  promptMode === 'enabled'
+                    ? 'bg-success/10 text-success'
+                    : 'bg-warning/10 text-warning',
+                )}
+              >
+                {promptMode === 'enabled' ? (
+                  <>
+                    <IconPlugConnected className="size-3" /> The switch is at a privileged prompt — Send will run{' '}
+                    <span className="font-mono">{changeAction}</span> on <span className="font-mono">{changePort || 'the chosen port'}</span>.
+                  </>
+                ) : (
+                  <>
+                    <IconLoader2 className={cn('size-3', state === 'open' && 'animate-spin')} />
+                    {state !== 'open'
+                      ? 'Connecting to the switch…'
+                      : promptMode === 'user'
+                        ? 'The switch is at the user prompt (>) — run en above before sending.'
+                        : 'Waiting for the switch to answer at a privileged prompt (#'}
+                    {promptMode === 'user' && (
+                      <Button size="xs" variant="outline" className="h-5 text-[9px]" onClick={enablePrompt}>
+                        Send en
+                      </Button>
+                    )}
+                  </>
+                )}
+              </p>
+              <div className="flex flex-wrap items-end gap-1">
               <div className="flex flex-col gap-1">
                 <label htmlFor="mini-change-port" className="text-[10px] text-muted-foreground">Port</label>
                 <select
@@ -586,16 +684,24 @@ export function MiniTerminalDialog({
               )}
               <Button
                 size="xs"
-                variant="outline"
                 className="h-7"
-                disabled={changing || !changePort || state !== 'open'}
+                /**
+                 * Send, and nothing before it.
+                 *
+                 * Reported requirement: the operation runs when the operator presses Send — after
+                 * the login and the `en`, with the prompt on screen proving it. Everything before
+                 * this button is a preview; the button is the only thing that writes.
+                 */
+                disabled={changing || !changePort || state !== 'open' || promptMode !== 'enabled'}
                 onClick={() => void runChange()}
+                title={promptMode === 'enabled' ? 'Run this change on the session above' : 'Wait for a privileged prompt (#) first'}
               >
-                {changing ? <IconLoader2 className="size-3.5 animate-spin" /> : null} Apply on this session
+                {changing ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconPlugConnected className="size-3.5" />} Send
               </Button>
               {changeMessage && (
                 <p className="w-full text-[10px] text-muted-foreground">{changeMessage}</p>
               )}
+              </div>
             </div>
           )}
 

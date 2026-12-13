@@ -1563,6 +1563,50 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ae. The Terminal page is tabs, snippets are names, and Send is a step (1.1.8, twenty-first review)
+
+The round's lesson: a terminal page is a *place*, and three things had been put at the edge of it
+instead of inside it — the switcher, the snippets and the last step of a port command.
+
+**1. `TerminalView` is a tab strip, and the first tab is the workspace.** `showHome` is still the
+state, but the first tab is now `WorkspaceTab`: the old hero card (figures from the inventory, host
+shells, theme, font size) on top, *Terminal — Workspace* below it with every switch grouped by branch
+from `api.switchManager.list()`. `openSwitch(deviceId)` reuses the pane of a session that is already
+open for that switch (`revealTab`) and otherwise calls `openSwitchSession(deviceId, { silent: true })`;
+`openLocal(shell)` does the same for the host shells. Props are all callbacks — the tab owns no state
+of its own except the vendor label.
+
+**2. Snippets are a name, and applying one is a write.** `SnippetList` renders `snippet.name` only,
+with a pencil and a bin; `compact` makes the name row *apply* instead of *edit*. `SnippetEditor` is a
+modal over `{ id, name, body }` (`id === ''` means new) that calls `createSnippet` or
+`updateSnippet` (`PATCH /api/v1/switch-manager/snippets/:id`, added this round in
+`switch-manager.service.ts#updateSnippet` with audit `snippet.updated`, `SNIPPET_FIELDS` on the
+controller). The switch tab's right-hand drawer is `drawerOpen` state, and `applySnippet` writes the
+snippet's lines through `terminal.send(sessionId, line + '\r')` — a provider method added this round
+that keeps one websocket per session and posts `{type:'input'}` on it, because the xterm pane of a
+backgrounded tab may not be mounted at all.
+
+**3. A port command is a preview, then `en`, then Send.** `handleAction` in
+`switch-details-view.tsx` routes `enable | disable | description | vlan` to `setCommandFor({ port,
+action })` instead of `OperationDialog`; that opens the **same** `MiniTerminalDialog` with
+`initialAction`, which prefills the port and the action. Inside, `promptMode` is read off the stream
+(last non-empty line of each `data` frame, colour codes stripped: `…$` = user, `…#` = privileged),
+and **Send** is disabled until `promptMode === 'enabled'` — the device's own prompt, not the console's
+belief. `enablePrompt()` sends `en` through the new `POST /api/v1/terminal/sessions/:id/type`
+(`TerminalService.typeLine`): one line, ≤200 chars, CRLF stripped, echoed onto the screen by `echo()`,
+audited as `terminal.line`. That route exists because `input()` refuses keystrokes on a `watch`
+session on purpose (the console is mid-read) and a deliberate button press is not a keystroke.
+
+**4. Telnet falls back to a hand-typed login on the page.** `openSwitch` on the Terminal page, when
+the automatic session fails and the switch's protocol is telnet, opens a second session with
+`manual: true`, reveals it, and sets `manualFor` so the tab says the automatic login did not get in.
+A *Log in by hand* button sits on every telnet tab. `openTerminal` on the switch page now always
+navigates to `Terminal` — a failure there is a screen with something to type into.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped** (349 unit + 3 HTTP; the HTTP suite
+grew two blocks — snippet edit and `typeLine`); `tsc --noEmit`, `backend:build`, `theme:build` clean.
+Fixture-tested only: no hardware, no browser automation.
+
 ## 6ad. A screen that is actually on the switch, and ports that stay their size (1.1.8, twentieth review)
 
 The lesson of this round is that a terminal is two things — a buffer and a renderer — and every test

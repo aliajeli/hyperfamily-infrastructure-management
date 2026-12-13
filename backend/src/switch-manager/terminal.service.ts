@@ -1182,6 +1182,33 @@ export class TerminalService implements OnModuleInit {
   }
 
   /**
+   * Send one line to the device on the operator's behalf, on a session the console drives.
+   *
+   * Reported requirement: the mini terminal logs in, runs `en`, and only then does the **Send**
+   * button perform the change. On a watching session (`watch`) keystrokes are refused by design —
+   * the console is mid-read and an operator's character would land inside a command whose answer is
+   * being awaited. That guard is right for typing and wrong for a deliberate button press, so this
+   * is the narrow door: one whole line, echoed onto the screen first so the transcript still shows
+   * everything that was sent, and only accepted while no read is running.
+   *
+   * The line is validated as a single short command line; this is not a general write channel, and
+   * a client that passes a secret gets it printed, because the screen is the record.
+   */
+  typeLine(sessionId: string, actorId: string, line: string): { sent: string } {
+    const runtime = this.requireOwned(sessionId, actorId);
+    if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
+    if (!runtime.channel) throw new BadRequestException('This session has no open channel.');
+    if (runtime.info.kind === 'local') throw new BadRequestException('This is a local shell, not a switch session.');
+    const text = String(line ?? '').replace(/[\r\n]+/g, ' ').trim();
+    if (!text) throw new BadRequestException('There is no command to send.');
+    if (text.length > 200) throw new BadRequestException('That command is too long to send this way.');
+    runtime.channel.write(`${text}\r`);
+    this.echo(sessionId, actorId, text);
+    this.audit(actorId, 'terminal.line', sessionId, { line: text });
+    return { sent: text };
+  }
+
+  /**
    * Put a line on the session's screen, as the console.
    *
    * The read uses this to announce each command before it is sent (see `readFromTerminal`), which

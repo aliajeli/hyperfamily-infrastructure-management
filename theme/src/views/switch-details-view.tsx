@@ -161,6 +161,15 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   /** The port the open context menu was raised on, so "View details" names it. */
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
+  /**
+   * A port change opened from the right-click menu: the mini terminal first, Send afterwards.
+   *
+   * Reported requirement: right-clicking a port to send a command has to bring the mini terminal
+   * up, log in, run `en`, and only then — on an explicit **Send** — do the thing. The pop-up is the
+   * same one the read uses, opened with the port and the action already chosen and the Send button
+   * gated on the switch's own prompt.
+   */
+  const [commandFor, setCommandFor] = useState<{ port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
   const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
   /**
    * The width the tab strip would have if nobody ever selected a port.
@@ -313,6 +322,15 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       );
       return;
     }
+    /**
+     * The terminal is this page's destination either way.
+     *
+     * Reported requirement: if the connection is telnet, the terminal page opens, and a hand-typed
+     * login must be available when the automatic one fails. So the operator is taken to the
+     * Terminal page whether the session opened or not — a failure there is a screen with the
+     * *Log in by hand* button on it, which is where the account gets typed. A message over the port
+     * map would leave them with nothing to type into.
+     */
     const pane = await terminal.openSwitchSession(deviceId, { silent: true, manual });
     setBusy('');
     if (pane) {
@@ -321,8 +339,12 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
           ? `Session opened for ${detail.device.name}: type the username, the password and enable, then press Read switch in the terminal.`
           : `Session opened for ${detail.device.name}. It is on the Terminal page.`,
       );
-      navigate({ page: 'Terminal' });
+    } else if (detail.connection.protocol === 'telnet') {
+      notify(
+        `The switch did not accept the automatic login: ${terminal.error || 'see the terminal'}. The Terminal page is open — press Log in by hand on the tab and type the account there.`,
+      );
     }
+    navigate({ page: 'Terminal' });
   };
 
   const handleAction = (action: ContextAction) => {
@@ -349,6 +371,27 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
      */
     if (action === 'command') {
       setConnectionOpen(true);
+      return;
+    }
+    /**
+     * Port changes an operator can send — enable, disable, description, VLAN — go through the mini
+     * terminal, not a dialog of their own.
+     *
+     * Reported requirement, verbatim: right-clicking a port to send a command brings up the mini
+     * terminal, logs in, enables `en`, and only then does the Send button perform the operation. So
+     * the pop-up is opened on the port that was right-clicked and the button inside it is the last
+     * step; the write still runs over that session, never a new connection.
+     */
+    if (action === 'enable' || action === 'disable' || action === 'description' || action === 'vlan') {
+      const port = menuSelection ?? selectedEntries[0]?.interfaceName ?? '';
+      setMenuSelection(null);
+      if (!port) {
+        setConnectionOpen(false);
+        setError('Choose a port first: the mini terminal sends the command for one port.');
+        return;
+      }
+      setReadLogin(null);
+      setCommandFor({ port, action });
       return;
     }
     setDialogAction(action);
@@ -847,18 +890,20 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         command sent is visible on it.
       */}
       <MiniTerminalDialog
-        open={readOpen}
+        open={readOpen || Boolean(commandFor)}
         deviceId={deviceId}
         deviceName={detail.device.name}
         address={detail.device.ipAddress}
         login={readLogin}
         manual={readLogin === null && detail.connection.protocol === 'telnet' && !detail.connection.hasPassword}
         interfaces={interfaces}
+        initialAction={readOpen ? null : commandFor}
         onFinished={(result) => void onReadFinished(result)}
         onChanged={() => void load()}
         onClose={() => {
           setReadOpen(false);
           setReadLogin(null);
+          setCommandFor(null);
         }}
       />
 

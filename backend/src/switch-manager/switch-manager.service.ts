@@ -3356,6 +3356,32 @@ export class SwitchManagerService {
     return this.snippets().find((snippet) => snippet.id === id);
   }
 
+  /**
+   * Change a snippet that already exists.
+   *
+   * Reported requirement: a saved snippet is shown by name and can be edited as well as removed. The
+   * same validation as `createSnippet` — a name, at least one command, the length limits — so an edit
+   * cannot put the list into a state a create would have refused.
+   */
+  updateSnippet(id: string, input: Input, actorId: string) {
+    const existing = this.db.connection.prepare('SELECT id FROM command_snippets WHERE id = ?').get(uuid(id)) as
+      | { id: string }
+      | undefined;
+    if (!existing) throw new NotFoundException('Snippet not found.');
+    const name = String(input.name ?? '').trim();
+    const commands = String(input.commands ?? '').trim();
+    if (!name) throw new BadRequestException('A snippet name is required.');
+    if (!commands) throw new BadRequestException('A snippet needs at least one command.');
+    if (name.length > 80) throw new BadRequestException('A snippet name is limited to 80 characters.');
+    if (commands.length > 4000) throw new BadRequestException('A snippet is limited to 4000 characters.');
+    const vendor = normaliseVendor(input.vendor);
+    this.db.connection
+      .prepare('UPDATE command_snippets SET name = ?, vendor = ?, commands = ?, description = ? WHERE id = ?')
+      .run(name, vendor, commands, String(input.description ?? '').slice(0, 400), uuid(id));
+    this.audit(actorId, 'snippet.updated', id);
+    return this.snippets().find((snippet) => snippet.id === id);
+  }
+
   deleteSnippet(id: string, actorId: string) {
     const result = this.db.connection.prepare('DELETE FROM command_snippets WHERE id = ?').run(uuid(id));
     if (result.changes === 0) throw new NotFoundException('Snippet not found.');

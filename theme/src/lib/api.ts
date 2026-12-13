@@ -1106,6 +1106,9 @@ export const api = {
     snippets: () => request<CommandSnippet[]>('/api/v1/switch-manager/snippets'),
     createSnippet: (input: { name: string; vendor?: string; commands: string; description?: string }) =>
       request<CommandSnippet>('/api/v1/switch-manager/snippets', json('POST', input)),
+    /** Change a saved snippet; the list offers edit as well as delete. */
+    updateSnippet: (id: string, input: { name: string; commands: string; description?: string; vendor?: string }) =>
+      request<CommandSnippet>(`/api/v1/switch-manager/snippets/${encodeURIComponent(id)}`, json('PATCH', input)),
     deleteSnippet: (id: string) =>
       request<{ success: boolean }>(`/api/v1/switch-manager/snippets/${encodeURIComponent(id)}`, json('DELETE')),
     backups: (deviceId: string) =>
@@ -1168,6 +1171,15 @@ export const api = {
         `/api/v1/terminal/sessions/${encodeURIComponent(id)}/login-account`,
         json('POST', {}),
       ),
+    /**
+     * Send one line to the device on the operator's behalf.
+     *
+     * The mini terminal is a watching screen: ordinary keystrokes are refused because the console
+     * may be mid-read. A deliberate button — `en` above a port change, then **Send** — goes through
+     * here instead, one whole line at a time, and the line is echoed onto the transcript.
+     */
+    typeLine: (id: string, line: string) =>
+      request<{ sent: string }>(`/api/v1/terminal/sessions/${encodeURIComponent(id)}/type`, json('POST', { line })),
     socketUrl: (id: string) => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${protocol}//${window.location.host}/api/v1/terminal/socket?sessionId=${encodeURIComponent(id)}`;
