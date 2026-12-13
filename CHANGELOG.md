@@ -5,6 +5,45 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Nineteenth review: the read happens on screen, and the terminal has a page of its own
+
+Eleven more reports from use, and one of them was a fault in what had just been shipped: the read
+pop-up opened, the data arrived, and **the mini terminal stayed empty**.
+
+- **The mini terminal now shows the whole thing, from the login down.** The screen was empty because
+  a login performed by the transport is invisible by nature — for SSH the account is handed over
+  before a shell exists, for telnet the session is only handed over once the login is finished — so
+  a terminal attached to it showed nothing. The pop-up now opens a **watching** session: the console
+  logs in (telnet: the username and password from the settings), sends `en`, answers the enable
+  password, and writes each of those lines into the session's transcript, with passwords shown as
+  `[password sent]`. The read then announces **every command** before sending it, so the screen
+  shows the same lines whether the device echoes them or not.
+- **A change on one port is made in that terminal.** The read pop-up offers *Port*, *Change* and
+  *Apply on this session*: the preview and the execution both name the session, so the change runs
+  over the connection that is on screen — already logged in, already in `enable` — and the
+  configuration lines appear there. A screen that is not privileged is refused with that sentence
+  instead of sending configuration to a `>` prompt.
+- **The read pop-up's button says *Read device***, as the page does.
+- **On the GROUPS row the largest group is shown and the rest start hidden.** A stack used to open
+  with every module drawn and the populated one buried; now `defaultHiddenGroups()` keeps the group
+  with the most ports and hides the others, and *Show all* is still one press away.
+- **A group of 48 ports fits.** The faceplate columns had `minmax(0, 1fr)`, which crushed each jack
+  to a few pixels in a narrow window; the floor is now 28px and the chassis scrolls sideways rather
+  than shrinking.
+- **The Terminal page is a page.** It opens on a logo, a drawn terminal window and the switches as
+  cards grouped by branch; pressing one opens a **tab on that page** and the terminal appears there.
+  The floating panel is gone from every other page — what is left is a small notice that sessions
+  are running, which takes you to the page.
+- **PowerShell and Command Prompt work.** They were offered and refused: the feature needed two
+  environment variables a Windows installation never sets. On Windows it is now on unless
+  `HYPERFAMILY_LOCAL_SHELL=0`, and `HYPERFAMILY_LOCAL_SHELL_ALLOW` still restricts it to named
+  accounts. Everywhere else the old rule stands.
+- **A snippet can be written over several lines.** The one-line input became a text area, the saved
+  snippet is shown as the lines it is, and the count is shown while it is written.
+- **The vendor is Cisco IOS-XE everywhere.** The list is gone: the id is one constant on the server,
+  `GET …/vendor` reports it, a value from an old client or a stored row is folded to it rather than
+  refused, and the card names it instead of saying "vendor unknown" before the first read.
+
 ### Eighteenth review: the card opens the switch, and reading is one button on the port map
 
 Eleven changes reported from use, all on the switch screens.

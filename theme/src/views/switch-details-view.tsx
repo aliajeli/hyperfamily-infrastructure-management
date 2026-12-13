@@ -853,7 +853,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         address={detail.device.ipAddress}
         login={readLogin}
         manual={readLogin === null && detail.connection.protocol === 'telnet' && !detail.connection.hasPassword}
+        interfaces={interfaces}
         onFinished={(result) => void onReadFinished(result)}
+        onChanged={() => void load()}
         onClose={() => {
           setReadOpen(false);
           setReadLogin(null);

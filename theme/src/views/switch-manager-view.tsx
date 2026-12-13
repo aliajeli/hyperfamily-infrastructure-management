@@ -276,7 +276,14 @@ export function SwitchManagerView() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold">{entry.name}</p>
                         <p className="truncate text-[11px] text-muted-foreground">
-                          {[entry.vendorLabel, entry.model].filter(Boolean).join(' · ') || 'Vendor unknown'}
+                          {/**
+                             * Always the one vendor, always named.
+                             *
+                             * Reported requirement: the vendor is Cisco IOS-XE in every place. A card that
+                             * said "Vendor unknown" before the first read was showing a gap that no longer
+                             * exists: the product speaks IOS-XE and nothing else.
+                             */}
+                          {[entry.vendorLabel || 'Cisco IOS-XE', entry.model].filter(Boolean).join(' · ')}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -334,8 +341,12 @@ export function SwitchManagerView() {
                           {entry.adapter}
                         </Badge>
                       ) : (
-                        <Badge variant="outline" className="text-[10px] text-muted-foreground" title="The adapter named in the inventory; nothing has been read from the device yet.">
-                          {entry.declaredVendor === 'generic' ? 'vendor not set' : `${entry.declaredVendor} (declared)`}
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] text-muted-foreground"
+                          title="This product speaks Cisco IOS-XE; the switch itself has not been read yet."
+                        >
+                          Cisco IOS-XE (not read yet)
                         </Badge>
                       )}
                       {entry.hasCredentials && !entry.hostKeyPinned && (

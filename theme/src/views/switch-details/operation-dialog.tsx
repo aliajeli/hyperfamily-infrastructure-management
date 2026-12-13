@@ -41,11 +41,27 @@ type Props = {
   deviceId: string;
   action: ContextAction | null;
   interfaces: string[];
+  /**
+   * Run the change over this terminal instead of opening a connection.
+   *
+   * Reported requirement: a change on one port is made in the mini terminal — the login, `en` and
+   * the enable password happen first, and the commands that follow are visible on that screen. When
+   * the change was previewed from the read pop-up, this is its session.
+   */
+  terminalSessionId?: string;
   onClose: () => void;
   onFinished: (result: OperationResult) => void;
 };
 
-export function OperationDialog({ open, deviceId, action, interfaces, onClose, onFinished }: Props) {
+export function OperationDialog({
+  open,
+  deviceId,
+  action,
+  interfaces,
+  terminalSessionId,
+  onClose,
+  onFinished,
+}: Props) {
   const [value, setValue] = useState('');
   const [preview, setPreview] = useState<OperationPreview | null>(null);
   const [result, setResult] = useState<OperationResult | null>(null);
@@ -82,7 +98,10 @@ export function OperationDialog({ open, deviceId, action, interfaces, onClose, o
         interfaces,
         ...(needsValue ? { value: field?.kind === 'number' ? Number(value) : value } : {}),
       };
-      const next = await api.switchManager.preview(deviceId, payload);
+      const next = await api.switchManager.preview(deviceId, {
+        ...payload,
+        ...(terminalSessionId ? { terminalSessionId } : {}),
+      });
       setPreview(next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The change could not be prepared.');

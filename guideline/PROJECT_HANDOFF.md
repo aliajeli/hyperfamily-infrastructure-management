@@ -1563,6 +1563,80 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ac. The read happens on screen, and the terminal has a page of its own (1.1.8, nineteenth review)
+
+Reported as eleven changes, one of them a fault in the previous round: *I press Read device and the
+data arrives, but nothing appears in the mini terminal.*
+
+**1. Why the screen was empty, and what replaced it.** A login performed by the transport never
+reaches a terminal: `openSshSession()` authenticates before a shell exists, and the telnet login
+hands the session over only once it has finished. A screen attached to that session therefore shows
+the *result* of a login it never witnessed — and on a device that then stays quiet, nothing at all.
+The pop-up now opens a session with `watch: true`:
+
+- `TerminalService.create({ watch })` → `openSsh(..., watch)` sets `runtime.watch`;
+- `prologue(target, manual)` builds the lines — `[logging in over TELNET]`, the username,
+  `[password sent]`, `en`, `[enable password sent]` — and `append()`s them into the scrollback
+  *before* the session row is written, so the first attach replays them. Passwords are never in that
+  string; the secret cannot leak through the session log either.
+- `input()` refuses keystrokes on a watching session, on the screen: the console is the only writer
+  while a read is in flight, and a key would land inside a command whose answer is being awaited.
+- `readFromTerminal` takes an optional `note(line)`; the controller passes
+  `(line) => terminals.echo(id, actorId, line)`, and `switch-manager.service.ts` calls it for
+  `show version`, every `prepareCommands` entry and every command the adapter runs. `echo()` writes
+  into the scrollback and to every attached listener, so the commands are on screen even on a device
+  that does not echo.
+
+**2. A change on one port runs over that session.** `previewOperation(deviceId, input, overTerminal?)`
+stores `overTerminal` (the terminal's `SshShellChannel`) and `note` on the preview; `executePreview`
+uses them: `rawSession` is `null`, and the runner is built from the borrowed channel instead of
+`openDeviceRunner`. Its prompt is `promptFromScreen(channel.recent())` (moved out of
+`readFromTerminal` into `device-session.ts` so both use one copy), the `#` on the last line decides
+privilege, `runner.close()` is a no-op (the session belongs to the terminal), and
+`hostKey` is `null`. `PREVIEW_FIELDS` gained `terminalSessionId`; `SwitchManagerController` now takes
+`TerminalService` to resolve it (`readTarget(id, actor).channel`). The theme's `OperationDialog` and
+`api.switchManager.preview` pass it through, and `MiniTerminalDialog` has its own port/change/value
+form that calls the same preview → execute path.
+
+**3. The port map's defaults.** `defaultHiddenGroups(groups)` (pure, exported) hides everything but
+the group with the most ports — ties keep the switch's own first group. The component stores
+`hiddenChoice: string[] | null` and derives `hiddenGroups = hiddenChoice ?? defaultHiddenGroups(groups)`,
+because the ports arrive after the first render and a frozen `[]` would never apply the rule.
+Collapsing needed a third state too: `openKey` is `string | null | undefined` (`undefined` = follow
+the default, `null` = all collapsed). The faceplate grid is `minmax(28px, 1fr)` with `overflow-x-auto`
+on the chassis, so a 48-port group is 24 legible columns.
+
+**4. The Terminal page.** `terminal-view.tsx` was rewritten: a hero (the H logo, a drawn terminal
+window — no image to load — and PowerShell/Command Prompt buttons), the switches as cards per branch,
+a tab strip, and an inline `TerminalPane` for the active tab. `app.tsx` no longer renders
+`TerminalPanel` on every page; `TerminalLauncher`, the small "sessions running" notice, now hides
+itself on the Terminal page and *navigates* there instead of unfolding a panel. Snippets: a
+`<textarea>` (one command per line), a `<pre>` in the list, a line count.
+
+**5. Local shells on Windows.** `localShellPolicy()` returns `allowAll` and enables the feature when
+`process.platform === 'win32' && HYPERFAMILY_LOCAL_SHELL !== '0'`; `HYPERFAMILY_LOCAL_SHELL_ALLOW`
+still restricts it to named accounts, and other platforms keep the old two-variable rule. This is what
+made the PowerShell/Command Prompt buttons "available but not active".
+
+**6. One vendor.** `SWITCH_VENDOR_ID = 'cisco_iosxe'` / `SWITCH_VENDOR_LABEL = 'Cisco IOS-XE'` and
+`normaliseVendor()` live in `switch-manager.service.ts`; `saveCredentials` and `createSnippet` fold
+any value to it instead of refusing (`const SWITCH_VENDOR_IDS` was deleted — it was unused), and
+`GET /api/v1/switch-manager/vendor` reports it. The snippet form no longer offers a list.
+
+Tests: `tests/switch-port-map.test.cjs` **20** (the default-hidden rule, pure and rendered);
+`tests/device-session.test.cjs` **16** (three new for `promptFromScreen`); `tests/switch-manager.test.cjs`
+**50** (the vendor fold replacing the refusal, the capability assertions now IOS-XE's, the ciphertext
+test re-written to send an empty password); `tests/switch-manager-http.integration.test.cjs` (the
+watching session end to end: the transcript carries the login and `en`, `[password sent]` /
+`[enable password sent]` instead of the secrets, a keystroke is refused, a port change previewed with
+`terminalSessionId` really sends `configure terminal / interface Gi0/2 / shutdown / end` and the same
+lines are replayed on the screen, `GET …/vendor`, and the Windows local-shell rule asserted on both
+platforms).
+
+Baseline: `npm test` **348 tests, 347 pass, 0 fail, 1 skipped** (345 unit + 3 HTTP); `tsc --noEmit`,
+`backend:build`, `theme:build` clean. Fixture-tested only — no hardware, and no Windows host, so the
+PowerShell/Command Prompt rule is asserted where it is decided rather than by opening a shell.
+
 ## 6ab. The card opens the switch, and the read is a pop-up on the port map (1.1.8, eighteenth review)
 
 Reported as eleven separate changes, all on the switch screens. Nothing here needed new device

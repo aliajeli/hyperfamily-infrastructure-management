@@ -974,6 +974,14 @@ export const api = {
    * is what an operator approves, and only the previewed command list can run.
    */
   switchManager: {
+    /**
+     * The vendor this product speaks.
+     *
+     * There is exactly one — Cisco IOS-XE — and it is reported here rather than written into the
+     * theme, so the label on a chip, the value a form saves and what the backend accepts cannot
+     * drift apart.
+     */
+    vendor: () => request<{ id: string; label: string }>('/api/v1/switch-manager/vendor'),
     list: () =>
       request<{ branches: { branchId: string; branchName: string; switches: ManagedSwitch[] }[]; total: number }>(
         '/api/v1/switch-manager/switches',
@@ -1046,7 +1054,13 @@ export const api = {
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/probe`,
         json('POST', { refreshStats }),
       ),
-    preview: (deviceId: string, input: { action: string; interfaces: string[]; value?: string | number }) =>
+    /**
+     * `terminalSessionId` runs the change over that terminal instead of a new connection.
+     *
+     * Reported requirement: a change on a port happens in the mini terminal, after the login, `en`
+     * and the enable password — so the preview names the session that is already on screen.
+     */
+    preview: (deviceId: string, input: { action: string; interfaces: string[]; value?: string | number; terminalSessionId?: string }) =>
       request<OperationPreview>(
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/operations/preview`,
         json('POST', input),
@@ -1119,6 +1133,14 @@ export const api = {
       rows?: number;
       manual?: boolean;
       closeAfterRead?: boolean;
+      /**
+       * The console drives, the screen watches.
+       *
+       * The login and `enable` are done by the console and printed into the transcript before the
+       * screen attaches, so the mini terminal shows every line that was sent — and keystrokes from
+       * the screen are refused rather than typed into a command the read is waiting on.
+       */
+      watch?: boolean;
       protocol?: 'ssh' | 'telnet';
       username?: string;
       password?: string;

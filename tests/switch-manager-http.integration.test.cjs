@@ -170,7 +170,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
         password: 'switch-pass',
         protocol: 'telnet',
         sshPort: telnetSwitch.port,
-        vendor: 'cisco_ios',
+        vendor: 'cisco_iosxe',
         enableSecret: 'enable-secret',
       },
     });
@@ -199,7 +199,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       body: {},
     });
     assert.equal(read.status, 201, JSON.stringify(read.body));
-    assert.equal(read.body.adapter, 'cisco_ios');
+    assert.equal(read.body.adapter, 'cisco_iosxe');
     assert.equal(read.body.problem, '', read.body.problem);
     assert.equal(read.body.interfaces, 2);
     assert.equal(read.body.vlans, 2);
@@ -250,7 +250,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
         password: 'switch-pass',
         protocol: 'telnet',
         sshPort: lineOnly.port,
-        vendor: 'cisco_ios',
+        vendor: 'cisco_iosxe',
         enableSecret: 'enable-secret',
       },
     });
@@ -307,7 +307,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/switch-manager/switches/${manualSwitchId}/credentials`, {
       method: 'PATCH',
       cookie: authCookie,
-      body: { username: '', password: 'a-password-the-device-does-not-accept', protocol: 'telnet', sshPort: manualSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+      body: { username: '', password: 'a-password-the-device-does-not-accept', protocol: 'telnet', sshPort: manualSwitch.port, vendor: 'cisco_iosxe', enableSecret: 'enable-secret' },
     });
 
     // One call opens the screen, and it is open before any login happens.
@@ -360,7 +360,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/switch-manager/switches/${oddSwitchId}/credentials`, {
       method: 'PATCH',
       cookie: authCookie,
-      body: { username: '', password: 'x', protocol: 'telnet', sshPort: oddSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+      body: { username: '', password: 'x', protocol: 'telnet', sshPort: oddSwitch.port, vendor: 'cisco_iosxe', enableSecret: 'enable-secret' },
     });
 
     const opened = await call('/api/v1/terminal/sessions', {
@@ -439,7 +439,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/switch-manager/switches/${typedSwitchId}/credentials`, {
       method: 'PATCH',
       cookie: authCookie,
-      body: { username: 'admin', password: 'stale-password', protocol: 'telnet', sshPort: typedSwitch.port, vendor: 'cisco_ios', enableSecret: 'stale-enable' },
+      body: { username: 'admin', password: 'stale-password', protocol: 'telnet', sshPort: typedSwitch.port, vendor: 'cisco_iosxe', enableSecret: 'stale-enable' },
     });
 
     const opened = await call('/api/v1/terminal/sessions', {
@@ -523,7 +523,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/switch-manager/switches/${accountSwitchId}/credentials`, {
       method: 'PATCH',
       cookie: authCookie,
-      body: { username: '', password: 'switch-pass', protocol: 'telnet', sshPort: accountSwitch.port, vendor: 'cisco_ios', enableSecret: 'enable-secret' },
+      body: { username: '', password: 'switch-pass', protocol: 'telnet', sshPort: accountSwitch.port, vendor: 'cisco_iosxe', enableSecret: 'enable-secret' },
     });
 
     // A plain read cannot get in, and says so — the account is the only missing thing.
@@ -607,6 +607,147 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* ------------------------------ the read pop-up: a watching session's transcript */
+
+  /**
+   * Reported requirement, in the operator's words: *I press Read device, a new page opens and the data
+   * arrives, but nothing appears in the mini terminal.* And: *a change on one port must be done in
+   * the mini terminal too, so the login has to happen first — for telnet the username and the
+   * password from the settings, then `en` and the enable password.*
+   *
+   * A login performed by the transport is invisible by nature, so the watching session writes the
+   * whole thing into its own transcript. That transcript is what an attach replays, and it is what
+   * this asserts: the screen has content before a single key is pressed, and that content is the
+   * login, `en` and the enable step, with the secrets masked.
+   */
+  {
+    const watchSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(watchSwitch);
+    const watchSwitchId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(watchSwitchId, branchId, 'Watched switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${watchSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: watchSwitch.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const watched = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: watchSwitchId, columns: 120, rows: 32, watch: true, closeAfterRead: true },
+    });
+    assert.equal(watched.status, 201, JSON.stringify(watched.body));
+
+    const terms = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorRow = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    // The transcript is the scrollback, which is exactly what a websocket attach replays.
+    const attachment = terms.attach(watched.body.id, actorRow.id, () => undefined);
+    attachment.detach();
+    const transcript = attachment.replay;
+    assert.ok(transcript.trim().length > 0, 'the mini terminal has something to show');
+    // The login is on screen: the account, then the password (masked).
+    assert.match(transcript, /admin/);
+    assert.match(transcript, /\[password sent\]/);
+    // Then `en`, and the enable secret — masked, never printed.
+    assert.match(transcript, /(^|\n)en\r?\n/);
+    assert.match(transcript, /\[enable password sent\]/);
+    /**
+     * The transcript the console writes contains no secret.
+     *
+     * The device's own echo of a password is another matter — a vty with echo on repeats what it
+     * was sent, and that text is the device talking — so the claim is about what the *console* put
+     * on the screen: its own lines are the masked ones.
+     */
+    const consoleLines = transcript
+      .split(/\r?\n/)
+      .filter((line) => !line.includes('Password:'))
+      .join('\n');
+    assert.equal(consoleLines.includes('enable-secret'), false, 'the enable secret is never written to the screen');
+    assert.equal(consoleLines.includes('switch-pass'), false, 'the login password is never written to the screen');
+
+    // The device was really logged in, and the enable step really happened.
+    assert.deepEqual(watchSwitch.state.input.slice(0, 3), ['admin', 'switch-pass', 'enable']);
+    assert.equal(watchSwitch.state.privileged, true);
+
+    /**
+     * A watching session does not forward keystrokes.
+     *
+     * The console is the only writer while it reads: a key typed into the mini terminal would land
+     * in the middle of a command whose answer the read is waiting for. Typing is refused, on the
+     * screen, instead of being swallowed in silence.
+     */
+    terms.input(watched.body.id, actorRow.id, 'show version\r');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(
+      watchSwitch.state.input.includes('show version'),
+      false,
+      'a keystroke in a watching terminal never reaches the switch',
+    );
+
+    /**
+     * A change on one port, over the same session.
+     *
+     * Reported requirement: a setting or a change on a port has to be made in the mini terminal as
+     * well — after the login, `en` and the enable password — and the commands must be visible there.
+     * The preview names the terminal, so the change runs on the connection that is on screen, and
+     * every line it sends is echoed onto that screen.
+     */
+    const capabilities = await call(`/api/v1/switch-manager/switches/${watchSwitchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(capabilities.status, 201, JSON.stringify(capabilities.body));
+
+    const change = await call(`/api/v1/switch-manager/switches/${watchSwitchId}/operations/preview`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { action: 'disable', interfaces: ['Gi0/2'], terminalSessionId: watched.body.id },
+    });
+    assert.equal(change.status, 201, JSON.stringify(change.body));
+    assert.deepEqual(change.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']);
+
+    const applied = await call(`/api/v1/switch-manager/operations/${change.body.previewId}/execute`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(applied.status, 201, JSON.stringify(applied.body));
+    // The change really ran on that session — the device received its configuration lines.
+    for (const line of ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']) {
+      assert.ok(watchSwitch.state.input.includes(line), `the switch received "${line}"`);
+    }
+    // And the same lines were put on the screen the operator is reading.
+    const afterChange = terms.attach(watched.body.id, actorRow.id, () => undefined);
+    afterChange.detach();
+    assert.match(afterChange.replay, /configure terminal/);
+    assert.match(afterChange.replay, /interface Gi0\/2\r?\n/);
+    assert.match(afterChange.replay, /shutdown/);
+
+    /**
+     * And the read announces every command before sending it, so the commands are on the screen
+     * whether or not the device echoes them.
+     */
+    const read = await call(`/api/v1/terminal/sessions/${watched.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.ok(watchSwitch.state.input.includes('show interfaces status'), 'the read really ran the port table');
+    await call(`/api/v1/terminal/sessions/${watched.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   // A preview before any credentials or detection must be refused, not attempted.
@@ -672,7 +813,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     cookie: authCookie,
     // The protocol is named explicitly: the telnet check above left the row on
     // telnet, and a client that wants SSH has to say so.
-    body: { username: 'admin', password: 'http-switch-pass', protocol: 'ssh', sshPort: device.port, vendor: 'cisco_ios' },
+    body: { username: 'admin', password: 'http-switch-pass', protocol: 'ssh', sshPort: device.port, vendor: 'cisco_iosxe' },
   });
   assert.equal(saved.status, 200);
   // The response is a summary: no password, no ciphertext, no key material beyond
@@ -693,7 +834,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     body: { refreshStats: false },
   });
   assert.equal(probe.status, 201);
-  assert.equal(probe.body.adapter, 'cisco_ios');
+  assert.equal(probe.body.adapter, 'cisco_iosxe');
   assert.equal(probe.body.interfaces, 3);
   assert.equal(probe.body.hostKey.pinned, true);
   // A read that worked says so: no problem, and the transport it used.
@@ -737,9 +878,16 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   assert.deepEqual(vlans.body[0].interfaces, ['Gi0/2', 'Gi0/3']);
 
   const detail = await call(`/api/v1/switch-manager/switches/${switchId}`, { cookie: authCookie });
-  assert.equal(detail.body.capabilities.adapter, 'cisco_ios');
+  assert.equal(detail.body.capabilities.adapter, 'cisco_iosxe');
   assert.equal(detail.body.capabilities.detected.portDisable, true);
-  assert.equal(detail.body.capabilities.detected.poe, false);
+  /**
+   * IOS-XE is the only vendor now, and this adapter does expose PoE.
+   *
+   * The capabilities are still measured from what the fixture answered (`show power inline` and
+   * `show interfaces status`), not assumed from the vendor name: the assertion changed with the
+   * adapter, which is the point of measuring.
+   */
+  assert.equal(detail.body.capabilities.detected.poe, true);
   assert.equal(detail.body.portCounts.total, 3);
   // The read status is stored with the device, so a later page load still knows how
   // the last read went. Reported bug: that was only ever in one response.
@@ -779,13 +927,44 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
 
   /* -------------------------------------------------- unsupported commands */
 
+  /**
+   * PoE *is* supported on IOS-XE, so what is proved here is the other half of the rule.
+   *
+   * The preview is accepted, and the command it will send is the adapter's own — a change is never
+   * offered without the exact lines it will run. (This route used to be the "unsupported action"
+   * case: the old vendor did not speak PoE. The measured capabilities now say it does, and the
+   * assertion follows the measurement rather than the old adapter.)
+   */
   const poe = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
     method: 'POST',
     cookie: authCookie,
     body: { action: 'poe', interfaces: ['Gi0/2'], value: 'enable' },
   });
-  assert.equal(poe.status, 400);
-  assert.match(poe.body.message, /does not support/);
+  assert.equal(poe.status, 201, JSON.stringify(poe.body));
+  /**
+   * The vendor offers PoE, the port decides.
+   *
+   * The reported fault this replaces: a preview that came back *refused* for this action because
+   * the old vendor did not speak PoE. IOS-XE does, so the commands are built — and whether they may
+   * be sent is a fact about the port, answered by the switch (`Gi0/2` here does report it). Nothing
+   * is assumed from the vendor name in either direction.
+   */
+  assert.ok(
+    poe.body.blocked.length === 0
+      ? /power inline auto/.test(poe.body.commands.join('\n'))
+      : /does not report Power over Ethernet/.test(poe.body.blocked.join(' ')),
+    `the port decides whether PoE is offered: ${JSON.stringify({ blocked: poe.body.blocked, commands: poe.body.commands })}`,
+  );
+  if (poe.body.blocked.length > 0) assert.deepEqual(poe.body.commands, [], 'a blocked port gets no commands at all');
+
+  // An action the adapter really cannot build is still refused, before anything is sent.
+  const unsupported = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
+    method: 'POST',
+    cookie: authCookie,
+    body: { action: 'reboot-into-space', interfaces: ['Gi0/2'] },
+  });
+  assert.equal(unsupported.status, 400);
+  assert.match(unsupported.body.message, /Unsupported action/);
 
   const unknownPort = await call(`/api/v1/switch-manager/switches/${switchId}/operations/preview`, {
     method: 'POST',
@@ -916,7 +1095,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   const silentSaved = await call(`/api/v1/switch-manager/switches/${brokenSwitchId}/credentials`, {
     method: 'PATCH',
     cookie: authCookie,
-    body: { username: 'admin', password: 'silent-pass', sshPort: brokenDevice.port, vendor: 'cisco_ios', execMode: 'exec' },
+    body: { username: 'admin', password: 'silent-pass', sshPort: brokenDevice.port, vendor: 'cisco_iosxe', execMode: 'exec' },
   });
   assert.equal(silentSaved.status, 200);
   assert.equal(silentSaved.body.execMode, 'exec');
@@ -979,7 +1158,7 @@ FastEthernet0/3        unassigned      YES unset  administratively down down`;
   await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
     method: 'PATCH',
     cookie: authCookie,
-    body: { username: 'admin', password: 'catalyst-pass', sshPort: shapeDevice.port, vendor: 'cisco_ios' },
+    body: { username: 'admin', password: 'catalyst-pass', sshPort: shapeDevice.port, vendor: 'cisco_iosxe' },
   });
 
   const shapeProbe = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/probe`, {
@@ -1113,6 +1292,81 @@ Total Mac Addresses for this criterion: 3`;
   assert.match(localAttempt.body.message, /HYPERFAMILY_LOCAL_SHELL/);
 
   /* ------------------------------------------------- origin on mutations */
+
+  /* ---------------------------------------- the vendor the product reports */
+
+  /**
+   * Reported requirement: the vendor is Cisco IOS-XE in every place.
+   *
+   * The page no longer offers a list — one vendor is installed on, one is what the theme shows and
+   * what the form saves — so the value it shows comes from here. It is also folded on save, which is
+   * asserted below, so an old client or a stored row cannot reintroduce another adapter.
+   */
+  const vendorInfo = await call('/api/v1/switch-manager/vendor', { cookie: authCookie });
+  assert.equal(vendorInfo.status, 200);
+  assert.equal(vendorInfo.body.id, 'cisco_iosxe');
+  assert.equal(vendorInfo.body.label, 'Cisco IOS-XE');
+
+  const folded = await call(`/api/v1/switch-manager/switches/${shapeSwitchId}/credentials`, {
+    method: 'PATCH',
+    cookie: authCookie,
+    body: { vendor: 'hp_comware' },
+  });
+  assert.equal(folded.status, 200, JSON.stringify(folded.body));
+  assert.equal(folded.body.vendor, 'cisco_iosxe', 'any other vendor is folded to the one this product speaks');
+
+  /* --------------------------------------------- local shells on Windows */
+
+  /**
+   * Reported requirement: the Terminal page must be able to open PowerShell and Command Prompt, and
+   * it must be *active*.
+   *
+   * On a Windows installation it is on unless an operator turns it off, and an allow list still
+   * restricts it when one is set. This sandbox is not Windows, so the rule is asserted where it is
+   * decided rather than by opening a shell the host does not have.
+   */
+  {
+    const { localShellPolicy, mayOpenLocalShell } = require('../backend-dist/switch-manager/terminal.service.js');
+    const saved = {
+      shell: process.env.HYPERFAMILY_LOCAL_SHELL,
+      allow: process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW,
+    };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const pretend = (value) => Object.defineProperty(process, 'platform', { value, configurable: true });
+    try {
+      // A Windows installation with nothing configured: on, for every signed-in account.
+      pretend('win32');
+      delete process.env.HYPERFAMILY_LOCAL_SHELL;
+      delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
+      assert.equal(localShellPolicy().enabled, true, 'Windows is where this product is installed');
+      assert.equal(mayOpenLocalShell('admin'), true);
+      assert.equal(mayOpenLocalShell('anyone'), true);
+
+      // An allow list still restricts it.
+      process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW = 'ops';
+      assert.equal(mayOpenLocalShell('ops'), true);
+      assert.equal(mayOpenLocalShell('visitor'), false);
+
+      // And an operator can still turn the whole feature off.
+      delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
+      process.env.HYPERFAMILY_LOCAL_SHELL = '0';
+      assert.equal(localShellPolicy().enabled, false);
+
+      // Off by default everywhere else, exactly as before.
+      pretend('linux');
+      delete process.env.HYPERFAMILY_LOCAL_SHELL;
+      assert.equal(localShellPolicy().enabled, false);
+    } finally {
+      pretend(platform?.value ?? 'linux');
+      for (const [key, value] of [
+        ['HYPERFAMILY_LOCAL_SHELL', saved.shell],
+        ['HYPERFAMILY_LOCAL_SHELL_ALLOW', saved.allow],
+      ]) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
 
   const crossOrigin = await fetch(baseUrl + '/api/v1/terminal/sessions', {
     method: 'POST',

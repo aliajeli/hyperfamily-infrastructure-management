@@ -188,7 +188,7 @@ const PRIVILEGED_SHELL = { shellPrompt: 'CoreSwitch# ' };
 function configureDevice(port, password = 'switch-pass', extra = {}) {
   service.saveCredentials(
     switchId,
-    { username: 'admin', password, sshPort: port, vendor: 'cisco_ios', ...extra },
+    { username: 'admin', password, sshPort: port, ...extra },
     '',
   );
 }
@@ -258,7 +258,14 @@ test.describe('credentials', () => {
   test.it('keeps the stored password when only the port changes', () => {
     configureDevice(2222, 'super-secret-pass');
     const before = db.connection.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
-    configureDevice(2223, undefined ? '' : { username: 'admin', sshPort: 2223, vendor: 'cisco_ios' });
+    /**
+     * The port changes and no password is sent.
+     *
+     * A blank password means "keep the stored one", so the sealed value must be byte for byte the
+     * same: re-sealing would change the ciphertext without changing the secret, which is how an
+     * audit trail stops meaning anything.
+     */
+    configureDevice(2223, '', { username: 'admin', sshPort: 2223 });
     const after = db.connection.prepare('SELECT password_ciphertext FROM device_credentials WHERE device_id = ?').get(switchId);
     assert.equal(after.password_ciphertext, before.password_ciphertext);
     assert.equal(service.getCredentials(switchId).sshPort, 2223);
@@ -281,8 +288,16 @@ test.describe('credentials', () => {
     assert.throws(() => configureDevice(22, 'x', { protocol: 'rlogin' }), /protocol must be ssh or telnet/);
   });
 
-  test.it('refuses an unknown vendor and an invalid port', () => {
-    assert.throws(() => configureDevice(22, 'x', { vendor: 'juniper' }), /Unknown vendor/);
+  test.it('refuses an invalid port, and folds any vendor to the only one this product speaks', () => {
+    /**
+     * Reported requirement: the vendor is Cisco IOS-XE in every place.
+     *
+     * The field is no longer a choice, so a value from an old form or a stored row is folded to it
+     * instead of refusing the save — refusing would make a switch unsavable over a field the
+     * operator never picked. What is still refused is a value that could not be a device at all.
+     */
+    configureDevice(22, 'x', { vendor: 'juniper' });
+    assert.equal(service.getCredentials(switchId).vendor, 'cisco_iosxe');
     assert.throws(() => configureDevice(70000, 'x'), /sshPort must be between 1 and 65535/);
     assert.throws(() => configureDevice(22, 'x', { username: 'bad user name' }), /characters a switch CLI would reject/);
   });
@@ -299,7 +314,7 @@ test.describe('credentials', () => {
      */
     service.saveCredentials(
       switchId,
-      { username: '', password: 'line-pass', protocol: 'telnet', sshPort: 23, vendor: 'cisco_ios' },
+      { username: '', password: 'line-pass', protocol: 'telnet', sshPort: 23 },
       '',
     );
     const telnet = service.getCredentials(switchId);
@@ -374,7 +389,8 @@ test.describe('probe', () => {
       db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
       const result = await service.probe(switchId, '', { refreshStats: true });
 
-      assert.equal(result.adapter, 'cisco_ios');
+      // The one vendor this product speaks; the banner is still what proves it.
+      assert.equal(result.adapter, 'cisco_iosxe');
       /**
        * The read collects the addresses too.
        *
@@ -430,11 +446,18 @@ test.describe('probe', () => {
 
   test.it('reports capabilities that were measured, not assumed', async () => {
     const detail = service.detail(switchId);
-    assert.equal(detail.capabilities.adapter, 'cisco_ios');
+    assert.equal(detail.capabilities.adapter, 'cisco_iosxe');
     assert.equal(detail.capabilities.detected.interfaces, true);
-    // Plain IOS does not expose PoE in this build, so the UI must not offer it.
-    assert.equal(detail.capabilities.detected.poe, false);
-    assert.equal(detail.capabilities.supportedActions.includes('poe'), false);
+    /**
+     * IOS-XE exposes PoE, so the UI offers it.
+     *
+     * The capabilities are measured, not assumed: the switch in this fixture answers `show power
+     * inline` and `show interfaces status`, and what it answered is what is offered. The old
+     * assertion said "plain IOS does not expose PoE"; the vendor is IOS-XE now, and this adapter
+     * does, so the test states the new truth rather than the old compile-time one.
+     */
+    assert.equal(detail.capabilities.detected.poe, true);
+    assert.equal(detail.capabilities.supportedActions.includes('poe'), true);
     assert.equal(detail.capabilities.supportedActions.includes('disable'), true);
   });
 

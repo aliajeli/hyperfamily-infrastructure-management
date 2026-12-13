@@ -18,7 +18,7 @@ import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, 
 import { SwitchManagerView } from '@/views/switch-manager-view';
 import { SwitchDetailsView } from '@/views/switch-details-view';
 import { TerminalView } from '@/views/terminal-view';
-import { TerminalPanel, TerminalLauncher } from '@/components/terminal/terminal-panel';
+import { TerminalLauncher } from '@/components/terminal/terminal-panel';
 import { cn } from '@/lib/utils';
 
 type Theme = 'dark' | 'light';
@@ -110,7 +110,13 @@ function Shell() {
           )}
           {view}
         </main>
-        <TerminalPanel />
+        {/**
+          * The terminal is drawn on the Terminal page itself.
+          *
+          * Reported requirement: the terminal appears only on its own page, and no other page has one
+          * along the bottom. The launcher stays — it is the small notice that says a session is still
+          * running and takes you to the page — but the panel is gone from here.
+          */}
         <TerminalLauncher />
         {console.notice && (
           <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg" role="status">

@@ -28,7 +28,14 @@ import {
 import { SwitchIpBindingsService } from '../switch-tables/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
 import { SshError, type ExecResult, type SshSession, type SshShellChannel, openSshSession, runInShell } from './ssh.client';
-import { DEFAULT_PROMPT, openDeviceRunner, stripCommandEcho, type ExecMode } from './device-session';
+import {
+  DEFAULT_PROMPT,
+  openDeviceRunner,
+  promptFromScreen,
+  stripCommandEcho,
+  type DeviceRunner,
+  type ExecMode,
+} from './device-session';
 import { DEFAULT_PORTS, normaliseProtocol, openTransport, type CliSession } from './transport';
 import { TelnetError } from './telnet.client';
 
@@ -177,9 +184,33 @@ export type RunnerSession = {
   hostKey: SshSession['hostKey'];
 };
 
-const SWITCH_VENDOR_IDS = [
-  'auto', 'cisco_ios', 'cisco_iosxe', 'hp_comware', 'hp_procurve', 'aruba_os', 'mikrotik_routeros', 'generic',
-] as const;
+/**
+ * Every switch in this deployment is a Cisco IOS-XE device.
+ *
+ * Reported requirement: *make the vendor Cisco IOS-XE in every place*. The product is installed on
+ * one fleet, and a vendor field that could be set to something else was a way to read a Cisco
+ * device with another release's commands and get an empty port table for the trouble. The id is
+ * kept in one place so nothing can drift apart: the credential rows are written with it, a value
+ * from an old client is normalised to it rather than refused, and the command library and the
+ * snippet form read it from here.
+ *
+ * Detection still exists in the adapters (a banner says what the hardware is), but the *choice* is
+ * no longer offered: there is only one.
+ */
+export const SWITCH_VENDOR_ID = 'cisco_iosxe';
+export const SWITCH_VENDOR_LABEL = 'Cisco IOS-XE';
+
+/**
+ * The vendor id for whatever a client sent.
+ *
+ * An old client, a CSV import or a stored row may still name another adapter. Rather than refusing
+ * a save over a field the operator never chose, the value is folded to the one vendor this product
+ * supports — the device is a Cisco IOS-XE switch either way, and `adapterFor` would have reported
+ * it after the first read.
+ */
+export function normaliseVendor(_value: unknown): string {
+  return SWITCH_VENDOR_ID;
+}
 
 /** How many addresses one port's cell carries; the rest are counted by `byInterface`. */
 const MACS_PER_PORT = 24;
@@ -190,7 +221,14 @@ export const CREDENTIAL_FIELDS = [
 ] as const;
 
 export const OPERATION_FIELDS = ['action', 'interfaces', 'value', 'note'] as const;
-export const PREVIEW_FIELDS = ['action', 'interfaces', 'value'] as const;
+/**
+ * `terminalSessionId` asks for the change to be made *over that session*.
+ *
+ * Reported requirement: a change on one port has to be visible in the mini terminal, on the
+ * session that is already logged in and in `enable` — so the preview names the terminal instead of
+ * opening a second connection the operator cannot see.
+ */
+export const PREVIEW_FIELDS = ['action', 'interfaces', 'value', 'terminalSessionId'] as const;
 
 /**
  * Map a vendor string written by an operator in the device inventory onto an
@@ -273,6 +311,17 @@ type PreviewEntry = OperationPreview & {
   expiresAtMs: number;
   /** The exact value the operator confirmed; replayed per interface on execution. */
   setting: PortSetting;
+  /**
+   * The session the change runs over, when it was previewed from a terminal.
+   *
+   * Reported requirement: a change on a port is made *in the mini terminal*, on the session that is
+   * already logged in and already in `enable` — so the login, the enable and every command it runs
+   * are on that one screen. Set by `previewOperation` when the caller supplies a session; absent for
+   * a change made from the port map, which opens its own session.
+   */
+  overTerminal?: SshShellChannel;
+  /** Put each command on that terminal's screen before it is sent. */
+  note?: (line: string) => void;
 };
 
 export type OperationDetail = {
@@ -713,8 +762,15 @@ export class SwitchManagerService {
       throw new BadRequestException('username contains characters a switch CLI would reject.');
     }
 
-    const vendor = input.vendor === undefined ? existing?.vendor ?? 'auto' : String(input.vendor);
-    if (!(SWITCH_VENDOR_IDS as readonly string[]).includes(vendor)) throw new BadRequestException('Unknown vendor.');
+    /**
+     * The vendor is not a choice any more.
+     *
+     * Every switch here is a Cisco IOS-XE device, so an old form, a stored row or an import that
+     * names something else is folded to it instead of being refused: refusing would make a switch
+     * unsavable over a field the operator never picked.
+     */
+    const vendor =
+      input.vendor === undefined ? normaliseVendor(existing?.vendor) : normaliseVendor(input.vendor);
 
     // SSH or telnet. Both are driven through the same session object, so the rest of
     // this file does not care which one answered; see `transport.ts`.
@@ -1208,7 +1264,22 @@ export class SwitchManagerService {
   async readFromTerminal(
     deviceId: string,
     actorId: string,
-    target: { channel: SshShellChannel; deviceName: string; protocol: string; privileged: boolean | null },
+    target: {
+      channel: SshShellChannel;
+      deviceName: string;
+      protocol: string;
+      privileged: boolean | null;
+      /**
+       * Receives every command before it is sent.
+       *
+       * Reported requirement: *all entered commands must be visible in the mini terminal.* The
+       * device echoes what it receives on a normal vty, but not on every firmware, and not for
+       * the preparation commands (`terminal length 0`) a reader sends without being asked. The
+       * read therefore says what it is about to send, and the terminal prints it — so the screen
+       * is the same whether the device echoes or not.
+       */
+      note?: (line: string) => void;
+    },
     options: { refreshStats?: boolean } = {},
   ): Promise<{
     deviceId: string;
@@ -1241,11 +1312,13 @@ export class SwitchManagerService {
      */
     let adapter = credential?.vendor && credential.vendor !== 'auto' ? adapterFor(credential.vendor) : adapterFor('auto');
     if (adapter.id === 'generic') {
+      target.note?.('show version');
       const banner = await runInShell(target.channel, 'show version', DEFAULT_PROMPT, 12_000).catch(() => null);
       if (banner?.output) adapter = detectAdapter(banner.output);
     }
     // Paging off, through the session the operator is looking at.
     for (const command of adapter.prepareCommands) {
+      target.note?.(command);
       await runInShell(target.channel, command, DEFAULT_PROMPT, 8_000).catch(() => null);
     }
     /**
@@ -1262,15 +1335,11 @@ export class SwitchManagerService {
      * line after each command makes the read exact. Falls back to the general shape when the
      * screen does not end in a prompt.
      */
-    const promptOf = (text: string): RegExp => {
-      const line = [...text.matchAll(/(?:^|[\r\n])([^\r\n]{0,64}?[>#])[ \t]*$/g)].pop()?.[1] ?? '';
-      if (!line.trim()) return DEFAULT_PROMPT;
-      return new RegExp(`(?:^|[\\r\\n])${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`);
-    };
-    const prompt = promptOf(target.channel.recent());
+    const prompt = promptFromScreen(target.channel.recent());
 
     const session: RunnerSession = {
       exec: async (command, timeoutMs) => {
+        target.note?.(command);
         const result = await runInShell(target.channel, command, prompt, timeoutMs ?? PROBE_TIMEOUT_MS);
         /**
          * The echo of this command, not what the screen held before it.
@@ -2579,7 +2648,18 @@ export class SwitchManagerService {
    * Step one of a change: validate against the detected adapter, build the exact
    * commands, and store the preview. Nothing is sent to the device.
    */
-  previewOperation(deviceId: string, input: Input): OperationPreview {
+  previewOperation(
+    deviceId: string,
+    input: Input,
+    /**
+     * A terminal to run the change over, instead of opening one.
+     *
+     * A change previewed from the read pop-up belongs to that session: the operator is looking at a
+     * screen that is already logged in and privileged, and the change has to happen there rather
+     * than over a second connection nobody can see.
+     */
+    overTerminal?: { channel: SshShellChannel; note?: (line: string) => void },
+  ): OperationPreview {
     this.requireSwitch(deviceId);
     const action = String(input.action ?? '');
     const required = ACTION_CAPABILITY[action];
@@ -2670,6 +2750,7 @@ export class SwitchManagerService {
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
       setting,
+      ...(overTerminal ? { overTerminal: overTerminal.channel, note: overTerminal.note } : {}),
     };
     this.previews.set(previewId, entry);
     // Drop anything already expired so the map cannot grow without bound.
@@ -2761,14 +2842,54 @@ export class SwitchManagerService {
     const startedAt = new Date().toISOString();
 
     const run = async () => {
-      const rawSession = await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
+      /**
+       * Run the change through a session that is already open, when the caller has one.
+       *
+       * Reported requirement: a change on a port has to happen in the mini terminal, so the login
+       * (telnet: username and password from the settings), `en` and the enable password are the
+       * lines the operator sees there, and the commands that follow are visible on the same screen.
+       *
+       * The terminal's own channel is already logged in and privileged — the operator or the read
+       * pop-up got it there — so borrowing it means the change runs on the session that is on
+       * screen instead of opening a second, invisible one. The change still enters configuration
+       * mode through the adapter's own lines; it simply does not re-run the login.
+       */
+      const borrowed = entry.overTerminal;
 
       // The same transport decision the probe made. A device without an exec
       // channel must be changeable too, so an operation never talks to the raw
       // session and always goes through the runner.
       const storedMode = String((credentials as { exec_mode?: string }).exec_mode ?? 'auto');
-      const runner = await openDeviceRunner(
-        rawSession,
+      /**
+       * A borrowed channel comes back as the same runner shape the rest of this method expects.
+       *
+       * Its prompt is read off the screen, exactly as the read does — the session may already say
+       * `Switch#` because the operator or the read pop-up performed the `enable`, and guessing
+       * `Switch>` there would send every configuration line to a prompt that refuses it.
+       */
+      const rawSession = borrowed
+        ? null
+        : await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
+      const runner: DeviceRunner = borrowed
+        ? (() => {
+            const prompt = promptFromScreen(borrowed.recent());
+            const privileged = /#[ \t]*$/.test(borrowed.recent().trimEnd());
+            return {
+              mode: 'shell' as const,
+              privileged,
+              enableOutput: '',
+              verification: 'prompt' as const,
+              exec: async (command: string, timeoutMs?: number) => {
+                entry.note?.(command);
+                const result = await runInShell(borrowed, command, prompt, timeoutMs ?? PROBE_TIMEOUT_MS);
+                return { ...result, output: restAfterEcho(stripCommandEcho(result.output, command), command) };
+              },
+              // The session belongs to the terminal; closing it here would close the operator's screen.
+              close: () => undefined,
+            };
+          })()
+        : await openDeviceRunner(
+        rawSession as CliSession,
         storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
         undefined,
         {
@@ -2803,16 +2924,24 @@ export class SwitchManagerService {
       const session = {
         exec: async (command: string, timeoutMs?: number) => {
           const result = await runner.exec(command, timeoutMs);
-          return runner.mode === 'shell' && command
+          /**
+           * A borrowed channel does not repeat the echo.
+           *
+           * `runner.exec` already cut the echo for a screen it read the prompt from; stripping
+           * again would eat a line of the answer. Only a shell runner opened here needs it.
+           */
+          return runner.mode === 'shell' && command && !borrowed
             ? { ...result, output: stripCommandEcho(result.output, command) }
             : result;
         },
-        hostKey: rawSession.hostKey,
+        // A borrowed channel belongs to the terminal, which has no host key of its own to report.
+        hostKey: borrowed ? null : ((rawSession as { hostKey?: SshSession['hostKey'] }).hostKey ?? null),
       };
 
       try {
         const adapter = adapterFor(entry.adapter);
         for (const command of adapter.prepareCommands) {
+          entry.note?.(command);
           await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
         }
 
@@ -3217,8 +3346,8 @@ export class SwitchManagerService {
     if (!commands) throw new BadRequestException('A snippet needs at least one command.');
     if (name.length > 80) throw new BadRequestException('A snippet name is limited to 80 characters.');
     if (commands.length > 4000) throw new BadRequestException('A snippet is limited to 4000 characters.');
-    const vendor = String(input.vendor ?? 'generic');
-    if (!(SWITCH_VENDOR_IDS as readonly string[]).includes(vendor)) throw new BadRequestException('Unknown vendor.');
+    /** A snippet belongs to the only vendor this product speaks. */
+    const vendor = normaliseVendor(input.vendor);
     const id = randomUUID();
     this.db.connection
       .prepare('INSERT INTO command_snippets (id, name, vendor, commands, description, created_by) VALUES (?,?,?,?,?,?)')

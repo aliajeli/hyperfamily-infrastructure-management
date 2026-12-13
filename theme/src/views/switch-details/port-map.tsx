@@ -156,6 +156,23 @@ export function columnCountOf(groups: PortGroup[]): number {
 }
 
 /**
+ * The groups that start hidden: everything except the one with the most ports.
+ *
+ * Reported requirement: on the GROUPS row the group with the most members is shown by default and
+ * the rest start hidden, so a stack whose map is mostly empty does not bury the module that is
+ * actually populated. Ties keep the first group in the switch's own order, which is the one the
+ * page opens on. Pure, like `shownGroupsOf`, because it is a rule and not a drawing.
+ */
+export function defaultHiddenGroups(groups: PortGroup[]): string[] {
+  if (groups.length <= 1) return [];
+  let widest = groups[0];
+  for (const group of groups) {
+    if (group.entries.length > widest.entries.length) widest = group;
+  }
+  return groups.filter((group) => group.key !== widest.key).map((group) => group.key);
+}
+
+/**
  * The groups to draw, given the ones the operator hid.
  *
  * A pure function because hiding is the whole feature: it must be provable without a browser, and
@@ -445,7 +462,7 @@ function Faceplate({
 
       {/* The chassis: one dark surface, the ports sitting in it. */}
       <div
-        className="relative overflow-hidden rounded-lg border border-border/80 bg-[linear-gradient(180deg,var(--secondary),color-mix(in_srgb,var(--secondary)_70%,var(--background)))] px-2 py-2 shadow-inner"
+        className="relative overflow-x-auto overflow-y-hidden rounded-lg border border-border/80 bg-[linear-gradient(180deg,var(--secondary),color-mix(in_srgb,var(--secondary)_70%,var(--background)))] px-2 py-2 shadow-inner"
         style={{ ['--port-count' as string]: String(columns) }}
       >
         {/* The ventilation / label strip along the top of a real chassis: decoration, but
@@ -456,7 +473,15 @@ function Faceplate({
         />
         <div
           className="grid gap-x-1 gap-y-[3px]"
-          style={{ gridTemplateColumns: `repeat(${Math.min(pairCount, 24)}, minmax(0, 1fr))` }}
+          /**
+           * A 48-port group is 24 columns of pairs.
+           *
+           * Reported requirement: the smallest block of ports must be big enough that a group of
+           * 48 fits. `minmax(0, 1fr)` let a narrow window crush each jack to a few pixels, which is
+           * unreadable and unclickable; a floor of 28px keeps the number and the LED legible, and
+           * the chassis scrolls sideways instead of shrinking when the page is narrower than that.
+           */
+          style={{ gridTemplateColumns: `repeat(${Math.min(pairCount, 24)}, minmax(28px, 1fr))` }}
         >
           {pairs.map((pair, index) => (
             <div key={pair.top?.id ?? pair.bottom?.id ?? index} className="flex min-w-0 flex-col gap-[3px]">
@@ -774,16 +799,32 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
    * numbers and the other filters are untouched and the choice is remembered while the page is
    * open.
    */
-  const [hiddenGroups, setHiddenGroups] = useState<string[]>([]);
+  /**
+   * `null` until the operator presses a chip.
+   *
+   * The default depends on the ports, which arrive after the first render (`interfaces` is
+   * fetched), so it is derived here instead of being frozen into the initial state: a hard-coded
+   * `[]` would show every group for one render and then never apply the rule at all.
+   */
+  const [hiddenChoice, setHiddenChoice] = useState<string[] | null>(null);
   /** The port under the pointer in the inspection grid, mirrored on the faceplate. */
   const [hovered, setHovered] = useState('');
 
   const groups = useMemo(() => buildGroups(interfaces), [interfaces]);
+  const hiddenGroups = useMemo(() => hiddenChoice ?? defaultHiddenGroups(groups), [hiddenChoice, groups]);
   const shownGroups = useMemo(() => shownGroupsOf(groups, hiddenGroups), [groups, hiddenGroups]);
   const order = useMemo(() => interfaces.map((entry) => entry.interfaceName), [interfaces]);
   const palette = useMemo(() => buildPalette(interfaces), [interfaces]);
   const columns = useMemo(() => columnCountOf(groups), [groups]);
-  const [openKey, setOpenKey] = useState<string | null>(() => groups[0]?.key ?? null);
+  /**
+   * Which section is expanded.
+   *
+   * Three states, not two: `undefined` has not been touched (follow the default — the first group
+   * shown), `null` is everything collapsed, and a key is that section. A plain `null` default would
+   * make "collapse the open section" write the same value it started with, so it could never close.
+   */
+  const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
+  const openSection = openKey === undefined ? shownGroups[0]?.key ?? null : openKey;
   const selected = useMemo(() => new Set(selection.selected), [selection.selected]);
 
   const vlanLegend = useMemo(() => {
@@ -907,8 +948,10 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
                 key={group.key}
                 aria-pressed={!isHidden}
                 onClick={() =>
-                  setHiddenGroups((current) =>
-                    current.includes(group.key) ? current.filter((key) => key !== group.key) : [...current, group.key],
+                  setHiddenChoice((current) =>
+                    (current ?? hiddenGroups).includes(group.key)
+                      ? (current ?? hiddenGroups).filter((key) => key !== group.key)
+                      : [...(current ?? hiddenGroups), group.key],
                   )
                 }
                 title={
@@ -931,7 +974,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
           {hiddenGroups.length > 0 && (
             <button
               type="button"
-              onClick={() => setHiddenGroups([])}
+              onClick={() => setHiddenChoice([])}
               className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
             >
               <IconX className="size-3" /> Show all
@@ -949,7 +992,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
       )}
 
       {shownGroups.map((group) => {
-        const isOpen = openKey === group.key;
+        const isOpen = openSection === group.key;
         const connected = group.entries.filter((entry) => portStateOf(entry) === 'up').length;
         const rows = splitRows(group.entries);
         const shown = group.entries.filter(visible);
