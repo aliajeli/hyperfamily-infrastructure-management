@@ -47,6 +47,17 @@ function startMockSwitch(options) {
    * switch has.
    */
   const shellPrompt = options.shellPrompt ?? 'switch> ';
+  /**
+   * The prompt of an unprivileged shell, when the mock can be asked for privilege.
+   *
+   * `enableSecret` turns the shell into a CLI that says `switch>`, answers `en` with
+   * `Password:`, and only accepts the secret before moving to `switch#`. Without it the mock
+   * stays what it always was — a shell whose prompt never changes — so no existing test moves.
+   */
+  const userPrompt = options.userPrompt ?? 'switch> ';
+  const privilegedPrompt = options.privilegedPrompt ?? 'switch# ';
+  const enableSecret = options.enableSecret ?? '';
+  let currentPrompt = shellPrompt;
 
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on('authentication', (context) => {
@@ -74,18 +85,44 @@ function startMockSwitch(options) {
         session.on('shell', (acceptShell) => {
           const stream = acceptShell();
           stream.write(options.banner ?? '');
-          stream.write(shellPrompt);
+          currentPrompt = shellPrompt;
+          stream.write(currentPrompt);
+          /** The privileged-mode handshake, only when the mock was asked to have one. */
+          let waitingForEnableSecret = false;
           stream.on('data', (chunk) => {
             const text = chunk.toString('utf8');
             state.shellInput.push(text);
             // Echo, then answer a line with the configured response.
             stream.write(text);
-            for (const line of text.split(/\r?\n/).filter(Boolean)) {
+            for (const line of text.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean)) {
+              /**
+               * `en` and its secret, exactly as a switch asks for them.
+               *
+               * The secret is never echoed (a real CLI does not echo a password prompt's answer),
+               * and the only thing that changes the prompt is the right secret — which is what
+               * makes `switch#` evidence that the enable step really happened.
+               */
+              if (enableSecret && waitingForEnableSecret) {
+                waitingForEnableSecret = false;
+                if (line === enableSecret) {
+                  currentPrompt = privilegedPrompt;
+                  stream.write('\r\n' + currentPrompt);
+                } else {
+                  stream.write('\r\n% Bad secrets\r\n' + userPrompt);
+                }
+                continue;
+              }
+              if (enableSecret && (line === 'en' || line === 'enable')) {
+                waitingForEnableSecret = true;
+                state.enableAsked = true;
+                stream.write('\r\nPassword: ');
+                continue;
+              }
               // The shell answers from the same table as exec, so a device whose
               // only transport is a shell still returns the recorded output.
               const response =
-                options.responses[line.trim()] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
-              stream.write('\r\n' + response + '\r\n' + shellPrompt);
+                options.responses[line] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
+              stream.write('\r\n' + response + '\r\n' + currentPrompt);
             }
           });
           session.on('close', () => stream.end());

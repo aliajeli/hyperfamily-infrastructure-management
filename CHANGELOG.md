@@ -5,6 +5,32 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-second review: the login and the enable step happen before any command
+
+Reported as the order the mini terminal has to follow, in two shapes:
+
+- **SSH** — the connection is made with the username and password from the settings, and *before
+  anything else* `en` is sent, then the enable password from the settings.
+- **Telnet** — the switch asks for a username (answered from the settings), then a password (also
+  from the settings), then `en`, then the enable password from the settings.
+
+Only after those steps are the commands sent. That order now runs where it can actually be observed:
+
+- **Telnet already did it inside the login handshake** — one stream, one reader — and it is now
+  asserted device-side: the fixture receives `admin`, `switch-pass`, `enable`, `enable-secret`, in
+  that order, and reaches a privileged prompt before a single command.
+- **SSH did not.** The transcript said `en` and `[enable password sent]` while nothing was ever
+  written to the device: on SSH the account is handed over before a shell exists, so nobody was left
+  to type `en`. A watching SSH session now sends `en`, answers the `Password:` prompt with the stored
+  enable password, and prints `[in enable mode]` when the device answers `#`. A refused secret is
+  said on the screen — the session stays open so the operator can type `en` themselves — instead of
+  looking like a session that simply does not answer.
+- **The transcript names the account** (`[logging in over SSH with the stored account admin]`), because
+  an SSH login has no visible prompt of its own and naming it is the only way the screen says who got
+  in.
+- The mini terminal prints the same steps as they are performed, so the pop-up states the order even
+  when a switch stays quiet.
+
 ### Twenty-first review: the Terminal page is tabs, snippets are names, and Send is a step
 
 Seven reports, all of them about *where* a thing happens — the terminal, the snippet list and a port

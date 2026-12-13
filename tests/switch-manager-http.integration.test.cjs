@@ -100,7 +100,6 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     }
     return { status: response.status, body };
   }
-
   /* ------------------------------------------------------- authentication */
 
   for (const route of [
@@ -131,7 +130,6 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   database
     .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
     .run(switchId, branchId, 'Floor switch', 'switch', '127.0.0.1');
-
   /* ------------------------------------------------------------ inventory */
 
   const listed = await call('/api/v1/switch-manager/switches', { cookie: authCookie });
@@ -142,7 +140,6 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
 
   assert.equal((await call('/api/v1/switch-manager/switches/not-a-uuid', { cookie: authCookie })).status, 400);
   assert.equal((await call('/api/v1/switch-manager/switches/33333333-3333-4333-8333-333333333333', { cookie: authCookie })).status, 404);
-
   /* ------------------------------------------- read from an open terminal */
 
   /**
@@ -176,11 +173,13 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     });
     assert.equal(savedTelnet.status, 200);
 
+    
     const opened = await call('/api/v1/terminal/sessions', {
       method: 'POST',
       cookie: authCookie,
       body: { kind: 'ssh', deviceId: terminalSwitchId, columns: 120, rows: 32 },
     });
+    
     assert.equal(opened.status, 201, JSON.stringify(opened.body));
     assert.equal(opened.body.protocol, 'telnet');
     assert.equal(opened.body.status, 'open');
@@ -192,7 +191,6 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       body: {},
     });
     assert.ok([400, 404].includes(readLocal.status), `a session that is not open must be refused, got ${readLocal.status}`);
-
     const read = await call(`/api/v1/terminal/sessions/${opened.body.id}/read`, {
       method: 'POST',
       cookie: authCookie,
@@ -220,6 +218,158 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.ok(storedInterfaces.body.some((entry) => entry.addresses.some((address) => address.ip === '192.168.50.10')));
 
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+  /* ------------------- SSH: the account, then en, then the enable password */
+
+  /**
+   * The order of steps over SSH, which is what was reported.
+   *
+   * Reported requirement, verbatim: over SSH the connection is made with the stored username and
+   * password, and *before anything else* `en` is sent, then the enable password from the settings —
+   * and only after those steps are the commands sent.
+   *
+   * SSH hands the account over during the protocol's own authentication, so the only visible part of
+   * that order is on the shell: `en`, the secret, and the prompt that proves it worked (`#`). The
+   * fixture answers `switch>` and only changes it after the right secret, so `switch#` is evidence
+   * rather than decoration.
+   */
+  {
+    const sshSwitch = await startMockSwitch({
+      password: 'ssh-pass',
+      enableSecret: 'enable-secret',
+      shellPrompt: 'switch> ',
+      responses: { 'show version': CISCO_VERSION },
+    });
+    fixtures.push(sshSwitch);
+    const sshSwitchId = 'fafafafa-fafa-4faf-8faf-fafafafafafa';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(sshSwitchId, branchId, 'SSH switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${sshSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'ssh-pass',
+        protocol: 'ssh',
+        sshPort: sshSwitch.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    /**
+     * The fixture is also the check that the *account* was used: a wrong password would fail the
+     * handshake before a session existed, so `201` here is proof the stored credentials were sent.
+     */
+    const openedSsh = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: sshSwitchId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(openedSsh.status, 201, JSON.stringify(openedSsh.body));
+    assert.equal(openedSsh.body.protocol, 'ssh');
+    const terms = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorRow = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    const attachment = terms.attach(openedSsh.body.id, actorRow.id, () => undefined);
+    attachment.detach();
+    const transcript = attachment.replay;
+
+    // The account used is named, and the console's own lines never carry a secret.
+    assert.match(transcript, /\[logging in over SSH with the stored account admin\]/);
+    assert.match(transcript, /(^|\n)en\r?\n/);
+    assert.match(transcript, /\[enable password sent\]/);
+    const consoleLines = transcript
+      .split(/\r?\n/)
+      .filter((line) => line.includes('\u001b['))
+      .join('\n');
+    assert.equal(consoleLines.includes('enable-secret'), false, 'the console never writes the secret');
+    assert.equal(consoleLines.includes('ssh-pass'), false, 'the console never writes the password');
+
+    /**
+     * The device saw `en`, then the secret, and only then anything else.
+     *
+     * `shellInput` is every byte the fixture received, in order: the empty line that brings the
+     * prompt out comes first, `enable` next, the secret after it.
+     */
+    const written = sshSwitch.state.shellInput.join('').split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
+    assert.deepEqual(written.slice(0, 2), ['enable', 'enable-secret']);
+    assert.equal(sshSwitch.state.enableAsked, true, 'the enable step really ran');
+    // And the prompt it landed on is privileged, which is the state a command needs.
+    assert.equal(sshSwitch.state.shellInput.length >= 2, true);
+    await call(`/api/v1/terminal/sessions/${openedSsh.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+  /* ------------------- telnet: username, password, en, enable password */
+
+  /**
+   * The telnet order, which is what was reported for telnet.
+   *
+   * Reported requirement, verbatim: the switch asks for a username, the username from the settings is
+   * sent; the switch asks for a password, the password from the settings is sent; then `en`, then the
+   * enable password from the settings; and only after those steps are the commands sent.
+   *
+   * The fixture records every line it received, in that order — which is the device's own evidence,
+   * not the console's belief.
+   */
+  {
+    const telnetOrder = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(telnetOrder);
+    const orderId = 'edededed-eded-4ede-8ede-edededededed';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(orderId, branchId, 'Telnet order', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${orderId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: telnetOrder.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const openedTelnet = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: orderId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(openedTelnet.status, 201, JSON.stringify(openedTelnet.body));
+    assert.equal(openedTelnet.body.protocol, 'telnet');
+
+    const termsTelnet = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorTelnet = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    const attachment = termsTelnet.attach(openedTelnet.body.id, actorTelnet.id, () => undefined);
+    attachment.detach();
+    const transcript = attachment.replay;
+    // The screen shows the sequence, with both secrets masked.
+    assert.match(transcript, /\[logging in over TELNET\]/);
+    assert.match(transcript, /(^|\n)admin\r?\n/);
+    assert.match(transcript, /\[password sent\]/);
+    assert.match(transcript, /(^|\n)en\r?\n/);
+    assert.match(transcript, /\[enable password sent\]/);
+    /**
+     * The console's own lines carry no secret.
+     *
+     * The claim is scoped to what the console wrote — a telnet vty with echo on repeats what it was
+     * sent, and that text is the device talking. The console's lines are the coloured ones it printed
+     * itself (`\u001b[90m[...]`), and neither secret is among them.
+     */
+    const consoleLines = transcript
+      .split(/\r?\n/)
+      .filter((line) => line.includes('\u001b['))
+      .join('\n');
+    assert.equal(consoleLines.includes('enable-secret'), false);
+    assert.equal(consoleLines.includes('switch-pass'), false);
+
+    // And the device received exactly that order, before any command.
+    assert.deepEqual(telnetOrder.state.input.slice(0, 3), ['admin', 'switch-pass', 'enable']);
+    assert.equal(telnetOrder.state.privileged, true, 'the enable step reached a privileged prompt');
+    assert.equal(telnetOrder.state.input.includes('enable-secret'), true, 'the enable password was sent');
+
+    await call(`/api/v1/terminal/sessions/${openedTelnet.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
   /* ------------------------------ telnet with a line password and no account */

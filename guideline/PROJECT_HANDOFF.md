@@ -1563,6 +1563,41 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6af. The login and the enable step happen before any command (1.1.8, twenty-second review)
+
+The report was an order: SSH → account, `en`, enable password; telnet → username, password, `en`,
+enable password; *then* the commands. Telnet satisfied it by construction and now proves it; SSH
+claimed it and did not do it.
+
+**1. The fault.** `prologue()` printed `en` and `[enable password sent]` for both protocols, but only
+the telnet login ever wrote those lines — on SSH the account is handed over during authentication and
+the shell is opened afterwards, so nothing was left to send `en`. The transcript therefore documented
+a step that had not happened, and every command ran at `switch>` where the device refuses them.
+
+**2. The fix.** `openSsh()` runs `enterEnableMode(runtime.channel, target.enableSecret, /#\s*$/, 12_000)`
+immediately after the shell opens and before anyone attaches — the same helper the runner uses — when
+`watch` is set and the device is not telnet:
+
+- success appends `[in enable mode]`;
+- refusal appends a yellow line saying the session is not privileged and that the operator can type
+  `en` on the screen (allowed there: the login on an SSH session is already finished, so `input()` is
+  not in the login branch).
+
+**3. The proof.** `tests/switch-manager-http.integration.test.cjs` gained two blocks:
+
+- *SSH*: `startMockSwitch({ enableSecret })` (new option) makes the fixture answer `switch>`, wait at
+  `Password:` for `en`, and only move to `switch#` for the right secret. The test asserts the fixture
+  received `enable` then `enable-secret` before anything else, that `state.enableAsked` is true, and
+  that the transcript names the account and carries neither secret on the console's own lines.
+- *telnet*: the fixture's `state.input` is asserted as `['admin', 'switch-pass', 'enable']` with
+  `privileged === true` and the secret present.
+
+Secret-free transcripts are asserted on the console's own coloured lines only: a telnet vty with echo
+on prints what it was sent, and that text is the device talking.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped** (349 unit + 3 HTTP); `backend:build`,
+`theme:build`, `tsc --noEmit` clean. Fixture-tested only — no hardware, no browser.
+
 ## 6ae. The Terminal page is tabs, snippets are names, and Send is a step (1.1.8, twenty-first review)
 
 The round's lesson: a terminal page is a *place*, and three things had been put at the edge of it
