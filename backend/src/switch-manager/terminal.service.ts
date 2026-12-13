@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { IPty } from 'node-pty';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
-import { SshError, type SshSession, type SshShellChannel } from './ssh.client';
+import { SshError, enterEnableMode, type SshSession, type SshShellChannel } from './ssh.client';
 import { DEFAULT_PORTS, normaliseProtocol, openTransport } from './transport';
 import { TelnetError } from './telnet.client';
 
@@ -626,6 +626,36 @@ export class TerminalService implements OnModuleInit {
      */
     if (watch) {
       for (const line of this.prologue(target, manual)) this.append(runtime, `${line}\r\n`);
+      /**
+       * SSH: the enable step is done here, before anyone attaches.
+       *
+       * Reported requirement, in order: over SSH the connection is made with the stored username and
+       * password, and *then* `en` is sent, then the enable password from the settings, and only
+       * after that are the commands sent. On telnet that sequence belongs to the login handshake
+       * (one stream, one reader). On SSH the account is handed over before a shell exists, so `en`
+       * and its secret have to be typed on the shell by whoever opened it — and that is this
+       * method. The secret goes out exactly once, is never echoed back, and the prompt is what
+       * decides whether it worked.
+       */
+      if (target.protocol !== 'telnet' && target.enableSecret) {
+        const outcome = await enterEnableMode(runtime.channel, target.enableSecret, /#\s*$/, 12_000);
+        if (outcome.entered) {
+          this.append(runtime, '\u001b[90m[in enable mode]\u001b[0m\r\n');
+        } else {
+          /**
+           * A secret the device refused is said plainly, on the screen.
+           *
+           * The session stays open: the operator can type `en` and the secret themselves, which
+           * `input()` allows because the login on an SSH session is already finished. Saying
+           * nothing here is what made a refused secret look like a session that simply does not
+           * answer.
+           */
+          this.append(
+            runtime,
+            '\u001b[33m[the enable password was not accepted — the session is not privileged; type en and the password on this screen]\u001b[0m\r\n',
+          );
+        }
+      }
     }
 
     this.db.connection
@@ -659,7 +689,20 @@ export class TerminalService implements OnModuleInit {
     if (manual) return ['\u001b[90m[manual login: everything on this screen is typed by you]\u001b[0m'];
     const lines: string[] = [];
     const protocol = String(target.protocol).toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
-    lines.push(`\u001b[90m[logging in over ${protocol.toUpperCase()}]\u001b[0m`);
+    /**
+     * The account is named, because it is what was used.
+     *
+     * Reported requirement, in the operator's own order: over SSH the connection is made with the
+     * username and the password from the settings, and *then* `en` and the enable password run
+     * before any command. SSH hands the account over during the protocol's own authentication, so
+     * there is no login line to show — naming it is the only way the transcript says which account
+     * got in. Telnet shows the username as a typed line because the device really asks for it.
+     */
+    lines.push(
+      protocol === 'telnet'
+        ? '\u001b[90m[logging in over TELNET]\u001b[0m'
+        : `\u001b[90m[logging in over SSH${target.username ? ` with the stored account ${target.username}` : ''}]\u001b[0m`,
+    );
     if (protocol === 'telnet') {
       if (target.username) lines.push(target.username);
       lines.push('[password sent]');

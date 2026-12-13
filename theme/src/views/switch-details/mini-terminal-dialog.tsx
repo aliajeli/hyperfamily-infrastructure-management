@@ -276,11 +276,26 @@ export function MiniTerminalDialog({
     setResult(null);
     setPromptMode('unknown');
     /**
-     * The screen is cleared before the first line, and the first line is always written by this
-     * component: a pop-up that opened on a blank screen is exactly what was reported, and a
-     * placeholder that says what is happening cannot be mistaken for a session that is silent.
+     * The steps every opening follows, said before they are done.
+     *
+     * Reported requirement, in order: over **SSH** the connection is made with the stored account
+     * and password, then `en`, then the enable password from the settings — and only after that are
+     * the commands sent. Over **telnet** the switch asks for a username (answered from the settings),
+     * then a password (also from the settings), then `en`, then the enable password. Those steps are
+     * performed by the session itself, from the device's own prompts; printing them here means the
+     * screen shows what is about to happen even if the switch stays quiet.
      */
     write(`\x1b[90m[${manual ? 'opening a hand-typed session' : 'connecting'} to ${deviceName}]\x1b[0m\r\n`);
+    if (!manual) {
+      const protocol = login?.protocol === 'telnet' ? 'TELNET' : 'SSH';
+      if (protocol === 'TELNET') {
+        write(`\x1b[90m[${protocol}: username from the settings, then password from the settings]\x1b[0m\r\n`);
+      } else {
+        write(`\x1b[90m[${protocol}: logged in with the stored account ${login?.username || 'from the settings'}]\x1b[0m\r\n`);
+      }
+      /** `en` always, and the enable password only when one is stored — the same rule the session follows. */
+      write(`\x1b[90m[en${login?.enableSecret ? ', then the enable password from the settings' : ' (no enable password stored)'}]\x1b[0m\r\n`);
+    }
     try {
       const session: TerminalSession = await api.terminal.create({
         kind: 'ssh',
