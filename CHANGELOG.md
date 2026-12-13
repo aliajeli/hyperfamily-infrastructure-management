@@ -5,6 +5,36 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-first review: the Terminal page is tabs, snippets are names, and Send is a step
+
+Seven reports, all of them about *where* a thing happens — the terminal, the snippet list and a port
+command had each been put somewhere slightly wrong.
+
+- **The whole Terminal page is a tab strip.** The first tab is the workspace: the card that used to be
+  the top of the page (the figures, the host shells, the theme and font size), and below it *Terminal —
+  Workspace* with every switch listed by branch, exactly as *Open a switch* does. Every switch opens as
+  a tab beside it, and pressing a switch that already has a tab brings that tab forward instead of
+  opening the session twice.
+- **A switch tab has its snippets beside it.** The drawer on the right is collapsible, lists snippet
+  **names**, and a press pastes the snippet's lines into the terminal in front of the operator — one
+  line at a time, through the session, so it works whichever tab is mounted.
+- **A snippet is a name with edit and delete.** The list shows the name only; the body is in the
+  editor. Editing is a real edit: `PATCH /api/v1/switch-manager/snippets/:id` changes the stored
+  commands (404 for an unknown id, 400 for an empty name or commands) and the list shows the new name
+  at once.
+- **A port command goes through the mini terminal, and Send is the last step.** Right-clicking a port
+  and choosing *Enable*, *Disable*, *Set the description* or *Move to a VLAN* now opens the mini
+  terminal on that port with the action chosen, logs the session in and runs `en`, and the **Send**
+  button stays disabled until the switch itself answers at a privileged prompt (`hostname#`). Nothing
+  is written before that press. A session the console drives refuses ordinary keystrokes by design, so
+  the one line `en` is sent through `POST /api/v1/terminal/sessions/:id/type` — one short line at a
+  time, echoed onto the transcript, audited as `terminal.line`.
+- **Telnet: the terminal page opens, and the hand-typed login is on it.** If the automatic login fails,
+  the tab says so and the tab strip offers *Log in by hand*, which opens the same switch with nothing
+  stored so the username, password and `en` are typed on the screen.
+- The `en` for a port change is typed the same way, so the prompt the change needs is reached on the
+  screen rather than assumed.
+
 ### Twentieth review: a screen that is actually on the switch, and ports that stay their size
 
 Four reports, and three of them were the same fault wearing different clothes: a terminal that had

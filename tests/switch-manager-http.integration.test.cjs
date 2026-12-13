@@ -395,6 +395,114 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.match(learned?.learned ?? '', /show port-status/);
   }
 
+  /* ------------------- a snippet is a name in a list, and it can be edited */
+
+  /**
+   * Reported requirement: after a snippet is saved only its **name** is listed, with **edit** and
+   * **delete** beside it. Delete already existed; this is the edit, and it has to be a real edit —
+   * the stored commands change, the list reflects it, and an unknown id is not silently accepted.
+   */
+  {
+    const created = await call('/api/v1/switch-manager/snippets', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { name: 'Port audit', commands: 'show interfaces status' },
+    });
+    // 201 from Nest, or 200 if the route ever normalises; either way the row comes back.
+    assert.ok([200, 201].includes(created.status), JSON.stringify(created.body));
+    const snippetId = created.body.id;
+
+    const edited = await call(`/api/v1/switch-manager/snippets/${snippetId}`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { name: 'Port audit (trimmed)', commands: 'show interfaces status\nshow vlan brief' },
+    });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.name, 'Port audit (trimmed)');
+    assert.match(edited.body.commands, /show vlan brief/);
+
+    const listed = await call('/api/v1/switch-manager/snippets', { method: 'GET', cookie: authCookie });
+    assert.equal(listed.status, 200);
+    const stored = listed.body.find((entry) => entry.id === snippetId);
+    assert.equal(stored.name, 'Port audit (trimmed)');
+    assert.match(stored.commands, /show interfaces status/);
+
+    const unknown = await call('/api/v1/switch-manager/snippets/00000000-0000-4000-8000-000000000000', {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { name: 'Nope', commands: 'show version' },
+    });
+    assert.equal(unknown.status, 404, JSON.stringify(unknown.body));
+
+    const empty = await call(`/api/v1/switch-manager/snippets/${snippetId}`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { name: '   ', commands: 'show version' },
+    });
+    assert.equal(empty.status, 400, JSON.stringify(empty.body));
+
+    const removed = await call(`/api/v1/switch-manager/snippets/${snippetId}`, { method: 'DELETE', cookie: authCookie });
+    assert.ok([200, 201].includes(removed.status), JSON.stringify(removed.body));
+  }
+
+  /* ------------------- one line onto a switch the console is driving */
+
+  /**
+   * Reported requirement: in the mini terminal the operator runs `en`, and **Send** is what performs
+   * the change — so a watched session has to accept that one deliberate line even though ordinary
+   * keystrokes on it are refused by design.
+   */
+  {
+    const watchSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(watchSwitch);
+    const watchId = 'abababab-abab-4bab-8bab-abababababab';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(watchId, branchId, 'Watch session', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${watchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: 'admin', password: 'switch-pass', protocol: 'telnet', sshPort: watchSwitch.port, vendor: 'cisco_iosxe', enableSecret: 'enable-secret' },
+    });
+
+    const opened = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: watchId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+
+    const typed = await call(`/api/v1/terminal/sessions/${opened.body.id}/type`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { line: 'en' },
+    });
+    assert.equal(typed.status, 201, JSON.stringify(typed.body));
+    assert.equal(typed.body.sent, 'en');
+
+    const blank = await call(`/api/v1/terminal/sessions/${opened.body.id}/type`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { line: '   ' },
+    });
+    assert.equal(blank.status, 400, JSON.stringify(blank.body));
+
+    const tooLong = await call(`/api/v1/terminal/sessions/${opened.body.id}/type`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { line: 'x'.repeat(240) },
+    });
+    assert.equal(tooLong.status, 400, JSON.stringify(tooLong.body));
+
+    const anonymous = await call(`/api/v1/terminal/sessions/${opened.body.id}/type`, {
+      method: 'POST',
+      body: { line: 'en' },
+    });
+    assert.equal(anonymous.status, 401);
+
+    await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ------------------- the service settings are gone, and say so */
 
   {
@@ -431,7 +539,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
   {
     const typedSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
     fixtures.push(typedSwitch);
-    const typedSwitchId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const typedSwitchId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     database
       .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
       .run(typedSwitchId, branchId, 'Typed login switch', 'switch', '127.0.0.1');

@@ -277,6 +277,12 @@ export class SwitchManagerController {
     return this.switches.createSnippet(parseInputObject(body, SNIPPET_FIELDS), actorOf(request).id);
   }
 
+  /** Change a saved snippet. Reported requirement: the list offers edit as well as delete. */
+  @Patch('snippets/:id')
+  updateSnippet(@Param('id') id: string, @Body() body: unknown, @Req() request: Request) {
+    return this.switches.updateSnippet(id, parseInputObject(body, SNIPPET_FIELDS), actorOf(request).id);
+  }
+
   @Delete('snippets/:id')
   deleteSnippet(@Param('id') id: string, @Req() request: Request) {
     return this.switches.deleteSnippet(id, actorOf(request).id);
@@ -336,6 +342,19 @@ export class TerminalController {
      */
     if (closeAfterRead && !result.problem) this.terminals.closeQuietly(id);
     return result;
+  }
+
+  /**
+   * Send one line to the device on the operator's behalf.
+   *
+   * Reported requirement: in the mini terminal the operator runs `en` and then presses Send; the
+   * button has to be able to put that one line on the wire even though the session is one the
+   * console drives and refuses ordinary keystrokes. See `TerminalService.typeLine`.
+   */
+  @Post('sessions/:id/type')
+  typeLine(@Param('id') id: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body, ['line']);
+    return this.terminals.typeLine(id, actorOf(request).id, String(input.line ?? ''));
   }
 
   @Get('sessions')

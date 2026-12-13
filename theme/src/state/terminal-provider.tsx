@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type TerminalSession } from '@/lib/api';
 
 /**
@@ -47,6 +47,15 @@ export type TerminalState = {
   openSwitchSession: (deviceId: string, options?: { silent?: boolean; manual?: boolean }) => Promise<string | null>;
   openLocalSession: (shell: 'powershell' | 'cmd' | 'bash') => Promise<string | null>;
   closeSession: (sessionId: string) => Promise<void>;
+  /**
+   * Send text to a session's process.
+   *
+   * A snippet is a row of commands, and the operator presses it beside a terminal: the pane writes
+   * into its own xterm, but a pane may not be mounted while its tab is behind another, so the text
+   * goes through the provider's server-side session instead of through whichever xterm happens to
+   * exist. Same channel as typing — the session's socket is on the server, not in the browser.
+   */
+  send: (sessionId: string, text: string) => void;
   reconnect: (sessionId: string) => void;
   /** Bumped to ask a pane to reconnect after a dropped socket. */
   reconnectToken: Record<string, number>;
@@ -162,6 +171,29 @@ export function TerminalProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  /**
+   * Send to a session over its own socket.
+   *
+   * The pane component owns the socket for what is typed, so the provider keeps one telemetry-free
+   * channel per session here and posts on it. `input` is the same message the pane sends, which is
+   * what makes a pasted snippet indistinguishable from typing it.
+   */
+  const channels = useRef(new Map<string, WebSocket>());
+  const send = useCallback((sessionId: string, text: string) => {
+    const url = api.terminal.socketUrl(sessionId);
+    let socket = channels.current.get(sessionId);
+    if (!socket || socket.readyState > WebSocket.OPEN) {
+      socket = new WebSocket(url);
+      socket.onopen = () => {
+        if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', data: text }));
+      };
+      socket.onclose = () => channels.current.delete(sessionId);
+      channels.current.set(sessionId, socket);
+      return;
+    }
+    socket.send(JSON.stringify({ type: 'input', data: text }));
+  }, []);
+
   const reconnect = useCallback((sessionId: string) => {
     setReconnectToken((current) => ({ ...current, [sessionId]: (current[sessionId] ?? 0) + 1 }));
   }, []);
@@ -187,13 +219,14 @@ export function TerminalProvider({ children }: { children: React.ReactNode }) {
       openSwitchSession,
       openLocalSession,
       closeSession,
+      send,
       reconnect,
       reconnectToken,
       refresh,
     }),
     [
       sessions, panes, activePaneId, layout, open, fullscreen, busy, error, show,
-      openSwitchSession, openLocalSession, closeSession, reconnect, reconnectToken, refresh,
+      openSwitchSession, openLocalSession, closeSession, send, reconnect, reconnectToken, refresh,
     ],
   );
 
