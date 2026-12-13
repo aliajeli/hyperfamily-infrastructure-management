@@ -1563,6 +1563,58 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ad. A screen that is actually on the switch, and ports that stay their size (1.1.8, twentieth review)
+
+The lesson of this round is that a terminal is two things — a buffer and a renderer — and every test
+written so far asserted the buffer.
+
+**1. The mini terminal's screen was never created.** `mini-terminal-dialog.tsx` created xterm in an
+effect gated on `if (!open || !holder.current) return;` with `[open]` as the only dependency. The
+holder is inside a portalled `DialogContent`, so on the render where `open` flips it is still null;
+the effect returned, never re-ran, and `terminal.current` stayed null for the life of the pop-up while
+the transcript assertions (backend-side) all passed. It is now created by a frame-poller that waits
+for `element.isConnected && element.clientWidth > 0`, `write()` queues into `pending` when there is no
+screen yet and flushes in order on creation, and a `replay` frame clears the queue (the replay already
+contains the console's own greeting).
+
+**2. `1fr` is not a size.** The faceplate used `repeat(N, minmax(28px, 1fr))`; `1fr` distributes the
+row between *this* group's columns, so a group of one drew a single jack across the whole chassis.
+`JACK_WIDTH = 30` is exported from `port-map.tsx` and the grid is `repeat(N, 30px)`; the chassis
+scrolls horizontally when the page is narrower than 24 columns. `tests/switch-port-map.test.cjs`
+asserts a one-port group and a 48-port group have the same column width, and that 48 ports are 24
+columns.
+
+**3. Three independent faults made a terminal pane blank and unusable** (`terminal-pane.tsx`,
+`terminal-view.tsx`):
+
+- the wrapper was `<div className="h-[…]">` and `TerminalPane` is `flex-1`; a non-flex parent gives it
+  no height, so the absolutely-positioned xterm holder was 0px tall. It is `flex … flex-col` now.
+- `onMouseDown` called `onFocus()` (tab selection) but not `term.focus()`, so the keyboard never
+  reached the screen. A click focuses the screen.
+- xterm blanks its renderer when it becomes visible and reloads the rows from the buffer inside a
+  `requestAnimationFrame`; React's effect cleanup runs before that frame, and the pane unmounts on a
+  tab switch, so the reload wrote into removed elements. `paintNow(term)` (in both `terminal-pane.tsx`
+  and `mini-terminal-dialog.tsx`) calls `_core._renderService.refresh(0, rows)` after `write()` and
+  after connect, so the buffer is painted while the renderer exists.
+
+**4. The read pop-up keeps its session.** It no longer sets `closed` after a clean read: the screen is
+the record of the read, and `closeAfterRead` (kept for the console's own reads) closed the very thing
+the operator was looking at.
+
+**5. A real websocket test.** `tests/switch-manager-http.integration.test.cjs` now opens the socket a
+browser opens (`ws` with the session cookie and the origin), asserts the `ready` frame, the `replay`
+frame carrying the login and `en`, and the **live** `data` frames a read pushes while it runs
+(`show interfaces status` among them). That is the closest thing to the reported fault that can be
+asserted without a browser; the DOM-rendering half is still not covered by a test, and this round is
+the second one where that gap let a blank screen ship — worth a headless-browser step in CI.
+
+**6. The Terminal page's first tab is a dashboard.** `terminal-view.tsx` keeps `showHome` state; the
+strip always renders *Home* first and the session tabs after it, and `TerminalHome` draws the figures,
+the switch list and the host shells in the terminal's own chrome.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped** (349 unit + 3 HTTP); `tsc --noEmit`,
+`backend:build`, `theme:build` clean. Fixture-tested only — no hardware, no browser.
+
 ## 6ac. The read happens on screen, and the terminal has a page of its own (1.1.8, nineteenth review)
 
 Reported as eleven changes, one of them a fault in the previous round: *I press Read device and the

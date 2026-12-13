@@ -129,6 +129,9 @@ export function buildGroups(interfaces: ManagedInterface[]): PortGroup[] {
   }));
 }
 
+/** The width of one column of the faceplate: a pair of jacks, as on a 48-port switch. */
+export const JACK_WIDTH = 30;
+
 export type RowLayout = {
   /** Odd numbers: the top row of the faceplate. */
   top: ManagedInterface[];
@@ -474,14 +477,16 @@ function Faceplate({
         <div
           className="grid gap-x-1 gap-y-[3px]"
           /**
-           * A 48-port group is 24 columns of pairs.
+           * One jack is one jack, whatever the group holds.
            *
-           * Reported requirement: the smallest block of ports must be big enough that a group of
-           * 48 fits. `minmax(0, 1fr)` let a narrow window crush each jack to a few pixels, which is
-           * unreadable and unclickable; a floor of 28px keeps the number and the LED legible, and
-           * the chassis scrolls sideways instead of shrinking when the page is narrower than that.
+           * Reported requirement, twice: *if a group has one port it takes the whole width — it has
+           * to be the size of a port in a 48-port group.* `minmax(28px, 1fr)` still let a one-port
+           * group stretch its single jack across the chassis, because `1fr` divides the row between
+           * however many columns *this* group has. The column width is therefore fixed
+           * (`JACK_WIDTH`), the same for a group of 1 and a group of 48: 24 columns read as a 48-port
+           * faceplate at any width, and a narrow page scrolls instead of shrinking the jacks.
            */
-          style={{ gridTemplateColumns: `repeat(${Math.min(pairCount, 24)}, minmax(28px, 1fr))` }}
+          style={{ gridTemplateColumns: `repeat(${Math.min(pairCount, 24)}, ${JACK_WIDTH}px)` }}
         >
           {pairs.map((pair, index) => (
             <div key={pair.top?.id ?? pair.bottom?.id ?? index} className="flex min-w-0 flex-col gap-[3px]">

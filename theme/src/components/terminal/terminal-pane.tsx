@@ -29,6 +29,36 @@ import { cn } from '@/lib/utils';
 
 export type TerminalTheme = 'midnight' | 'carbon' | 'light';
 
+/**
+ * When xterm loses visibility it blanks its renderer and reloads the rows from its buffer.
+ *
+ * That reload happens inside a `requestAnimationFrame`, and React's effect cleanup — which is how
+ * the pane unmounts when a tab switches or the pop-up closes — runs *before* the next animation
+ * frame. The reload therefore writes the rows into a renderer whose elements are already gone: the
+ * buffer is intact, nothing is on screen, and the pane looks broken for ever after the first tab
+ * switch. Reported as *the switch terminal shows nothing and nothing can be typed into it*, and as
+ * *the mini terminal shows nothing*.
+ *
+ * Forcing one refresh now paints everything that is in the buffer while the renderer still exists.
+ * It is called after every write, which is cheap (xterm coalesces refreshes into one frame) and
+ * makes the invariant "what is in the buffer is on the screen" hold without relying on that race.
+ */
+function paintNow(term: unknown): void {
+  const internals = term as {
+    refresh?: (start: number, end: number) => void;
+    rows?: number;
+    _core?: { _renderService?: { refresh?: (start: number, end: number) => void } };
+  };
+  const renderer = internals?._core?._renderService;
+  try {
+    if (renderer && typeof renderer.refresh === 'function') renderer.refresh(0, Math.max(1, internals.rows ?? 30));
+    else if (typeof internals.refresh === 'function') internals.refresh(0, Math.max(1, internals.rows ?? 30));
+  } catch {
+    // A refresh that cannot run is not an error the operator has to hear about.
+  }
+}
+
+
 const THEMES: Record<TerminalTheme, { label: string; background: string; foreground: string; palette: string[] }> = {
   midnight: {
     label: 'Midnight',
@@ -140,6 +170,7 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
 
   const write = useCallback((text: string) => {
     terminal.current?.write(text);
+    paintNow(terminal.current);
   }, []);
 
   /* Create the terminal once; theme and font changes are applied in place so the
@@ -229,6 +260,9 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
         const term = terminal.current;
         if (term) {
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          /** A pane that was hidden while the replay arrived has a buffer and no picture. */
+          paintNow(term);
+          term.focus();
         }
       };
       ws.onmessage = (event) => {
@@ -282,13 +316,24 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
 
   useEffect(() => {
     if (!active) return;
-    try {
-      fit.current?.fit();
-    } catch {
-      // ignore
-    }
-    sendResize();
-    terminal.current?.focus();
+    /**
+     * A pane that was shown late is fitted, painted and focused again.
+     *
+     * Switching tabs unmounts the pane and mounts the next one, and a pane mounted while the page
+     * was still laying out can fit to a zero size. Fitting on activation, painting what is in the
+     * buffer and taking the keyboard is what makes the tab usable the moment it appears.
+     */
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        fit.current?.fit();
+      } catch {
+        // A pane with no measurable size is fitted by its resize observer.
+      }
+      paintNow(terminal.current);
+      sendResize();
+      terminal.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [active, sendResize]);
 
   const close = () => {
@@ -330,7 +375,17 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
         'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card',
         active ? 'border-primary/50' : 'border-border',
       )}
-      onMouseDown={onFocus}
+      onMouseDown={() => {
+        /**
+         * A click puts the caret in the screen.
+         *
+         * Reported: *nothing can be typed into it.* The keyboard only reaches a terminal that has
+         * focus, and a click on the pane selected the tab without focusing the screen — so the first
+         * keystrokes went to the page. Pressing the pane now does both.
+         */
+        onFocus();
+        terminal.current?.focus();
+      }}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-secondary/30 px-2 py-1">
         <div className="flex min-w-0 items-center gap-2">
