@@ -727,18 +727,37 @@ test.describe('local shell authorization', () => {
     }
   });
 
-  test.it('is off by default', () => {
+  /**
+   * The default follows the platform, and these tests say so on both.
+   *
+   * Reported requirement: PowerShell and Command Prompt must be usable from the Terminal page. The
+   * product is installed on Windows machines, so there the feature is on unless an operator turns
+   * it off; on a shared server the old rule stands — off unless enabled *and* an account is named.
+   * CI runs this file on Windows as well as Linux, so the expectation is written per platform
+   * instead of assuming whichever one the test happens to run on.
+   */
+  const windows = process.platform === 'win32';
+
+  test.it('is off by default, except on the Windows installation', () => {
     delete process.env.HYPERFAMILY_LOCAL_SHELL;
     delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
+    assert.equal(localShellPolicy().enabled, windows);
+    assert.equal(mayOpenLocalShell('admin'), windows);
+    // Off is always reachable: an operator can turn it off on any platform.
+    process.env.HYPERFAMILY_LOCAL_SHELL = '0';
     assert.equal(localShellPolicy().enabled, false);
     assert.equal(mayOpenLocalShell('admin'), false);
   });
 
-  test.it('is off when enabled but no account is listed', () => {
+  test.it('is off when enabled but no account is listed, away from Windows', () => {
     process.env.HYPERFAMILY_LOCAL_SHELL = '1';
     delete process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW;
-    assert.equal(localShellPolicy().enabled, false);
-    assert.equal(mayOpenLocalShell('admin'), false);
+    /**
+     * `HYPERFAMILY_LOCAL_SHELL=1` with no allow list: on Windows that is "on for everyone", and
+     * anywhere else it is still off — the flag alone never opens a shell on a shared host.
+     */
+    assert.equal(localShellPolicy().enabled, windows);
+    assert.equal(mayOpenLocalShell('admin'), windows);
   });
 
   test.it('allows only a listed account, case-insensitively', () => {
@@ -751,6 +770,12 @@ test.describe('local shell authorization', () => {
 
   test.it('rejects a local session from an unlisted account even when enabled', async () => {
     process.env.HYPERFAMILY_LOCAL_SHELL = '1';
+    /**
+     * A named allow list is the restriction, on every platform.
+     *
+     * On Windows the feature is on by default, so an account that is not on this list must still
+     * be refused there — the allow list is what makes "on" safe.
+     */
     process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW = 'somebody-else';
     const terminals = new TerminalService(db);
     await assert.rejects(
