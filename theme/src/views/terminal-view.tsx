@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   IconAlertTriangle,
+  IconArrowRight,
   IconBookmark,
+  IconClock,
   IconCircleDot,
   IconDeviceDesktop,
+  IconLayoutDashboard,
   IconLoader2,
+  IconPlugConnected,
   IconPlus,
   IconServer,
   IconTerminal2,
@@ -142,7 +146,7 @@ export function TerminalView() {
     }
     const pane = await terminal.openSwitchSession(deviceId, { silent: true });
     setOpening('');
-    if (pane) terminal.activate(pane);
+    if (pane) revealTab(pane);
     else setError(terminal.error);
   };
 
@@ -151,7 +155,7 @@ export function TerminalView() {
     setError('');
     const pane = await terminal.openLocalSession(shell);
     setOpening('');
-    if (pane) terminal.activate(pane);
+    if (pane) revealTab(pane);
     else setError(terminal.error);
   };
 
@@ -165,8 +169,25 @@ export function TerminalView() {
     () => terminal.panes.map((pane) => ({ paneId: pane.id, sessionId: pane.sessionId })),
     [terminal.panes],
   );
-  const activeTab = tabs.find((tab) => tab.paneId === terminal.activePaneId) ?? tabs[tabs.length - 1] ?? null;
+  /**
+   * The first tab is the workspace's own dashboard.
+   *
+   * Reported requirement: the Terminal page opens on a dashboard inside the terminal, as its first
+   * tab, and a switch opens as a new tab beside it. So the strip always has the home tab, the switch
+   * tabs follow, and the screen under the strip is whichever one is active. `null` here means the
+   * home tab is the one in front.
+   */
+  const [showHome, setShowHome] = useState(true);
+  const activeTab = showHome
+    ? null
+    : (tabs.find((tab) => tab.paneId === terminal.activePaneId) ?? tabs[tabs.length - 1] ?? null);
   const activeSession = activeTab ? terminal.sessions.find((session) => session.id === activeTab.sessionId) : undefined;
+
+  /** Selecting a switch (or a shell) brings its tab forward; the home tab comes back with one press. */
+  const revealTab = (paneId: string) => {
+    setShowHome(false);
+    terminal.activate(paneId);
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -304,7 +325,10 @@ export function TerminalView() {
             <CardTitle className="flex items-center gap-1.5">
               <IconTerminal2 className="size-4 text-primary" /> Terminal
             </CardTitle>
-            <CardDescription>Tabs are the sessions that are open. The terminal lives on this page and nowhere else.</CardDescription>
+            <CardDescription>
+              The first tab is this workspace's dashboard; every switch you open becomes a tab beside it. The terminal
+              lives on this page and nowhere else.
+            </CardDescription>
           </div>
           <div className="flex items-center gap-1">
             <select
@@ -339,12 +363,22 @@ export function TerminalView() {
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-2 pt-0">
-          {/* The tab strip: one tab per open session, closable. */}
+          {/* The tab strip: the home tab first, then one tab per open session. */}
           <div className="flex flex-wrap items-center gap-1">
-            {tabs.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">No tab is open. Press a switch above, or open a local shell.</p>
-            ) : (
-              tabs.map((tab) => {
+            <button
+              type="button"
+              onClick={() => setShowHome(true)}
+              className={cn(
+                'flex items-center gap-1 rounded-t-md border-b-2 px-2 py-1 text-[11px]',
+                showHome
+                  ? 'border-primary bg-primary/10 text-foreground'
+                  : 'border-transparent text-muted-foreground hover:bg-accent',
+              )}
+            >
+              <IconLayoutDashboard className="size-3 shrink-0" />
+              Home
+            </button>
+            {tabs.map((tab) => {
                 const session = terminal.sessions.find((entry) => entry.id === tab.sessionId);
                 if (!session) return null;
                 const active = tab.paneId === terminal.activePaneId;
@@ -373,18 +407,34 @@ export function TerminalView() {
                       <IconX className="size-3" />
                     </button>
                   </div>
-                );
-              })
-            )}
+              );
+            })}
           </div>
 
-          {activeSession ? (
+          {showHome ? (
+            <TerminalHome
+              switches={switches.length}
+              tabs={tabs.length}
+              groups={groups}
+              onOpen={(deviceId) => void openSwitch(deviceId)}
+              onShell={(shell) => void openLocal(shell)}
+              opening={opening}
+              error={error}
+            />
+          ) : activeSession ? (
             <>
               <p className="truncate text-[10px] text-muted-foreground">
                 {activeSession.deviceName ? `${activeSession.deviceName} · ${activeSession.branchName} · ` : ''}
                 {sessionSubtitle(activeSession)} · opened {new Date(activeSession.openedAt).toLocaleTimeString()}
               </p>
-              <div className="h-[min(62vh,560px)] min-h-[320px]">
+              {/**
+                * A flex column with a height, not a plain box.
+                *
+                * `TerminalPane` is `flex-1` — it fills a flex parent. Wrapped in a plain `div` with a
+                * height it filled nothing, so xterm's holder (absolutely positioned inside it) had a
+                * height of zero: the tab opened on a blank strip that could not be clicked into.
+                */}
+              <div className="flex h-[min(62vh,560px)] min-h-[320px] flex-col">
                 <TerminalPane
                   key={activeTab?.paneId}
                   session={activeSession}
@@ -555,6 +605,149 @@ function TerminalIllustration() {
         aria-hidden
         className="pointer-events-none absolute -inset-x-6 -bottom-4 h-10 rounded-full bg-cyan-400/20 blur-2xl"
       />
+    </div>
+  );
+}
+
+/**
+ * The first tab: a dashboard inside the terminal.
+ *
+ * Reported requirement: the Terminal page opens on a dashboard of its own, as the first tab, and a
+ * switch becomes a new tab beside it. It is deliberately made of the same material as the terminal
+ * — the same dark window, the same monospace — so it reads as a tab of the terminal rather than a
+ * second page that happens to be above one.
+ */
+function TerminalHome({
+  groups,
+  switches,
+  tabs,
+  onOpen,
+  onShell,
+  opening,
+  error,
+}: {
+  groups: { branchId: string; branchName: string; switches: ManagedSwitch[] }[];
+  switches: number;
+  tabs: number;
+  onOpen: (deviceId: string) => void;
+  onShell: (shell: 'powershell' | 'cmd') => void;
+  opening: string;
+  error: string;
+}) {
+  const reachable = groups.reduce((count, group) => count + group.switches.filter((entry) => entry.hasCredentials).length, 0);
+  const [vendor, setVendor] = useState<{ id: string; label: string } | null>(null);
+  useEffect(() => {
+    void api.switchManager.vendor().then(setVendor).catch(() => setVendor(null));
+  }, []);
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-border bg-[#0b1120]">
+      {/* The chrome, so the dashboard sits *inside* a terminal window like everything else here. */}
+      <div className="flex items-center gap-1.5 border-b border-white/10 bg-white/5 px-2.5 py-1.5">
+        <span className="size-2 rounded-full bg-[#f87171]" />
+        <span className="size-2 rounded-full bg-[#fbbf24]" />
+        <span className="size-2 rounded-full bg-[#34d399]" />
+        <span className="ml-2 font-mono text-[9.5px] text-slate-400">terminal — workspace</span>
+      </div>
+
+      <div className="flex flex-col gap-3 p-3 text-slate-200">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <HomeStat label="Switches" value={String(switches)} hint="in the inventory" />
+          <HomeStat label="Reachable" value={String(reachable)} hint="with credentials stored" tone={reachable === switches ? 'good' : 'warn'} />
+          <HomeStat label="Open tabs" value={String(tabs)} hint="sessions running" />
+          <HomeStat label="Vendor" value={vendor?.label ?? 'Cisco IOS-XE'} hint="the one this product speaks" />
+        </div>
+
+        <div className="grid gap-2 lg:grid-cols-2">
+          <div className="rounded-md border border-white/10 bg-white/[0.03] p-2.5">
+            <p className="mb-1.5 flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <IconServer className="size-3.5 text-cyan-400" /> Open a switch
+            </p>
+            <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+              {groups.flatMap((group) =>
+                group.switches.map((entry) => (
+                  <button
+                    key={entry.deviceId}
+                    type="button"
+                    onClick={() => onOpen(entry.deviceId)}
+                    className="group flex items-center justify-between gap-2 rounded border border-white/5 bg-white/[0.02] px-2 py-1 text-left font-mono text-[10.5px] hover:border-cyan-400/40 hover:bg-cyan-400/10"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="text-slate-500">{group.branchName}</span>
+                      <span className="truncate text-slate-200">{entry.name}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-slate-500">
+                      {entry.ipAddress || 'no address'}
+                      {opening === entry.deviceId ? (
+                        <IconLoader2 className="size-3 animate-spin" />
+                      ) : (
+                        <IconArrowRight className="size-3 group-hover:text-cyan-300" />
+                      )}
+                    </span>
+                  </button>
+                )),
+              )}
+              {groups.length === 0 && (
+                <p className="px-1 py-2 text-[10.5px] text-slate-500">No switch is registered yet.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-white/10 bg-white/[0.03] p-2.5">
+            <p className="mb-1.5 flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <IconPlugConnected className="size-3.5 text-cyan-400" /> This host
+            </p>
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => onShell('powershell')}
+                className="flex items-center gap-1.5 rounded border border-white/5 bg-white/[0.02] px-2 py-1 text-left font-mono text-[10.5px] hover:border-cyan-400/40 hover:bg-cyan-400/10"
+              >
+                <IconDeviceDesktop className="size-3 text-cyan-300" /> PowerShell
+                {opening === 'powershell' && <IconLoader2 className="ml-auto size-3 animate-spin" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onShell('cmd')}
+                className="flex items-center gap-1.5 rounded border border-white/5 bg-white/[0.02] px-2 py-1 text-left font-mono text-[10.5px] hover:border-cyan-400/40 hover:bg-cyan-400/10"
+              >
+                <IconDeviceDesktop className="size-3 text-cyan-300" /> Command Prompt
+                {opening === 'cmd' && <IconLoader2 className="ml-auto size-3 animate-spin" />}
+              </button>
+              <p className="mt-1 flex items-start gap-1.5 text-[9.5px] leading-relaxed text-slate-500">
+                <IconClock className="mt-0.5 size-3 shrink-0" />
+                A shell is on this machine, through a pseudo-terminal. On a Windows install it is on unless the operator
+                turns it off.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {error && <p className="rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 font-mono text-[10px] text-amber-300">{error}</p>}
+
+        <p className="font-mono text-[10px] text-slate-500">
+          core-sw-1<span className="text-cyan-400">#</span> pick a switch above — it opens in a tab beside this one
+          <span className="ml-0.5 inline-block h-2.5 w-1.5 animate-pulse bg-cyan-400 align-middle" />
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** One figure on the home tab. */
+function HomeStat({ label, value, hint, tone }: { label: string; value: string; hint: string; tone?: 'good' | 'warn' }) {
+  return (
+    <div className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1.5">
+      <p className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">{label}</p>
+      <p
+        className={cn(
+          'font-mono text-lg font-semibold leading-tight',
+          tone === 'good' ? 'text-emerald-400' : tone === 'warn' ? 'text-amber-300' : 'text-slate-100',
+        )}
+      >
+        {value}
+      </p>
+      <p className="truncate text-[9.5px] text-slate-500">{hint}</p>
     </div>
   );
 }

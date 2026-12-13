@@ -409,6 +409,29 @@ test('each port group has a chip that shows or hides it', async () => {
 });
 
 /**
+ * Reported requirement, twice: a port block is the size of a port in a 48-port group.
+ *
+ * A one-port group used to stretch its single jack across the whole chassis, because the columns
+ * were `1fr` each — the row divided the width between whatever the group happened to hold. The
+ * column width is fixed now, so a group of one and a group of 48 draw the same jack.
+ */
+test('a port keeps the size it has in a 48-port group, however few ports the group holds', async () => {
+  const one = await render([port('Gi0/1')]);
+  const many = await render(Array.from({ length: 48 }, (_, index) => port(`Gi0/${index + 1}`)));
+  const widthOf = (markup) => markup.match(/grid-template-columns:repeat\((\d+), (\d+)px\)/);
+
+  const single = widthOf(one);
+  const full = widthOf(many);
+  assert.ok(single, 'the faceplate sets an explicit column width');
+  assert.ok(full, 'and so does a full 48-port group');
+  // The column width is a constant — this is the whole point: 30px in both.
+  assert.equal(single[2], full[2], 'a lone port is not wider than a port in a 48-port group');
+  // And a 48-port group really is 24 columns of pairs, not 48.
+  assert.equal(full[1], '24');
+  assert.equal(single[1], '1');
+});
+
+/**
  * Reported requirement: the group with the most ports is shown by default, the rest start hidden.
  *
  * The rule is a pure function so it can be asserted without a browser, and the rendered page is

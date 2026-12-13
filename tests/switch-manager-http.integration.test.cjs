@@ -1293,6 +1293,102 @@ Total Mac Addresses for this criterion: 3`;
 
   /* ------------------------------------------------- origin on mutations */
 
+  /* ------------------------------------------ the terminal socket, for real */
+
+  /**
+   * The screen the operator actually sees.
+   *
+   * Reported twice: *the mini terminal shows nothing, and I cannot see which commands are running.*
+   * The transcript assertions above prove the backend wrote the lines; this proves a **browser** can
+   * read them — a real websocket upgrade with the session cookie, the `replay` frame the pop-up
+   * renders, and the live `data` frames a read pushes while it runs. Without this, a screen that
+   * never receives anything would still pass every other test.
+   */
+  {
+    const { WebSocket } = require('ws');
+    const screenSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(screenSwitch);
+    const screenSwitchId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(screenSwitchId, branchId, 'Screen switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${screenSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: screenSwitch.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const screen = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: screenSwitchId, columns: 120, rows: 32, watch: true, closeAfterRead: true },
+    });
+    assert.equal(screen.status, 201, JSON.stringify(screen.body));
+
+    /** Open the socket the mini terminal opens, with the same cookie and the same origin. */
+    const frames = [];
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${address.port}/api/v1/terminal/socket?sessionId=${encodeURIComponent(screen.body.id)}`,
+      { headers: { cookie: authCookie, origin: baseUrl } },
+    );
+    const readyFrame = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve('timeout'), 8000);
+      socket.on('message', (raw) => {
+        try {
+          const message = JSON.parse(String(raw));
+          frames.push(message);
+          if (message.type === 'ready') {
+            clearTimeout(timer);
+            resolve('ready');
+          }
+        } catch {
+          // A frame that is not JSON is not something this protocol allows.
+        }
+      });
+      socket.on('error', () => {
+        clearTimeout(timer);
+        resolve('error');
+      });
+    });
+    assert.equal(readyFrame, 'ready', 'the terminal socket accepts the session cookie and says hello');
+
+    /** The replay is the transcript: the login and `en` are on the screen from the first frame. */
+    const replay = frames.filter((frame) => frame.type === 'data' && frame.replay).map((frame) => frame.data).join('');
+    assert.match(replay, /admin/, 'the screen shows the account that was used');
+    assert.match(replay, /\[password sent\]/, 'the screen shows the password line, masked');
+    assert.match(replay, /(^|\r?\n)en\r?\n/, 'the screen shows the enable command');
+
+    /**
+     * And the read's commands arrive **live**, while it runs.
+     *
+     * That is the reported fault in its own words: *you cannot see which commands are being run.*
+     * Every data frame that arrives after the read started is collected here, and the switches'
+     * port table has to appear among them.
+     */
+    const liveBefore = frames.length;
+    const read = await call(`/api/v1/terminal/sessions/${screen.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const live = frames.slice(liveBefore).filter((frame) => frame.type === 'data').map((frame) => frame.data).join('');
+    assert.match(live, /show interfaces status/, 'the running command is visible while it runs');
+    assert.match(live, /show vlan brief|show mac address-table/, 'and so are the commands that follow it');
+
+    socket.close();
+    await call(`/api/v1/terminal/sessions/${screen.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------- the vendor the product reports */
 
   /**

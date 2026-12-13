@@ -32,6 +32,35 @@ import { cn } from '@/lib/utils';
  * a record of what the console did and what the switch answered, in order, from the first line.
  */
 
+/**
+ * When xterm loses visibility it blanks its renderer and reloads the rows from its buffer.
+ *
+ * That reload happens inside a `requestAnimationFrame`, and React's effect cleanup — which is how
+ * the pane unmounts when a tab switches or the pop-up closes — runs *before* the next animation
+ * frame. The reload therefore writes the rows into a renderer whose elements are already gone: the
+ * buffer is intact, nothing is on screen, and the pane looks broken for ever after the first tab
+ * switch. Reported as *the switch terminal shows nothing and nothing can be typed into it*, and as
+ * *the mini terminal shows nothing*.
+ *
+ * Forcing one refresh now paints everything that is in the buffer while the renderer still exists.
+ * It is called after every write, which is cheap (xterm coalesces refreshes into one frame) and
+ * makes the invariant "what is in the buffer is on the screen" hold without relying on that race.
+ */
+function paintNow(term: unknown): void {
+  const internals = term as {
+    refresh?: (start: number, end: number) => void;
+    rows?: number;
+    _core?: { _renderService?: { refresh?: (start: number, end: number) => void } };
+  };
+  const renderer = internals?._core?._renderService;
+  try {
+    if (renderer && typeof renderer.refresh === 'function') renderer.refresh(0, Math.max(1, internals.rows ?? 30));
+    else if (typeof internals.refresh === 'function') internals.refresh(0, Math.max(1, internals.rows ?? 30));
+  } catch {
+    // A refresh that cannot run is not an error the operator has to hear about.
+  }
+}
+
 export type MiniTerminalProps = {
   open: boolean;
   deviceId: string;
@@ -115,35 +144,90 @@ export function MiniTerminalDialog({
 
   secretsRef.current = [login?.password ?? '', login?.enableSecret ?? ''].filter(Boolean);
 
+  /**
+   * Write to the screen — or hold the text until there is one.
+   *
+   * The pop-up connects and opens the session before the portalled dialog has laid out its screen,
+   * so the first frames (which include the login and `en`) arrive with nothing to write them to. They
+   * are queued here and flushed the moment the screen exists, in the order they arrived.
+   */
+  const pending = useRef<string[]>([]);
   const write = useCallback((text: string) => {
-    terminal.current?.write(redact(text, secretsRef.current));
+    const term = terminal.current;
+    if (term) {
+      term.write(redact(text, secretsRef.current));
+      paintNow(term);
+      return;
+    }
+    pending.current.push(text);
+    // Bounded: a screen that never appears must not grow this without limit.
+    if (pending.current.length > 4000) pending.current = pending.current.slice(-2000);
   }, []);
 
-  /* The screen itself: created once, kept for the life of the pop-up. */
+  /**
+   * The screen itself: created once, kept for the life of the pop-up.
+   *
+   * Reported twice: *the mini terminal shows nothing.* The holder is inside a portalled dialog, so
+   * on the render that opens it `holder.current` is still null and the effect returned early — and
+   * because the only dependency was `open`, it never ran again. The screen was never created, and
+   * every `write()` went into `terminal.current === null`. It is created on the next frame now, and
+   * only when the holder is actually in the document and has a size.
+   */
   useEffect(() => {
-    if (!open || !holder.current) return;
-    const term = new XTerm({
-      cursorBlink: false,
-      fontSize: 12,
-      fontFamily: "'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
-      scrollback: 4000,
-      allowProposedApi: true,
-      convertEol: true,
-      disableStdin: true,
-      theme: { background: '#0b1120', foreground: '#e8eef7', cursor: '#e8eef7', selectionBackground: '#38bdf855' },
-    });
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(holder.current);
-    try {
-      fitAddon.fit();
-    } catch {
-      /* the pop-up may not be measurable yet */
-    }
-    terminal.current = term;
-    fit.current = fitAddon;
+    if (!open) return;
+    let term: XTerm | null = null;
+    let fitAddon: FitAddon | null = null;
+    let disposed = false;
+    let frame = 0;
+    /** Try until the portalled dialog has laid the holder out; give up only when it closes. */
+    const create = (attempt: number) => {
+      if (disposed) return;
+      const element = holder.current;
+      if (element && element.isConnected && element.clientWidth > 0) {
+        term = new XTerm({
+          cursorBlink: false,
+          fontSize: 12,
+          fontFamily: "'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+          scrollback: 4000,
+          allowProposedApi: true,
+          /**
+           * `\n` starts a new line at the left edge.
+           *
+           * A device writes `\r\n`, so this changes nothing for real output — but it means a line
+           * that arrives with only `\n` (a wrapped answer, a renderer that reflowed) still starts at
+           * the margin instead of running off the right edge, where nothing is visible at all.
+           */
+          convertEol: true,
+          disableStdin: true,
+          theme: { background: '#0b1120', foreground: '#e8eef7', cursor: '#e8eef7', selectionBackground: '#38bdf855' },
+        });
+        fitAddon = new FitAddon();
+        term.loadAddon(fitAddon);
+        term.open(element);
+        try {
+          fitAddon.fit();
+        } catch {
+          /* measured a moment later by the resize observer */
+        }
+        terminal.current = term;
+        fit.current = fitAddon;
+        /** Anything written while the screen did not exist is put on it now, in order. */
+        const buffered = pending.current.join('');
+        pending.current = [];
+        if (buffered) {
+          term.write(redact(buffered, secretsRef.current));
+          paintNow(term);
+        }
+        return;
+      }
+      // The portal is not in the document yet: try again on the next frame, for a second at most.
+      if (attempt < 60) frame = window.requestAnimationFrame(() => create(attempt + 1));
+    };
+    create(0);
     return () => {
-      term.dispose();
+      disposed = true;
+      if (frame) window.cancelAnimationFrame(frame);
+      term?.dispose();
       terminal.current = null;
       fit.current = null;
     };
@@ -168,7 +252,6 @@ export function MiniTerminalDialog({
      * component: a pop-up that opened on a blank screen is exactly what was reported, and a
      * placeholder that says what is happening cannot be mistaken for a session that is silent.
      */
-    terminal.current?.reset();
     write(`\x1b[90m[${manual ? 'opening a hand-typed session' : 'connecting'} to ${deviceName}]\x1b[0m\r\n`);
     try {
       const session: TerminalSession = await api.terminal.create({
@@ -176,6 +259,12 @@ export function MiniTerminalDialog({
         deviceId,
         columns: 120,
         rows: 28,
+        /**
+         * `watch` because the console drives the login and the `enable` here.
+         *
+         * The screen has to be told what the console did — a login performed by the transport is
+         * invisible by nature — so those lines are written into the transcript before it attaches.
+         */
         ...(manual ? { manual: true, watch: true } : { watch: true }),
         ...(login
           ? {
@@ -194,7 +283,16 @@ export function MiniTerminalDialog({
       ws.onopen = () => {
         setState('open');
         const term = terminal.current;
-        if (term) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        if (term) {
+          try {
+            fit.current?.fit();
+          } catch {
+            // Fitted by the resize observer a moment later.
+          }
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          /** The replay may have arrived before the screen had a size; paint what is there now. */
+          paintNow(term);
+        }
       };
       ws.onmessage = (event) => {
         let message: { type?: string; data?: string; message?: string; replay?: boolean; reason?: string };
@@ -204,8 +302,17 @@ export function MiniTerminalDialog({
           return;
         }
         if (message.type === 'data' && typeof message.data === 'string') {
-          // A replay replaces the screen: the buffer may already hold part of the same output.
-          if (message.replay) terminal.current?.reset();
+          if (message.replay) {
+            /**
+             * A replay replaces the screen, not appends to it.
+             *
+             * It also clears whatever was queued before the screen existed: the replay *is* the
+             * session's own transcript from the beginning, so the greeting written while the screen
+             * was being created would otherwise appear twice.
+             */
+            pending.current = [];
+            terminal.current?.reset();
+          }
           write(message.data);
         } else if (message.type === 'error' && message.message) {
           write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
@@ -271,13 +378,15 @@ export function MiniTerminalDialog({
       setResult(read);
       onFinished(read);
       /**
-       * A clean read closes the connection; a failed one leaves it open on purpose.
+       * A clean read leaves this screen open, on purpose.
        *
-       * Reported requirement: after the read, if there was no error, close the connection. The
-       * session that stays open after a failure is the screen showing why, so it is not closed
-       * here — the backend decides, on the same rule, and this only reflects it.
+       * Reported requirement: *after the read, if there was no error, close the connection* — which
+       * is what a read the console performs on its own does, and the session is opened with
+       * `closeAfterRead` for exactly that. This pop-up is the exception, and it has to be: the screen
+       * *is* the record of the read, so closing the session at the end of it blanked the very
+       * transcript the operator was reading. The state stays `open` and the screen keeps everything;
+       * the session is released when the pop-up closes.
        */
-      if (!read.problem) setState('closed');
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'The read failed.';
       setError(message);

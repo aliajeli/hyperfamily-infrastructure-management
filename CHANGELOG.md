@@ -5,6 +5,34 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twentieth review: a screen that is actually on the switch, and ports that stay their size
+
+Four reports, and three of them were the same fault wearing different clothes: a terminal that had
+the right text in its buffer and nothing on the glass.
+
+- **The mini terminal was never created.** Its screen lives inside a portalled dialog, so on the
+  render that opened it the holder did not exist yet — and the effect that creates it only depended
+  on `open`, so it never ran again. Every line the read wrote went into a null terminator. The screen
+  is now created on the next frame *after* the portal is in the document and has a size, and anything
+  written before that is held and flushed in order.
+- **A one-port group no longer stretches across the chassis.** The columns were `minmax(28px, 1fr)`,
+  and `1fr` divides the row between however many columns *that group* has — so one port in a group
+  of one took the whole width. The column width is fixed now (`JACK_WIDTH`, 30px): a port is the same
+  size in a group of one and a group of 48, and a 48-port group is 24 columns of pairs.
+- **The switch tab showed nothing and could not be typed into.** Three causes, all fixed: the pane is
+  `flex-1` and was wrapped in a plain box, so xterm's absolutely-positioned holder had no height; a
+  click selected the tab without focusing the screen, so the keyboard went to the page; and xterm
+  blanks and reloads its rows in a `requestAnimationFrame` on becoming visible — the reload React's
+  unmount cleanup interrupts — which left the buffer full and the screen empty. The wrapper is a
+  flex column, a click focuses the screen, and every write is followed by one forced refresh so what
+  is in the buffer is on the screen.
+- **A clean read no longer closes the pop-up's session.** *After the read, if there was no error,
+  close the connection* is a rule about a read the console performs on its own; the pop-up *is* the
+  record of the read, so closing it at the end blanked the transcript the operator was reading.
+- **The Terminal page opens on a dashboard, as its first tab.** *Home* sits at the head of the tab
+  strip with the figures, the switch list and the host shells, and every switch opens as a tab beside
+  it — so the page has something to say before anything is connected.
+
 ### Nineteenth review: the read happens on screen, and the terminal has a page of its own
 
 Eleven more reports from use, and one of them was a fault in what had just been shipped: the read
