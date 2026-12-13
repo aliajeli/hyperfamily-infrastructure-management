@@ -2,7 +2,13 @@ import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post,
 import type { Request, Response } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
-import { CREDENTIAL_FIELDS, PREVIEW_FIELDS, SwitchManagerService } from './switch-manager.service';
+import {
+  CREDENTIAL_FIELDS,
+  PREVIEW_FIELDS,
+  SWITCH_VENDOR_ID,
+  SWITCH_VENDOR_LABEL,
+  SwitchManagerService,
+} from './switch-manager.service';
 import { TerminalService } from './terminal.service';
 
 const PROBE_FIELDS = ['refreshStats'] as const;
@@ -29,7 +35,24 @@ const actorOf = (request: Request): { id: string; username: string } =>
 @Controller('api/v1/switch-manager')
 @UseGuards(SessionGuard)
 export class SwitchManagerController {
-  constructor(private readonly switches: SwitchManagerService) {}
+  constructor(
+    private readonly switches: SwitchManagerService,
+    /** Used only to borrow a terminal the operator already has open (see `preview`). */
+    private readonly terminals: TerminalService,
+  ) {}
+
+  /**
+   * The vendor this product speaks.
+   *
+   * Reported requirement: the vendor is Cisco IOS-XE in every place. The form that used to offer a
+   * list no longer does, so the value it shows — and the one it saves — comes from the server
+   * rather than from a string typed into the theme. The label lives beside the id in the service,
+   * so the two cannot disagree.
+   */
+  @Get('vendor')
+  vendor() {
+    return { id: SWITCH_VENDOR_ID, label: SWITCH_VENDOR_LABEL };
+  }
 
   @Get('switches')
   list() {
@@ -168,10 +191,34 @@ export class SwitchManagerController {
     return this.switches.testConnection(deviceId);
   }
 
-  /** Step one: build the commands, change nothing. */
+  /**
+   * Step one: build the commands, change nothing.
+   *
+   * `terminalSessionId` makes the change run over that terminal instead of a new connection — the
+   * session the operator is looking at, already logged in and privileged (reported requirement: a
+   * change on a port is made in the mini terminal, after `en`).
+   */
   @Post('switches/:deviceId/operations/preview')
-  preview(@Param('deviceId') deviceId: string, @Body() body: unknown) {
-    return this.switches.previewOperation(deviceId, parseInputObject(body, PREVIEW_FIELDS));
+  preview(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body, PREVIEW_FIELDS);
+    const sessionId = input.terminalSessionId === undefined ? '' : String(input.terminalSessionId);
+    const actor = actorOf(request);
+    return this.switches.previewOperation(
+      deviceId,
+      input,
+      sessionId
+        ? {
+            channel: this.terminals.readTarget(sessionId, actor.id).channel,
+            /**
+             * Everything the change sends is put on that screen first.
+             *
+             * A configuration change is the case where *seeing* the commands matters most: the
+             * operator approves a preview, and then watches the same lines go out.
+             */
+            note: (line: string) => this.terminals.echo(sessionId, actor.id, line),
+          }
+        : undefined,
+    );
   }
 
   /** Step two: run exactly the previewed commands, then verify. */
@@ -267,7 +314,19 @@ export class TerminalController {
     /** Whether this session asked to be closed once the read finished cleanly. */
     const closeAfterRead = this.terminals.closesAfterRead(id);
     const target = this.terminals.readTarget(id, actor.id);
-    const result = await this.switches.readFromTerminal(target.deviceId, actor.id, target, { refreshStats: false });
+    /**
+     * Every command the read sends is put on the screen first.
+     *
+     * Reported requirement: the mini terminal shows all the entered commands. A vty normally
+     * echoes them, but not always, and never for what the console sends on its own
+     * (`terminal length 0`), so the read announces each line and the terminal prints it.
+     */
+    const result = await this.switches.readFromTerminal(
+      target.deviceId,
+      actor.id,
+      { ...target, note: (line: string) => this.terminals.echo(id, actor.id, line) },
+      { refreshStats: false },
+    );
     /**
      * A clean read closes the connection; a failed one keeps it.
      *
@@ -294,6 +353,7 @@ export class TerminalController {
       'rows',
       'manual',
       'closeAfterRead',
+      'watch',
       'protocol',
       'username',
       'password',
@@ -324,6 +384,8 @@ export class TerminalController {
       },
       /** Closed as soon as a read over it reports no problem. */
       closeAfterRead: input.closeAfterRead === true,
+      /** The console drives and the mini terminal only watches (see `TerminalService.create`). */
+      watch: input.watch === true,
     });
   }
 

@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css';
 import { IconArrowDown, IconLoader2, IconPlugConnected, IconX } from '@tabler/icons-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { api, type TerminalRead, type TerminalSession } from '@/lib/api';
+import { api, type ManagedInterface, type TerminalRead, type TerminalSession } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 /**
@@ -13,23 +13,23 @@ import { cn } from '@/lib/utils';
  *
  * Reported requirement, in the operator's words:
  *
- *   - *Read switch* on the port map opens a pop-up in the middle of the page and connects to the
+ *   - *Read device* on the port map opens a pop-up in the middle of the page and connects to the
  *     switch from a mini terminal;
- *   - the pop-up has its own *Read switch*, which starts the read;
- *   - **every command sent is visible** — the login, `en`, the enable password and every table.
+ *   - the pop-up has its own *Read device*, which starts the read;
+ *   - **the login and the enable come first** — for telnet the username and the password from the
+ *     settings so the login happens, then `en`, then the enable password, then the commands;
+ *   - **every entered command is visible** in the mini terminal.
  *
- * So the pop-up opens the session first and shows it, and only then runs the read over that very
- * session (`POST /terminal/sessions/:id/read`). Nothing about the read changes: it is the same
- * adapter, the same commands and the same storage as any other read, which is why the port map is
- * filled by it identically.
+ * ## Why the screen was empty
  *
- * ## Why the password is not printed
- *
- * The requirement is that the **commands** be visible. A password is typed by the backend into the
- * stream, not by a person, and echoing a secret onto a shared screen is how it ends up in a
- * screenshot; the transcript says `[password sent]` in the same place instead, and the command that
- * follows `en` is on screen. Every switch command is printed as it is sent, and everything the
- * device answers is printed as it arrives.
+ * The first version opened a normal session and attached a screen to it. A login performed by a
+ * transport never reaches that screen: for SSH the account is handed over before a shell exists,
+ * and for telnet the session only hands over once the login is finished — so the terminal showed a
+ * prompt the operator could not see being reached, and on a device that then said nothing the
+ * screen stayed empty. The session is now opened as a **watching** one (`watch: true`): the console
+ * does the login and `enable`, writes each line into the session's own transcript with the
+ * passwords masked, and the read announces every command it sends before sending it. The screen is
+ * a record of what the console did and what the switch answered, in order, from the first line.
  */
 
 export type MiniTerminalProps = {
@@ -45,10 +45,28 @@ export type MiniTerminalProps = {
    */
   login?: { protocol: 'ssh' | 'telnet'; username: string; password: string; enableSecret: string } | null;
   manual?: boolean;
+  /**
+   * The ports of this switch, so a change can be named on this screen.
+   *
+   * Reported requirement: *a change or a setting on one port has to be done in the mini terminal
+   * too.* The change runs over the session that is on screen — already logged in, already in
+   * `enable` — so the login, the enable and the commands that follow are all in this transcript.
+   */
+  interfaces?: ManagedInterface[];
   /** Called with the read's result, so the page behind the pop-up can reload. */
   onFinished: (result: TerminalRead) => void;
+  /** Called after a port change finished, so the page behind the pop-up can reload. */
+  onChanged?: () => void;
   onClose: () => void;
 };
+
+/** The changes the read pop-up offers; each one is the same preview → confirm → execute path. */
+const PORT_ACTIONS = [
+  { value: 'disable', label: 'Disable the port' },
+  { value: 'enable', label: 'Enable the port' },
+  { value: 'description', label: 'Set the description' },
+  { value: 'vlan', label: 'Move to a VLAN' },
+] as const;
 
 /**
  * The screen text with the secrets taken out.
@@ -65,7 +83,18 @@ const redact = (text: string, secrets: string[]): string => {
   return next;
 };
 
-export function MiniTerminalDialog({ open, deviceId, deviceName, address, login, manual, onFinished, onClose }: MiniTerminalProps) {
+export function MiniTerminalDialog({
+  open,
+  deviceId,
+  deviceName,
+  address,
+  login,
+  manual,
+  interfaces,
+  onFinished,
+  onChanged,
+  onClose,
+}: MiniTerminalProps) {
   const holder = useRef<HTMLDivElement | null>(null);
   const terminal = useRef<XTerm | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -77,6 +106,12 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
   const [result, setResult] = useState<TerminalRead | null>(null);
+  /** The port change on this screen: same preview → confirm → execute path as anywhere else. */
+  const [changePort, setChangePort] = useState('');
+  const [changeAction, setChangeAction] = useState<(typeof PORT_ACTIONS)[number]['value']>('disable');
+  const [changeValue, setChangeValue] = useState('');
+  const [changing, setChanging] = useState(false);
+  const [changeMessage, setChangeMessage] = useState('');
 
   secretsRef.current = [login?.password ?? '', login?.enableSecret ?? ''].filter(Boolean);
 
@@ -88,12 +123,13 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
   useEffect(() => {
     if (!open || !holder.current) return;
     const term = new XTerm({
-      cursorBlink: true,
+      cursorBlink: false,
       fontSize: 12,
       fontFamily: "'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
       scrollback: 4000,
       allowProposedApi: true,
-      convertEol: false,
+      convertEol: true,
+      disableStdin: true,
       theme: { background: '#0b1120', foreground: '#e8eef7', cursor: '#e8eef7', selectionBackground: '#38bdf855' },
     });
     const fitAddon = new FitAddon();
@@ -127,13 +163,20 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
     setState('connecting');
     setError('');
     setResult(null);
+    /**
+     * The screen is cleared before the first line, and the first line is always written by this
+     * component: a pop-up that opened on a blank screen is exactly what was reported, and a
+     * placeholder that says what is happening cannot be mistaken for a session that is silent.
+     */
+    terminal.current?.reset();
+    write(`\x1b[90m[${manual ? 'opening a hand-typed session' : 'connecting'} to ${deviceName}]\x1b[0m\r\n`);
     try {
       const session: TerminalSession = await api.terminal.create({
         kind: 'ssh',
         deviceId,
         columns: 120,
         rows: 28,
-        ...(manual ? { manual: true } : {}),
+        ...(manual ? { manual: true, watch: true } : { watch: true }),
         ...(login
           ? {
               protocol: login.protocol,
@@ -144,7 +187,7 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
           : {}),
       });
       sessionIdRef.current = session.id;
-      write(`\x1b[90m[opening ${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}]\x1b[0m\r\n`);
+      write(`\x1b[90m[${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}]\x1b[0m\r\n`);
 
       const ws = new WebSocket(api.terminal.socketUrl(session.id));
       socket.current = ws;
@@ -171,7 +214,7 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
           write(`\r\n\x1b[90m[session closed${message.reason ? `: ${message.reason}` : ''}]\x1b[0m\r\n`);
         }
       };
-      ws.onerror = () => setState('failed');
+      ws.onerror = () => setState((current) => (current === 'closed' ? current : 'failed'));
       ws.onclose = () => setState((current) => (current === 'closed' ? current : 'closed'));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'The switch could not be reached.';
@@ -179,7 +222,7 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
       setError(message);
       write(`\x1b[31m${message}\x1b[0m\r\n`);
     }
-  }, [deviceId, login, manual, write]);
+  }, [deviceId, deviceName, login, manual, write]);
 
   /* One session per opening; leaving the pop-up releases it. */
   useEffect(() => {
@@ -262,6 +305,51 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
     }
   };
 
+  /**
+   * A change on one port, over the session on screen.
+   *
+   * Preview first — the exact commands — then execute. Both carry the session id, so the change is
+   * made on the connection the operator is reading rather than on a second one: the login, the
+   * `enable` and every configuration line are in this transcript. The port must already be in
+   * privileged mode, which is what the read (or the `en` above it) leaves behind.
+   */
+  const runChange = async () => {
+    const id = sessionIdRef.current;
+    if (!id || !changePort) return;
+    setChanging(true);
+    setChangeMessage('');
+    setError('');
+    try {
+      const needsValue = changeAction === 'description' || changeAction === 'vlan';
+      write(`\r\n\x1b[90m[previewing ${changeAction} on ${changePort}]\x1b[0m\r\n`);
+      const preview = await api.switchManager.preview(deviceId, {
+        action: changeAction,
+        interfaces: [changePort],
+        ...(needsValue ? { value: changeAction === 'vlan' ? Number(changeValue) : changeValue } : {}),
+        terminalSessionId: id,
+      });
+      if (preview.blocked.length) {
+        setChangeMessage(preview.blocked.join(' '));
+        write(`\x1b[31m${preview.blocked.join(' ')}\x1b[0m\r\n`);
+        return;
+      }
+      const done = await api.switchManager.execute(preview.previewId);
+      const failed = done.details.filter((detail) => detail.status !== 'succeeded');
+      const line = failed.length
+        ? `The device did not accept the change: ${failed.map((detail) => detail.message).join(' ')}`
+        : `${changePort}: ${done.details.map((detail) => detail.verified || detail.status).join(', ') || done.result}.`;
+      setChangeMessage(line);
+      write(`\x1b[${failed.length ? '31' : '32'}m${line}\x1b[0m\r\n`);
+      if (!failed.length) onChanged?.();
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'The change could not be completed.';
+      setChangeMessage(message);
+      write(`\x1b[31m${message}\x1b[0m\r\n`);
+    } finally {
+      setChanging(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
       {/*
@@ -271,7 +359,7 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
       <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
-            Read switch — {deviceName}
+            Read device — {deviceName}
             <span className="font-mono text-[10px] font-normal text-muted-foreground">{address}</span>
           </DialogTitle>
         </DialogHeader>
@@ -295,7 +383,9 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
             <span className="text-muted-foreground">
               {manual
                 ? 'Hand-typed login: type the username, the password and enable on this screen.'
-                : `Logging in with ${login?.protocol === 'telnet' ? 'telnet' : 'SSH'}${login?.username ? ` as ${login.username}` : ''}, then enable.`}
+                : `Logging in with ${login?.protocol === 'telnet' ? 'telnet' : 'SSH'}${
+                    login?.protocol === 'telnet' ? ' (username, password)' : ` as ${login?.username || 'the stored account'}`
+                  }, then en${login?.enableSecret ? ' and the enable password' : ''}.`}
             </span>
             <div className="ml-auto flex items-center gap-1">
               {(state === 'failed' || state === 'closed') && (
@@ -339,9 +429,70 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
             </div>
           )}
 
+          {/* A change on one port, on this screen and over this session. */}
+          {interfaces && interfaces.length > 0 && (
+            <div className="flex flex-wrap items-end gap-1 rounded-lg border border-border bg-secondary/20 p-2">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="mini-change-port" className="text-[10px] text-muted-foreground">Port</label>
+                <select
+                  id="mini-change-port"
+                  value={changePort}
+                  onChange={(event) => setChangePort(event.target.value)}
+                  className="h-7 rounded border border-border bg-input px-1 font-mono text-[11px]"
+                >
+                  <option value="">choose a port…</option>
+                  {interfaces.map((entry) => (
+                    <option key={entry.id} value={entry.interfaceName}>
+                      {entry.interfaceName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="mini-change-action" className="text-[10px] text-muted-foreground">Change</label>
+                <select
+                  id="mini-change-action"
+                  value={changeAction}
+                  onChange={(event) => setChangeAction(event.target.value as (typeof PORT_ACTIONS)[number]['value'])}
+                  className="h-7 rounded border border-border bg-input px-1 text-[11px]"
+                >
+                  {PORT_ACTIONS.map((entry) => (
+                    <option key={entry.value} value={entry.value}>{entry.label}</option>
+                  ))}
+                </select>
+              </div>
+              {(changeAction === 'description' || changeAction === 'vlan') && (
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="mini-change-value" className="text-[10px] text-muted-foreground">
+                    {changeAction === 'vlan' ? 'VLAN id' : 'Description'}
+                  </label>
+                  <input
+                    id="mini-change-value"
+                    value={changeValue}
+                    onChange={(event) => setChangeValue(event.target.value)}
+                    placeholder={changeAction === 'vlan' ? '10' : 'Front door'}
+                    className="h-7 w-36 rounded border border-border bg-input px-1 font-mono text-[11px]"
+                  />
+                </div>
+              )}
+              <Button
+                size="xs"
+                variant="outline"
+                className="h-7"
+                disabled={changing || !changePort || state !== 'open'}
+                onClick={() => void runChange()}
+              >
+                {changing ? <IconLoader2 className="size-3.5 animate-spin" /> : null} Apply on this session
+              </Button>
+              {changeMessage && (
+                <p className="w-full text-[10px] text-muted-foreground">{changeMessage}</p>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[10px] leading-relaxed text-muted-foreground">
-              Every command sent to the switch is printed here. A password is reported as{' '}
+              The login, the enable and every command sent to the switch are printed here. A password is reported as{' '}
               <span className="font-mono">[password sent]</span> rather than echoed: the commands are the record, the secret
               is not.
             </p>
@@ -351,7 +502,7 @@ export function MiniTerminalDialog({ open, deviceId, deviceName, address, login,
               </Button>
               <Button size="sm" onClick={() => void runRead()} disabled={reading || state !== 'open'}>
                 {reading ? <IconLoader2 className="size-4 animate-spin" /> : <IconPlugConnected className="size-4" />}
-                {reading ? 'Reading…' : 'Read switch'}
+                {reading ? 'Reading…' : 'Read device'}
               </Button>
             </div>
           </div>

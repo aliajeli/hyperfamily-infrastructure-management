@@ -42,6 +42,24 @@ export function redactSecret(output: string, secret: string): string {
 /** A CLI prompt: `Switch#`, `Switch>`, `CompNet>`, `<Switch>`, or `[admin@Router] >`. */
 export const DEFAULT_PROMPT = /(?:^|\r?\n)[^\r\n]{0,80}[#>]\s*$/;
 
+/**
+ * The prompt a device is showing, read off its own screen.
+ *
+ * A session the console opened starts on a fresh line, so waiting for "a prompt" is enough. A
+ * session the operator has been typing into does not: the screen already holds their echo, the
+ * answers and the prompt that closed them, so a generic match can bind to the *previous* prompt
+ * and read the tail of their session as this command's answer. Reading the exact line
+ * (`Switch#`, `core-sw-1>`) removes that guess.
+ *
+ * Falls back to the general shape when the screen does not end in a prompt — a device that has
+ * not printed one yet, or a screen that ended mid-line.
+ */
+export function promptFromScreen(text: string): RegExp {
+  const line = [...text.matchAll(/(?:^|[\r\n])([^\r\n]{0,64}?[>#])[ \t]*$/g)].pop()?.[1] ?? '';
+  if (!line.trim()) return DEFAULT_PROMPT;
+  return new RegExp(`(?:^|[\\r\\n])${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`);
+}
+
 export type DeviceRunner = {
   /** How commands are actually being run on this connection. */
   mode: Exclude<ExecMode, 'auto'>;

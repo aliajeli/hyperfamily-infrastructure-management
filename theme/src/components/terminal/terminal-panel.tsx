@@ -11,6 +11,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useTerminal } from '@/state/terminal-provider';
+import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 import { TerminalPane, TERMINAL_THEMES, type TerminalTheme } from './terminal-pane';
 
@@ -240,18 +241,29 @@ export function TerminalPanel() {
 }
 
 /** A status bar entry that reopens the panel. */
+/**
+ * A notice that sessions are still running, on pages that have no terminal.
+ *
+ * Reported requirement: the terminal is shown on the Terminal page and nowhere else. This is not a
+ * terminal — it is the way back to the one that is: pressing it navigates to that page with the
+ * session still open, instead of unfolding a panel over whatever the operator is looking at.
+ */
 export function TerminalLauncher() {
   const terminal = useTerminal();
-  if (terminal.open || terminal.panes.length === 0) return null;
+  const { navigate, route } = useConsole();
+  if (route.page === 'Terminal' || terminal.panes.length === 0) return null;
   return (
     <div className="fixed bottom-4 left-4 z-40">
       <button
         type="button"
-        onClick={() => terminal.show()}
+        onClick={() => {
+          terminal.hide();
+          navigate({ page: 'Terminal' });
+        }}
         className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg hover:border-primary/50"
       >
         <IconTerminal2 className="size-4 text-primary" />
-        {terminal.panes.length} terminal session{terminal.panes.length === 1 ? '' : 's'} running
+        {terminal.panes.length} terminal session{terminal.panes.length === 1 ? '' : 's'} running — open the Terminal page
       </button>
     </div>
   );

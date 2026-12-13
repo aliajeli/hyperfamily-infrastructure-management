@@ -44,6 +44,20 @@ type Runtime = {
   lastActivityMs: number;
   /** Close this session after a read over it that reported no problem (see `create`). */
   closeAfterRead?: boolean;
+  /**
+   * The console drives this session and the screen only watches.
+   *
+   * Reported requirement: a *Read device* has to do everything it needs first — log in with the
+   * account and password from the settings (telnet), enter `en`, answer the enable password, and
+   * only then read — and every one of those lines has to be *visible* in the mini terminal.
+   *
+   * A login performed by the transport is invisible by nature: it happens between the socket and
+   * the state machine, and the terminal a client attaches to only starts receiving once the shell
+   * exists. So for a watching session the login and `enable` are written into the session's own
+   * transcript by `prologue()`, printed as lines with the password masked, and the keystrokes that
+   * arrive from the screen are not forwarded — the console is typing, the operator is reading.
+   */
+  watch?: boolean;
   /** The line being typed on a hand-logged-in session, and how much output was already judged. */
   typedLine?: string;
   typedSeen?: number;
@@ -112,21 +126,45 @@ export type ShellName = (typeof SHELLS_ALLOWED)[number];
  * An empty allowlist denies everyone, and the feature is off unless the flag is
  * set. This keeps a local shell unreachable by accident on a shared server.
  */
-export function localShellPolicy(): { enabled: boolean; allow: string[]; platform: string } {
+export function localShellPolicy(): {
+  enabled: boolean;
+  allow: string[];
+  platform: string;
+  /** True when nobody was named, so every signed-in account on this host may use it. */
+  allowAll: boolean;
+} {
   const allow = (process.env.HYPERFAMILY_LOCAL_SHELL_ALLOW ?? '')
     .split(',')
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
+  /**
+   * On the Windows installation this is on unless an operator turns it off.
+   *
+   * Reported requirement: *the Terminal page must be able to connect to PowerShell and Command
+   * Prompt, and it must be active.* It was reachable in the UI and refused by the service, because
+   * the feature needed two environment variables that a Windows install of this product never
+   * sets — so the buttons were there and every press failed. Windows is the platform where this is
+   * packaged (the service, the installer, one operator per machine), so it is enabled there by
+   * default: `HYPERFAMILY_LOCAL_SHELL=0` still turns it off, and
+   * `HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob` still restricts it to those accounts.
+   *
+   * Everywhere else the old rule stands unchanged: off unless `HYPERFAMILY_LOCAL_SHELL=1` *and* at
+   * least one account is named, because a server shared with other people must not hand out a
+   * shell by accident.
+   */
+  const windowsDefault = process.platform === 'win32' && process.env.HYPERFAMILY_LOCAL_SHELL !== '0';
   return {
-    enabled: process.env.HYPERFAMILY_LOCAL_SHELL === '1' && allow.length > 0,
+    enabled: windowsDefault || (process.env.HYPERFAMILY_LOCAL_SHELL === '1' && allow.length > 0),
     allow,
     platform: process.platform,
+    allowAll: allow.length === 0 && windowsDefault,
   };
 }
 
 export function mayOpenLocalShell(username: string): boolean {
   const policy = localShellPolicy();
-  return policy.enabled && policy.allow.includes(String(username).toLowerCase());
+  if (!policy.enabled) return false;
+  return policy.allowAll || policy.allow.includes(String(username).toLowerCase());
 }
 
 /**
@@ -443,6 +481,7 @@ export class TerminalService implements OnModuleInit {
     manual = false,
     overrides?: { protocol?: string; username?: string; password?: string; enableSecret?: string },
     closeAfterRead = false,
+    watch = false,
   ): Promise<Runtime> {
     const target = this.deviceInfo(deviceId, manual === true, overrides);
     /**
@@ -491,6 +530,7 @@ export class TerminalService implements OnModuleInit {
       listeners: new Set(),
       lastActivityMs: Date.now(),
       closeAfterRead,
+      watch,
       close: (reason) => this.finish(info.id, reason, 'closed'),
     };
 
@@ -577,6 +617,17 @@ export class TerminalService implements OnModuleInit {
       session.close();
     });
 
+    /**
+     * The transcript of what the console did to get here, printed before anyone attaches.
+     *
+     * Reported requirement: the mini terminal must show the login and the `enable`, not only the
+     * tables. Everything below happened while the screen did not exist, so it is written down as
+     * it is done and kept in the scrollback — which is what an attach replays.
+     */
+    if (watch) {
+      for (const line of this.prologue(target, manual)) this.append(runtime, `${line}\r\n`);
+    }
+
     this.db.connection
       .prepare(
         `INSERT INTO terminal_sessions (id, kind, device_id, title, protocol, host, port, actor_user_id, status, client_ip, log_path)
@@ -587,6 +638,35 @@ export class TerminalService implements OnModuleInit {
 
     this.register(runtime);
     return runtime;
+  }
+
+  /**
+   * What the console did to reach a prompt, as lines the operator can read.
+   *
+   * Reported requirement, in order: for telnet, type the username and the password from the
+   * settings so the login happens; then `en`; then the enable password; then the commands. SSH has
+   * no login prompt (the account is handed over during the protocol's own authentication), so its
+   * transcript starts at `en`.
+   *
+   * Both passwords are printed as `[password sent]`. The *commands* are the record — that is the
+   * requirement — and a secret on a shared screen is how it ends up in a screenshot; the enable
+   * secret is never stored in this string either, so it cannot leak through the session log.
+   */
+  private prologue(
+    target: { protocol: string; username: string; enableSecret?: string },
+    manual = false,
+  ): string[] {
+    if (manual) return ['\u001b[90m[manual login: everything on this screen is typed by you]\u001b[0m'];
+    const lines: string[] = [];
+    const protocol = String(target.protocol).toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+    lines.push(`\u001b[90m[logging in over ${protocol.toUpperCase()}]\u001b[0m`);
+    if (protocol === 'telnet') {
+      if (target.username) lines.push(target.username);
+      lines.push('[password sent]');
+    }
+    lines.push('en');
+    if (target.enableSecret) lines.push('[enable password sent]');
+    return lines;
   }
 
   /**
@@ -775,7 +855,7 @@ export class TerminalService implements OnModuleInit {
   private openLocal(actor: { id: string; username: string }, clientIp: string, shell: ShellName, columns: number, rows: number): Runtime {
     if (!mayOpenLocalShell(actor.username)) {
       throw new ForbiddenException(
-        'A local shell is not enabled for this account. An operator must set HYPERFAMILY_LOCAL_SHELL=1 and list the account in HYPERFAMILY_LOCAL_SHELL_ALLOW.',
+        'A local shell is not enabled for this account. Set HYPERFAMILY_LOCAL_SHELL=1 and list the account in HYPERFAMILY_LOCAL_SHELL_ALLOW (on Windows it is on unless HYPERFAMILY_LOCAL_SHELL=0, and this account was not named in the allow list).',
       );
     }
     if (!(SHELLS_ALLOWED as readonly string[]).includes(shell)) {
@@ -923,6 +1003,14 @@ export class TerminalService implements OnModuleInit {
        * what the device actually answered.
        */
       closeAfterRead?: boolean;
+      /**
+       * The screen watches while the console drives.
+       *
+       * A read pop-up opens this kind of session: the login and `enable` are done by the console,
+       * printed into the transcript first, and the mini terminal shows the whole thing instead of
+       * opening a session the operator has to log in to themselves.
+       */
+      watch?: boolean;
     },
   ): Promise<TerminalSessionInfo> {
     const columns = Number(input.columns ?? 120);
@@ -941,6 +1029,7 @@ export class TerminalService implements OnModuleInit {
             input.manual === true,
             input.credentials,
             input.closeAfterRead === true,
+            input.watch === true,
           )
         : this.openLocal(actor, clientIp, (input.shell ?? 'powershell') as ShellName, safeColumns, safeRows);
     return runtime.info;
@@ -1026,6 +1115,17 @@ export class TerminalService implements OnModuleInit {
     const runtime = this.requireOwned(sessionId, actorId);
     if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
     const bounded = String(data ?? '').slice(0, 8192);
+    /**
+     * A watching session takes no keystrokes.
+     *
+     * The console is the only writer on this screen: it is reading the switch, and a keystroke
+     * typed into the mini terminal would land in the middle of a command whose answer the read is
+     * waiting for. Saying so once, on the screen, is better than silently swallowing the input.
+     */
+    if (runtime.watch) {
+      this.append(runtime, '\r\n[this terminal is driven by the console — nothing typed here is sent]\r\n');
+      return;
+    }
     if (runtime.info.kind === 'local') {
       for (const rule of LOCAL_DENY_PATTERNS) {
         if (rule.pattern.test(bounded)) {
@@ -1078,6 +1178,27 @@ export class TerminalService implements OnModuleInit {
         return;
       }
       runtime.channel?.write(bounded);
+    }
+  }
+
+  /**
+   * Put a line on the session's screen, as the console.
+   *
+   * The read uses this to announce each command before it is sent (see `readFromTerminal`), which
+   * is what makes the mini terminal show the commands even on a device that does not echo them.
+   * The line goes into the scrollback as well as to the attached screen, so a pop-up opened a
+   * moment late still replays it.
+   */
+  echo(sessionId: string, actorId: string, line: string): void {
+    const runtime = this.requireOwned(sessionId, actorId);
+    if (runtime.info.status !== 'open') return;
+    this.append(runtime, `\u001b[36m${line}\u001b[0m\r\n`);
+    for (const listener of runtime.listeners) {
+      try {
+        listener({ type: 'data', data: `\u001b[36m${line}\u001b[0m\r\n` });
+      } catch {
+        // A broken socket must not stop the read.
+      }
     }
   }
 

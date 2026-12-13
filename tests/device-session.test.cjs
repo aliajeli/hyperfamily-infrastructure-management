@@ -17,7 +17,7 @@ const assert = require('node:assert/strict');
 
 const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
 const { openSshSession } = require('../backend-dist/switch-manager/ssh.client.js');
-const { openDeviceRunner, stripCommandEcho } = require('../backend-dist/switch-manager/device-session.js');
+const { openDeviceRunner, promptFromScreen, stripCommandEcho } = require('../backend-dist/switch-manager/device-session.js');
 
 const RESPONSES = {
   'show version': 'Cisco IOS Software, C2960S Software (C2960S-UNIVERSALK9-M), Version 15.0(2)SE11',
@@ -315,4 +315,36 @@ test.it('reports a command that never came back as incomplete instead of empty',
   } finally {
     // The server is closed by the file-level hook.
   }
+});
+
+
+/**
+ * The prompt is read off the screen a device is actually showing.
+ *
+ * Reported need: a read or a change on a session the operator (or the read pop-up) has already
+ * logged in and `enable`d must wait for *that* prompt — `Switch#`, `core-sw-1>` — and not for "some
+ * prompt", which can bind to the previous one and take the tail of the operator's session as the
+ * answer to the command just sent.
+ */
+test.describe('the prompt a screen is showing', () => {
+  test.it('is the exact line the device ended with', () => {
+    const prompt = promptFromScreen('Cisco IOS Software\r\nSwitch> enable\r\nPassword: \r\nSwitch# ');
+    assert.equal(prompt.test('Switch#'), true);
+    // The older prompt does not match: this device is now privileged.
+    assert.equal(prompt.test('Switch>'), false);
+  });
+
+  test.it('keeps the device\'s own name, so another device\'s prompt does not match', () => {
+    const prompt = promptFromScreen('core-sw-1#');
+    assert.equal(prompt.test('core-sw-1#'), true);
+    assert.equal(prompt.test('core-sw-2#'), false);
+  });
+
+  test.it('falls back to the general shape when the screen does not end in a prompt', () => {
+    // A screen that ended mid-output says nothing about the prompt; any CLI prompt will do.
+    const prompt = promptFromScreen('Port      Name      Status\r\nGi0/1     uplink    connected');
+    assert.equal(prompt.test('Switch#'), true);
+    assert.equal(prompt.test('core-sw-1>'), true);
+    assert.equal(promptFromScreen('').test('Switch#'), true);
+  });
 });

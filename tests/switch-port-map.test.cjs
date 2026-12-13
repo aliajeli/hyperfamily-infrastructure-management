@@ -400,9 +400,47 @@ test('a port that has learned no address says so, and never invents one', async 
 test('each port group has a chip that shows or hides it', async () => {
   const markup = await render([port('Fa0/1'), port('Fa0/2'), port('Gi0/1')]);
   assert.match(markup, />Groups</);
+  // `Fa0` has the most ports, so it is the one shown: its chip offers to hide it, and the
+  // smaller `Gi0` starts hidden with a chip that brings it back.
   assert.match(markup, /aria-pressed="true"[^>]*>Fa0/);
   assert.match(markup, /Hide Fa0 \(2 ports/);
-  assert.match(markup, /Hide Gi0 \(1 port/);
+  assert.match(markup, /Show Gi0 again \(1 ports\)/);
+  assert.match(markup, /Show all/);
+});
+
+/**
+ * Reported requirement: the group with the most ports is shown by default, the rest start hidden.
+ *
+ * The rule is a pure function so it can be asserted without a browser, and the rendered page is
+ * checked too — a default that is computed but never used is exactly the failure this catches.
+ */
+test('the largest group is the one shown by default, and the others start hidden', async () => {
+  const loaded = await whenReady();
+  const groups = loaded.buildGroups([
+    port('Fa0/1'), port('Fa0/2'),
+    port('Gi0/1'), port('Gi0/2'), port('Gi0/3'), port('Gi0/4'),
+    port('Te1/1/1'),
+  ]);
+  // `Gi0` has the most members, so it stays; every other group is hidden.
+  assert.deepEqual(loaded.defaultHiddenGroups(groups).sort(), ['Fa0', 'Te1/1'].sort());
+  assert.equal(loaded.shownGroupsOf(groups, loaded.defaultHiddenGroups(groups)).length, 1);
+  assert.equal(loaded.shownGroupsOf(groups, loaded.defaultHiddenGroups(groups))[0].key, 'Gi0');
+
+  // One group (or none) hides nothing: there is nothing to choose between.
+  assert.deepEqual(loaded.defaultHiddenGroups(groups.filter((group) => group.key === 'Gi0')), []);
+  assert.deepEqual(loaded.defaultHiddenGroups([]), []);
+
+  // A tie keeps the first group in the switch's own order.
+  const tie = loaded.buildGroups([port('Fa0/1'), port('Gi0/1')]);
+  assert.deepEqual(loaded.defaultHiddenGroups(tie), ['Gi0']);
+
+  const markup = await render([
+    port('Fa0/1'),
+    port('Gi0/1'), port('Gi0/2'),
+  ]);
+  // The chip row starts with `Fa0` hidden (line struck through) and `Gi0` shown.
+  assert.match(markup, /line-through[^>]*>Fa0/);
+  assert.match(markup, /border-primary\/50[^>]*>Gi0/);
 });
 
 test('hiding a group removes exactly that group and leaves the others alone', async () => {
