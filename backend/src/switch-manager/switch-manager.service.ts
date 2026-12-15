@@ -27,11 +27,12 @@ import {
 } from './adapters';
 import { SwitchIpBindingsService } from '../switch-tables/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
-import { SshError, type ExecResult, type SshSession, type SshShellChannel, openSshSession, runInShell } from './ssh.client';
+import { SshError, type ExecResult, type SshSession, type SshShellChannel, enterEnableMode, openSshSession, runConfigLines, runInShell } from './ssh.client';
 import {
   DEFAULT_PROMPT,
   openDeviceRunner,
   promptFromScreen,
+  redactSecret,
   stripCommandEcho,
   type DeviceRunner,
   type ExecMode,
@@ -2871,13 +2872,29 @@ export class SwitchManagerService {
         ? null
         : await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
       const runner: DeviceRunner = borrowed
-        ? (() => {
-            const prompt = promptFromScreen(borrowed.recent());
-            const privileged = /#[ \t]*$/.test(borrowed.recent().trimEnd());
+        ? await (async () => {
+            /**
+             * The borrowed screen may be sitting at `>` — nobody typed `en` yet. Reported: a
+             * port change refused every time until `en` and the enable password were typed by
+             * hand first. The change enters privileged mode *itself*, with the stored secret,
+             * exactly as a fresh session would; a screen already at `#` skips the step, so the
+             * ordinary case costs nothing.
+             */
+            let recent = borrowed.recent();
+            let privileged = /#[ \t]*$/.test(recent.trimEnd());
+            let enableOutput = '';
+            if (!privileged) {
+              const secret = enableSecretOf(credentials);
+              const entered = await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
+              enableOutput = redactSecret(entered.output, secret);
+              privileged = entered.entered;
+              recent = borrowed.recent();
+            }
+            const prompt = promptFromScreen(recent);
             return {
               mode: 'shell' as const,
               privileged,
-              enableOutput: '',
+              enableOutput,
               verification: 'prompt' as const,
               exec: async (command: string, timeoutMs?: number) => {
                 entry.note?.(command);
@@ -2947,7 +2964,7 @@ export class SwitchManagerService {
 
         if (adapter.capabilities.has('runningConfig') && adapter.commands.runningConfig) {
           try {
-            const { output } = await session.exec(adapter.commands.runningConfig, 30_000);
+            const { output } = await session.exec(adapter.commands.runningConfig, 15_000);
             if (output.trim()) configBackupId = this.storeBackup(entry.deviceId, actorId, 'pre_change', output);
           } catch {
             // A missing pre-change backup is reported in the result, not hidden.
@@ -2968,15 +2985,38 @@ export class SwitchManagerService {
           }
           const transcript: string[] = [];
           let rejected = '';
-          for (const command of commandsForPort) {
-            try {
-              const { output } = await session.exec(command, 20_000);
+          /**
+           * On the terminal's own shell the whole block goes out at once — one round trip for
+           * `configure terminal` / `interface …` / `shutdown` / `end` instead of one per line,
+           * which is the pacing an operator described as "a line, a wait, then the next line".
+           * An exec channel still runs one command per call: it has no line discipline of its
+           * own to batch against.
+           */
+          const shellBlock = borrowed && runner.mode === 'shell' && commandsForPort.length > 1;
+          try {
+            if (shellBlock && borrowed) {
+              for (const command of commandsForPort) entry.note?.(command);
+              const { output } = await runConfigLines(
+                borrowed,
+                commandsForPort,
+                promptFromScreen(borrowed.recent()),
+                20_000,
+              );
               transcript.push(output);
-              if (commandFailed(output, adapter)) rejected = output.trim() || 'The device rejected the command.';
-            } catch (error) {
-              rejected = error instanceof Error ? error.message : 'The command failed.';
-              break;
+              const failing = output
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .find((line) => line && commandFailed(line, adapter));
+              if (failing) rejected = failing || 'The device rejected the command.';
+            } else {
+              for (const command of commandsForPort) {
+                const { output } = await session.exec(command, 20_000);
+                transcript.push(output);
+                if (commandFailed(output, adapter)) rejected = output.trim() || 'The device rejected the command.';
+              }
             }
+          } catch (error) {
+            rejected = error instanceof Error ? error.message : 'The command failed.';
           }
 
           // Step four: read the device again and compare, rather than trusting the

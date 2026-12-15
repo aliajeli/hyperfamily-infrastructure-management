@@ -136,8 +136,10 @@ export type TelnetSession = {
 export type TelnetShellChannel = {
   write(data: string): void;
   resize(columns: number, rows: number): void;
-  onData(handler: (chunk: string) => void): void;
-  onClose(handler: (reason: string) => void): void;
+  /** Subscribes; the returned function detaches the handler again. */
+  onData(handler: (chunk: string) => void): () => void;
+  /** Subscribes; the returned function detaches the handler again. */
+  onClose(handler: (reason: string) => void): () => void;
   close(): void;
   /** The tail of what the device has already printed, for a read over this same session. */
   recent(): string;
@@ -393,6 +395,23 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     let delivered = false;
     /** Why the login did not finish, once it is too late for a rejection to say so. */
     let loginFailureText = '';
+    /**
+     * Post-settle prompt answering: a device may restart its login *after* the handshake has
+     * finished — a refused enable secret, an AAA server that gave up, a vty that recycles. The
+     * console used to settle and go silent there, and the operator was left typing the account
+     * by hand into a screen that showed nothing until Enter. The prompts are answered instead,
+     * from the stored credentials, without tearing the session down.
+     */
+    /** How much of the stream the post-settle answers have acted on. */
+    let postSettleConsumed = 0;
+    /** What the post-settle exchange is currently waiting for. */
+    let postSettleStep: 'idle' | 'login-password' | 'enable-password' = 'idle';
+    /** Login restarts answered after the settle, bounded so a looping device cannot run forever. */
+    let postSettleLogins = 0;
+    /** `en` was sent by the post-settle answers (the enable cycle runs at most once there). */
+    let postSettleEnableSent = false;
+    /** Login passwords answered after the settle, bounded so a looping device cannot run for ever. */
+    let postSettlePasswordAnswers = 0;
 
     const fail = (error: TelnetError) => {
       if (settled) return;
@@ -490,6 +509,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       // Login is driven from the same stream the callers read, so a device that
       // greets with `Username:` before anything else is answered immediately.
       if (!loggedIn) answerLogin();
+      /**
+       * After the handshake — or immediately after a settle that happened *inside* the call
+       * above: a device can print `% Authentication failed` and a fresh `Username:` in the
+       * same chunk, and that prompt must not wait for a next chunk that never comes.
+       */
+      if (loggedIn) answerAfterSettle();
     };
 
     /**
@@ -505,6 +530,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       settled = true;
       if (answerTimer) clearTimeout(answerTimer);
       clearTimeout(timer);
+      /**
+       * Whatever the device said *around* this settle and has not been answered yet — a
+       * rejection followed by `Username:` in the same chunk, for instance — belongs to the
+       * post-settle answers, which start reading from here rather than skipping it.
+       */
+      postSettleConsumed = consumed;
       // Delivered early (recovery login): the caller already holds this session.
       if (delivered) return;
       resolve(buildSession());
@@ -720,9 +751,28 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        * is a real credential error, and the rejection branch above handles it.
        */
       if (atUser) lastAsked = 'user';
-      if (atPassword && (step === 'password' || step === 'enable-secret')) lastAsked = step === 'password' ? 'password' : 'enable';
+      if (atPassword && (step === 'password' || step === 'enable-secret' || step === 'enable-prompt'))
+        lastAsked = step === 'password' ? 'password' : 'enable';
 
-      if (atUser && step === 'user') {
+      if (atUser) {
+        /**
+         * Whenever the device asks for the account — as the first step, or again because it
+         * restarted the login after a refusal. Answering only when `step` happened to be
+         * `user` left a re-asked `Username:` on screen until the answer watch resent the
+         * *password* at it, which is where a correct login turned into
+         * `% Authentication failed`. The bound keeps a device that loops on its login prompt
+         * from being answered for ever.
+         */
+        if (userAnswers >= 5) {
+          fail(
+            new TelnetError(
+              'The device kept asking for a username after the account was sent five times, so the login cannot complete. ' +
+                'Open the terminal on this switch and press "Log in by hand" to type the account yourself.',
+              'auth',
+            ),
+          );
+          return;
+        }
         askedUser = true;
         userAnswers += 1;
         consumed = raw.length;
@@ -801,7 +851,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         armAnswerWatch();
         return;
       }
-      if (atPassword && step === 'enable-secret') {
+      if (atPassword && (step === 'enable-secret' || step === 'enable-prompt')) {
         consumed = raw.length;
         step = 'enable-prompt';
         sentEnableSecret = true;
@@ -845,6 +895,100 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       step = 'done';
       loggedIn = true;
       settle();
+    };
+
+    /**
+     * Answer the device's prompts *after* the handshake has finished.
+     *
+     * Reported: after `% Authentication failed` the switch asked for `Username:` again and the
+     * console said nothing — it had settled the login and stopped reading prompts, so the
+     * operator was left typing the account by hand into a screen that showed nothing until
+     * Enter. A device that restarts its login is still talking to us, and the answer is always
+     * the same one a network engineer would give it: `Username:` → the stored account,
+     * `Password:` → the stored password (the enable secret when `enable` is what asked), `>` →
+     * `en` once — and never `en` again after the secret was refused. Bounded, and it never
+     * tears the session down: a dead login here would destroy a screen the operator is using.
+     */
+    const answerAfterSettle = () => {
+      /** The keyboard owns the account prompt when the handshake is waiting for it typed. */
+      if (waitingForTypedAccount) return;
+      const tail = raw.slice(postSettleConsumed);
+      if (!tail.trim()) return;
+      /** The enable step was refused: no more `en`, whatever the device prints next. */
+      if (postSettleStep === 'enable-password' && REJECTION.test(tail)) {
+        enableRejected = true;
+        postSettleStep = 'idle';
+      }
+      /**
+       * Only what the device is resting on *now* counts: the tail-anchored prompts — a banner
+       * that merely mentions `Login:` mid-text must not be answered with the account.
+       */
+      const atPassword = PASSWORD_PROMPT.test(tail);
+      const atUser = !atPassword && LOGIN_PROMPT.test(tail);
+      const cliMatch = tail.match(/(?:^|[\r\n])[^\r\n]{0,64}?[>#][ \t]*$/);
+      const atPrompt = Boolean(cliMatch);
+      if (atUser) {
+        postSettleConsumed = raw.length;
+        if (postSettleLogins >= 4) {
+          /**
+           * The device is looping on its login: the handshake has answered four times, so the
+           * account prompt goes to the keyboard — the same hand-over a first login with no
+           * stored account uses, so typing there is live and the password that follows is
+           * still answered by the console.
+           */
+          waitingForTypedAccount = true;
+          return;
+        }
+        postSettleLogins += 1;
+        if (options.username) {
+          acceptedUsername = options.username;
+          socket.write(options.username + lineEnding);
+          postSettleStep = 'login-password';
+        } else {
+          waitingForTypedAccount = true;
+        }
+        return;
+      }
+      if (atPassword) {
+        postSettleConsumed = raw.length;
+        if (postSettleStep === 'enable-password') {
+          if (!enableRejected && options.enableSecret) socket.write(options.enableSecret + lineEnding);
+          postSettleStep = 'idle';
+          return;
+        }
+        if (postSettleStep === 'login-password') {
+          /**
+           * The password of a login *this console* restarted — sent whatever the device
+           * refused before, bounded like every other answer here.
+           */
+          if (postSettlePasswordAnswers >= 6) return;
+          postSettlePasswordAnswers += 1;
+          socket.write(passwordUsed + lineEnding);
+          postSettleStep = 'idle';
+          return;
+        }
+        /**
+         * A `Password:` this console did not provoke: the enable question asked by a
+         * driver holding the session (a change entering privileged mode), or a device
+         * that asks on its own. Answering it here would race the real driver with a
+         * second line — the secret and the login password both landing at one prompt,
+         * the loser read as a command. Whoever asked, answers.
+         */
+        return;
+      }
+      if (!atPrompt) return;
+      postSettleConsumed = raw.length;
+      const privilegedPrompt = Boolean(cliMatch && cliMatch[0].includes('#'));
+      if (privilegedPrompt) {
+        privileged = true;
+        return;
+      }
+      /** The device handed over a shell: `en` with the stored secret, once, if it was never refused. */
+      if (!enableRejected && options.enableSecret && !postSettleEnableSent) {
+        postSettleEnableSent = true;
+        postSettleStep = 'enable-password';
+        socket.write('enable' + lineEnding);
+      }
     };
 
     /**
@@ -1012,22 +1156,19 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       resize: () => undefined,
       onData: (handler) => {
         dataHandlers.push(handler);
-        /**
-         * Replay what the device has already said, **synchronously and before any
-         * live chunk**.
-         *
-         * A CLI prints its prompt the moment the login completes, which is before the
-         * caller has attached — and an `enable` step that never sees `Switch>` never
-         * sends `enable`. The replay has to be delivered in order: handing it over in
-         * a microtask let a live chunk overtake it, so a slow runner could present the
-         * session with the prompt *after* the answer it was already reacting to, and
-         * the enable step then saw a `>` where it expected `#`.
-         */
         const seen = recent();
         if (seen) handler(seen);
+        return () => {
+          const index = dataHandlers.indexOf(handler);
+          if (index >= 0) dataHandlers.splice(index, 1);
+        };
       },
       onClose: (handler) => {
         closeHandlers.push(handler);
+        return () => {
+          const index = closeHandlers.indexOf(handler);
+          if (index >= 0) closeHandlers.splice(index, 1);
+        };
       },
       close: () => {
         socket.end();

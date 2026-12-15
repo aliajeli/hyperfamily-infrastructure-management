@@ -1563,6 +1563,94 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ai. The tab rides the panel, a restarted login answers itself, and a change configures itself in one go (1.1.8, twenty-fifth review)
+
+Reported as one round (verbatim intent): (1) the terminal open/close button must be on the **left
+side of the side panel** and **move with the panel** as it opens/closes — not fixed to the viewport
+edge; (2) give the open/close a **beautiful, professional animation**; (3) telnet **still broken** —
+after the terminal opens the screen shows `Username:[logging in over TELNET] [password sent] en
+[enable password sent] % Authentication failed`, the switch asks for the username again, and typing
+the account **freezes** (nothing shows, Enter sends it); (4) port enable/disable is too slow for
+every switch — why does it first take `show running-config`, why does it send each line and only the
+next after a wait, why does it take a long time, and why must the operator type `en` + the password
+first or it errors — **make it faster**; (5) standing rule: when it's telnet, watch what the switch
+asks — **Username: → stored username, Password: → stored password, granted `>` → `en`, enable
+Password: → stored enable secret** — pursued proactively as a network/programming expert, not per
+report.
+
+- **Sidebar A (frontend).** `theme/src/views/switch-details/switch-terminal-sidebar.tsx`: the
+  `return` is now the `<aside>` itself (always mounted), classes
+  `transition-[transform,visibility] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none`
+  + `open ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none'`; the
+  **Terminal tab button moved inside the aside** at
+  `absolute left-0 top-1/2 z-50 -translate-x-full -translate-y-1/2` (keeps `rounded-l-lg border
+  border-r-0`, chevron rotation, xterm effect keyed on `open`), with
+  `open ? '' : 'visible pointer-events-auto'` so the tab stays usable while the panel is hidden;
+  `pr-9` dropped (the tab no longer floats over the gutter). No `aria-hidden` on the panel —
+  `invisible` already removes it from the accessibility tree and the tab's override keeps the
+  control visible to AT. `npx tsc --noEmit` (theme) exit 0.
+- **B (telnet post-settle answering).** `backend/src/switch-manager/telnet.client.ts`: state
+  `postSettleConsumed`/`postSettleStep`/`postSettleLogins`/`postSettleEnableSent`/
+  `postSettlePasswordAnswers`; `settle()` records `postSettleConsumed = consumed`; `push()` calls
+  `answerAfterSettle()` when `loggedIn` — **sequentially after `answerLogin()`**, because a settle
+  inside `answerLogin` (rejection + fresh `Username:` in one chunk) can leave prompts in that same
+  chunk unanswered and no next chunk ever comes. `answerAfterSettle()` (after `answerLogin`):
+  tail-anchored prompts only (`LOGIN_PROMPT`/`PASSWORD_PROMPT` end-anchored, CLI prompt via
+  `/(?:^|[\r\n])[^\r\n]{0,64}?[>#][ \t]*$/` — a banner that mentions `Login:` mid-text is not
+  an ask); `Username:` → stored account (bound `postSettleLogins >= 4` → `waitingForTypedAccount`,
+  never loops); `Password:` → answered **only for questions the console set up**:
+  `postSettleStep === 'login-password'` (the login it restarted → `passwordUsed`, bounded by
+  `postSettlePasswordAnswers >= 6`) or `'enable-password'` (the enable secret, unless
+  `enableRejected`); a **bare `Password:` with `postSettleStep === 'idle'` is left to whoever
+  asked** — this is the race that broke the borrowed runner: the console answered the runner's
+  enable prompt with the login password, the loser line hit the fresh `#` as a command
+  (`% Invalid input detected`), and `enterEnableMode` read that as a failed enable. `>` → `en`
+  once unless `enableRejected`/already sent; `#` → `privileged`; `REJECTION` while
+  `postSettleStep === 'enable-password'` → `enableRejected = true`. Never `fail()`, never
+  `armAnswerWatch` post-settle. Pre-settle `atUser` answers any step (bound `userAnswers >= 5` →
+  `fail('auth')`); enable re-ask branch covers `enable-secret`/`enable-prompt`; `lastAsked`
+  includes `'enable-prompt'`.
+- **B glue (`terminal.service.ts`).** `deliver()` non-manual: `failed` → write-through;
+  `atCli` → mark `login.done`/record username when not settled, write; else → `login.noteInput`
+  (held). `pump()` flushes `pendingWire` when `SCREEN_AT_PROMPT` matches the fetched tail
+  **before** the `waitingForAccount` gate (clears `bridge.typed` too). `readTarget`/`loginAccount`:
+  `settled = (loginSettled || atPrompt || login.done) && !SCREEN_AT_LOGIN`.
+- **C (the change flow).** `switch-manager.service.ts`: borrowed runner is async — when the recent
+  screen is not `#`, `enterEnableMode(borrowed, enableSecretOf(credentials), promptFromScreen,
+  12_000)` → `redactSecret` → `enableOutput`, prompt re-read after. Config loop:
+  `shellBlock = borrowed && runner.mode === 'shell' && commandsForPort.length > 1` → notes per
+  line, then ONE `runConfigLines(lines, prompt, 20_000)`; `commandFailed` per split line sets
+  `rejected`; else the per-command loop (both in one try/catch). Running-config timeout 15 s.
+  `if (!runner.privileged)` refusal unchanged (quotes the screen's answer).
+- **`runConfigLines` (ssh.client, exported).** One write `lines.join('\r\n') + '\r'`;
+  completion = prompt-count (pattern = prompt source with trailing `$` stripped, `/g`) ≥
+  `lines.length` AND (the last line was never echoed OR a prompt follows its last echo); history
+  skip from `channel.recent().length`; pager ≤64 spaces; timeout/`no output` → `failed:'timeout'`.
+  Never batch inside exec mode (CR in an SSH exec command is unsafe); `runInShell`'s echo-prime
+  cannot complete on a block (responses interleave between echoes) — that is why this helper
+  counts prompts instead.
+- **Unsubscribes.** ssh + telnet `onData`/`onClose` return `() => void` (splice-out; the ssh shell
+  keeps its `queueMicrotask` snapshot replay with a `detached` guard — dropping that replay broke
+  every `device-session` test, the banner/prompt arrives before the handler attaches). `runInShell`
+  and `enterEnableMode` capture the unsubscribes and call them in `finish`; telnet `shellChannel`
+  keeps its synchronous `recent()` replay (ordering: replay must precede live chunks).
+- **Mock (`tests/support/mock-telnet-server.cjs`).** Option `enableFailRestartsLogin` (wrong enable
+  → `% Authentication failed` + `Username:`, resets `awaitingUser`/`linePasswordOnly`); `end` →
+  prompt; `show running-config` → `Building configuration...`…`end` + prompt.
+- **Tests.** `tests/switch-manager-http.integration.test.cjs`: (1) restart-login block — stored
+  `enableSecret: 'wrong-secret'` against a device expecting `enable-secret` → `state.input` deep
+  equals `['admin','switch-pass','enable','wrong-secret','admin','switch-pass']` (exactly six:
+  the refused enable is never re-sent), `privileged === false`, a typed `show version` still
+  reaches the switch, a read over the same session → 201/`problem:''`/2 interfaces, replay matches
+  `% Authentication failed`; (2) borrowed auto-enable block — session created **without** a stored
+  secret (settles at `>`), secret PATCHed in afterwards, preview+execute `enable` over
+  `terminalSessionId` → `result === 'succeeded'`, `state.input` includes `enable` +
+  `enable-secret` + `configure terminal`/`interface Gi0/1`/`no shutdown`/`end`/the verification
+  read, `state.privileged === true`.
+- **Verification.** Backend `npx tsc -p tsconfig.backend.json` exit 0 after every batch; theme
+  `npx tsc --noEmit` exit 0; `npm test` → unit **349/348 pass, 0 fail, 1 skipped** + integration
+  **3/3**; `npm run build` exit 0.
+
 ## 6ah. The terminal is a terminal: typed on the screen, and the login that could not finish (1.1.8, twenty-fourth review)
 
 Reported round: beautify the sidebar terminal; commands typed **inside** it (xterm keyboard, not a
