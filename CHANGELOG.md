@@ -5,6 +5,61 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-fifth review: the tab rides the panel, a restarted login answers itself, and a change configures itself in one go
+
+Reported as one round: the open/close button must sit on the **left edge of the side panel and move
+with it** when the panel opens and closes — not parked at the viewport corner — with a **beautiful,
+professional animation**; telnet **still broken**: after the terminal opens the screen shows
+`Username:[logging in over TELNET] [password sent] en [enable password sent] % Authentication failed`,
+the switch asks for the username **again**, and typing the account **freezes** (nothing appears
+until Enter); a port change is **too slow** — it first waits on `show running-config`, sends each
+line and only the next after a pause, and still needs `en` + the enable password **typed by hand**;
+and the standing rule: *when the switch asks, answer it* — `Username:` → the stored account,
+`Password:` → the stored password, a granted `>` → `en`, the enable `Password:` → the stored enable
+secret — handled as a matter of course, not per report.
+
+- **The tab rides the panel.** The **Terminal** tab is now a child of the panel, hanging on its
+  **left** edge (`-translate-x-full`), so opening and closing carries the control across the screen
+  with the panel instead of leaving a button fixed at the viewport's corner. The panel is always
+  mounted and slides between `translate-x-0` and `translate-x-full`; closed, it is `invisible`
+  (out of the accessibility tree too) with the tab overriding `visible pointer-events-auto`, so the
+  way back in is always shown and clickable.
+- **The animation.** One transform, `duration-300` on a sheet-style easing
+  (`cubic-bezier(0.32,0.72,0,1)`), `transition-[transform,visibility]` so the panel only becomes
+  interactive as it lands, and `motion-reduce:transition-none` — no layout work, no jank, and
+  reduced-motion preferences are honoured. The chevron still flips, the drag handle and header are
+  unchanged.
+- **A device that starts its login over.** The reported freeze had a precise cause: once the
+  handshake settled (`Switch>` after `en` was refused), the console **stopped reading prompts** —
+  a device that prints `% Authentication failed` and asks `Username:` again was answered by
+  nobody, and the operator was left typing into a screen that showed nothing until Enter. The
+  prompts are answered now, from the stored credentials, without tearing the session down:
+  `Username:` → the stored account, `Password:` → the stored password, a granted `>` → `en` **once**
+  (a refused secret sets `enableRejected` — never `en` again), `#` → privileged. Every answer is
+  bounded (four account answers, six passwords), and the session stays alive: typed commands and
+  reads keep working through the restart.
+- **Who answers a `Password:`.** A prompt the console did not provoke — the enable question a
+  *change* is driving, or a line the operator is typing — is **left to whoever asked it**: the
+  console answering it too would put two lines at one prompt, and the loser would be read as a
+  command (`% Invalid input detected`). The console only answers passwords it set up itself: the
+  account of a login it restarted, or the enable secret it sent `en` for.
+- **A change enters privileged mode by itself.** No more typing `en` + the enable password first:
+  when the terminal's screen is not at `#`, the change runs the stored enable secret through the
+  same session (`enterEnableMode`, 12 s), reads the prompt it reached, and only then refuses — with
+  the screen's own answer quoted — if privilege still did not come. The secret may even be stored
+  *after* the terminal was opened; it is read at the moment the change runs.
+- **The block goes out at once.** The configuration lines are notes first (so every line is on the
+  operator's screen) and then **one write** for the whole block — `configure terminal` /
+  `interface …` / `shutdown|no shutdown` / `end` — waiting for the prompt that follows the *last*
+  line instead of one round trip per line (`runConfigLines`: prompt-count completion, pager
+  spaces, timeout reported as a timeout). The verification read and the running-config backup
+  keep their own waits (the backup's cut from 30 s to 15 s).
+- **One listener per command, detached when it finishes.** The shell channels' `onData`/`onClose`
+  now hand back an unsubscribe, and `runInShell`/`enterEnableMode` detach in `finish` — a session
+  lives as long as the operator's screen, and handlers that outlived their command kept appending
+  to buffers nobody read (the subscribe-time replay is preserved, and a handler detached before
+  its replay turn does not hear it).
+
 ### Twenty-fourth review: the terminal is a terminal — typed on the screen, resized, and closed by the same tab
 
 Reported as one round: make the sidebar terminal *more beautiful and professional*; send commands

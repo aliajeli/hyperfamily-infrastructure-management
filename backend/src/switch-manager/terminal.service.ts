@@ -827,7 +827,22 @@ export class TerminalService implements OnModuleInit {
      * was, so it can answer the password that follows with the stored one.
      */
     const pump = () => {
-      if (bridge.done || !telnet.waitingForAccount?.()) return;
+      if (bridge.done) return;
+      const tail = (channel.recent?.() ?? '').slice(-400);
+      /**
+       * The device rests at its CLI prompt: nothing is being asked, so a line typed while the
+       * login was still running belongs on the wire now. The flush happens on the data event
+       * that carries the prompt itself, so the line lands the moment the login is over.
+       */
+      if (SCREEN_AT_PROMPT.test(tail)) {
+        const held = bridge.pendingWire ?? '';
+        bridge.pendingWire = '';
+        bridge.typed = '';
+        if (held) channel.write(held);
+        return;
+      }
+      /** The handshake is answering the device: the operator's lines wait their turn. */
+      if (!telnet.waitingForAccount?.()) return;
       const buffered = bridge.pendingWire ?? '';
       if (!buffered) return;
       /**
@@ -840,7 +855,7 @@ export class TerminalService implements OnModuleInit {
        * typed, and the line ending hands the line to the handshake (`noteTypedAccount`), which
        * answers the password that follows with the stored one.
        */
-      if (SCREEN_AT_LOGIN.test((channel.recent?.() ?? '').slice(-160))) {
+      if (SCREEN_AT_LOGIN.test(tail.slice(-160))) {
         const newline = buffered.search(/[\r\n]/);
         if (newline === -1) {
           channel.write(buffered);
@@ -926,7 +941,8 @@ export class TerminalService implements OnModuleInit {
      * screen is the evidence: at `Username:` the login is genuinely unfinished and the refusal
      * stands; at a CLI prompt it is over and the account can be stored.
      */
-    const settled = (login.session.loginSettled?.() ?? false) || login.done || this.atPrompt(runtime);
+    const atLogin = SCREEN_AT_LOGIN.test(this.screenTail(runtime));
+    const settled = ((login.session.loginSettled?.() ?? false) || login.done || this.atPrompt(runtime)) && !atLogin;
     if (!settled) {
       const failure = login.session.loginFailure?.() ?? '';
       throw new BadRequestException(
@@ -1278,29 +1294,36 @@ export class TerminalService implements OnModuleInit {
       return;
     }
     if (login && !login.done) {
-      const finished = login.session.loginSettled?.() ?? false;
       const failed = Boolean(login.session.loginFailure?.());
-      if (!finished && !failed && !this.atPrompt(runtime)) {
-        /**
-         * Only the account is typed on the wire.
-         *
-         * The device's `Username:` prompt is answered by the operator, because that is the one
-         * thing the console does not know. Everything after it — the password, `enable`, the
-         * enable secret — is answered by the login state machine itself; sending the operator's
-         * keystrokes too would answer the same prompt twice. If the login has already *finished
-         * or failed*, or the device is sitting at its prompt (whatever the state machine
-         * believes), nothing is held back: the screen is then a plain telnet client, which is
-         * what makes a device that did not accept the stored password usable by hand.
-         */
-        login.noteInput?.(data);
+      const settled = login.session.loginSettled?.() ?? false;
+      const atCli = this.atPrompt(runtime);
+      const atLogin = SCREEN_AT_LOGIN.test(this.screenTail(runtime));
+      /**
+       * Where the bytes go is read off the device's own screen, in this order:
+       *
+       *  - the login stopped for good (`loginFailure`) — the screen is a plain telnet client,
+       *    which is what makes a device that refused the stored password usable by hand;
+       *  - the device rests at `#`/`>` — the login is over, whatever the handshake believes:
+       *    the line goes straight to the switch, and the first one records that it is done;
+       *  - anything else — mid-handshake, or the device asking for the account again after a
+       *    settled login — the handshake owns these bytes: the pump holds them (live while the
+       *    account is being typed, otherwise until the device reaches its prompt), so a line
+       *    typed during a login lands at the prompt instead of in the middle of the exchange.
+       */
+      if (failed) {
+        runtime.channel?.write(data);
         return;
       }
-      if (!finished && !failed) {
-        /** The prompt on screen settled it; record that, so the next byte takes the short path. */
-        login.done = true;
-        login.username = login.session.loginUsername ?? login.username;
+      if (atCli) {
+        if (!settled) {
+          /** The prompt on screen settled it; record that, so the next byte takes the short path. */
+          login.done = true;
+          login.username = login.session.loginUsername ?? login.username;
+        }
+        runtime.channel?.write(data);
+        return;
       }
-      runtime.channel?.write(data);
+      login.noteInput?.(data);
       return;
     }
     runtime.channel?.write(data);
@@ -1470,7 +1493,8 @@ export class TerminalService implements OnModuleInit {
        * a screen resting at `Username:` or `Password:` still refuses, because there the login
        * really is unfinished.
        */
-      const settled = (runtime.login.session.loginSettled?.() ?? false) || this.atPrompt(runtime);
+      const atLogin = SCREEN_AT_LOGIN.test(this.screenTail(runtime));
+      const settled = ((runtime.login.session.loginSettled?.() ?? false) || this.atPrompt(runtime)) && !atLogin;
       if (!settled) {
         /**
          * A login that *stopped* is reported in the device's own terms.

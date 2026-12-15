@@ -1177,6 +1177,160 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* -------- the device restarts its login: the prompts are still answered, same as ever */
+
+  /**
+   * Reported fault: a switch that refused the enable secret printed `% Authentication failed`
+   * and asked for the account *again* — and the console froze instead of answering, so the
+   * transcript showed the whole story while the keyboard did nothing.
+   *
+   * A device may restart its login at any time; the handshake being over does not stop the
+   * prompts from coming from the same place they always did — the stored credentials. The
+   * restart is answered with the same account and the same password, and **never** with `en`
+   * again: this device just refused the secret, and one enable attempt stands.
+   */
+  {
+    const restarted = await startTelnetSwitch({ enableSecret: 'enable-secret', enableFailRestartsLogin: true });
+    fixtures.push(restarted);
+    const restartedId = 'c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(restartedId, branchId, 'Restart-login switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${restartedId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: restarted.port,
+        vendor: 'cisco_iosxe',
+        // The stored secret does not match the device's — it refuses, and starts over.
+        enableSecret: 'wrong-secret',
+      },
+    });
+
+    const session = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: restartedId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+
+    // The account, the password, `en`, the refused secret — and then the console answered the
+    // restart too: the same account, the same password, exactly as the device asked. The whole
+    // sequence, in order, with nothing else sent in between.
+    assert.deepEqual(
+      restarted.state.input,
+      ['admin', 'switch-pass', 'enable', 'wrong-secret', 'admin', 'switch-pass'],
+      JSON.stringify(restarted.state.input),
+    );
+    // One enable attempt only: the device refused it, so `en` is not sent again — the
+    // type-the-account-forever loop the fault described cannot happen.
+    assert.equal(restarted.state.privileged, false, 'the refused enable never grants privilege');
+
+    // The session survived the restart: a typed command still reaches the switch.
+    const termsRestart = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorRestart = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    termsRestart.input(session.body.id, actorRestart.id, 'show version\r');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(restarted.state.input.includes('show version'), 'the session survived the restart');
+
+    // …and a read over that same session runs to the end (the device answers `show` at `>`).
+    const restartedRead = await call(`/api/v1/terminal/sessions/${session.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(restartedRead.status, 201, JSON.stringify(restartedRead.body));
+    assert.equal(restartedRead.body.problem, '', restartedRead.body.problem);
+    assert.equal(restartedRead.body.interfaces, 2);
+
+    // The transcript says what happened, in the device's own words.
+    const restartAttachment = termsRestart.attach(session.body.id, actorRestart.id, () => undefined);
+    restartAttachment.detach();
+    assert.match(restartAttachment.replay, /% Authentication failed/);
+
+    await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
+  /* ------------- a change enters privileged mode by itself: no hand-typed `en` first */
+
+  /**
+   * Reported requirement: enabling or disabling a port must not depend on the operator typing
+   * `en` and the enable password first — the product stores the secret, so a change enters
+   * privileged mode by itself before it configures anything. The secret may even be stored
+   * *after* the terminal was opened: the change reads it at the moment it runs.
+   */
+  {
+    const autoEnable = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(autoEnable);
+    const autoId = 'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(autoId, branchId, 'Auto-enable switch', 'switch', '127.0.0.1');
+    // Stored *without* an enable secret at first: the console's login cannot enable on its own.
+    await call(`/api/v1/switch-manager/switches/${autoId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: 'admin', password: 'switch-pass', protocol: 'telnet', sshPort: autoEnable.port, vendor: 'cisco_iosxe' },
+    });
+
+    const session = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: autoId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The login finished at `>` — no secret was stored, so nothing could enable.
+    assert.equal(autoEnable.state.privileged, false, 'the console had no secret to enable with');
+
+    // The operator stores the secret afterwards — the next change uses it without being asked.
+    await call(`/api/v1/switch-manager/switches/${autoId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: { username: 'admin', password: 'switch-pass', protocol: 'telnet', sshPort: autoEnable.port, vendor: 'cisco_iosxe', enableSecret: 'enable-secret' },
+    });
+
+    // The port table, on a connection of its own (the preview needs a known port).
+    const probed = await call(`/api/v1/switch-manager/switches/${autoId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(probed.status, 201, JSON.stringify(probed.body));
+
+    // A change on one port, running over the terminal session the page already has.
+    const change = await call(`/api/v1/switch-manager/switches/${autoId}/operations/preview`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { action: 'enable', interfaces: ['Gi0/1'], terminalSessionId: session.body.id },
+    });
+    assert.equal(change.status, 201, JSON.stringify(change.body));
+
+    const applied = await call(`/api/v1/switch-manager/operations/${change.body.previewId}/execute`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(applied.status, 201, JSON.stringify(applied.body));
+    assert.equal(applied.body.result, 'succeeded', JSON.stringify(applied.body));
+
+    // The change itself entered privileged mode — with the stored secret, not a typed one…
+    assert.ok(autoEnable.state.input.includes('enable'), 'the change sent `en` by itself');
+    assert.ok(autoEnable.state.input.includes('enable-secret'), 'the change used the stored secret');
+    assert.equal(autoEnable.state.privileged, true, 'the change reached privileged mode');
+    // …and every configuration line went out on that connection, ending with the verification
+    // that reads the port back.
+    for (const line of ['configure terminal', 'interface Gi0/1', 'no shutdown', 'end', 'show interfaces status | include Gi0/1']) {
+      assert.ok(autoEnable.state.input.includes(line), `the switch received "${line}"`);
+    }
+
+    await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   // A preview before any credentials or detection must be refused, not attempted.

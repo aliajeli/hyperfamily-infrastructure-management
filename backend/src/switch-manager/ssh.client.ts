@@ -66,8 +66,10 @@ export type SshShellChannel = {
   write(data: string): void;
   /** True while data is still arriving for the current command. */
   resize(columns: number, rows: number): void;
-  onData(handler: (chunk: string) => void): void;
-  onClose(handler: (reason: string) => void): void;
+  /** Subscribes; the returned function detaches the handler again. */
+  onData(handler: (chunk: string) => void): () => void;
+  /** Subscribes; the returned function detaches the handler again. */
+  onClose(handler: (reason: string) => void): () => void;
   close(): void;
   /**
    * The tail of what the device has already printed.
@@ -338,14 +340,27 @@ function openShell(client: Client, columns: number, rows: number): Promise<SshSh
            * The snapshot is taken when the handler is attached, not when the replay runs: a chunk
            * that arrives in between is delivered live, and replaying it as well would hand the
            * same bytes over twice. A reader that counts characters to tell history from live
-           * output (a read over the operator's own session does) depends on that boundary.
+           * output (a read over the operator's own session does) depends on that boundary. A
+           * handler detached before its turn must not hear the replay either.
            */
           const snapshot = buffered;
+          let detached = false;
           queueMicrotask(() => {
-            if (snapshot) handler(snapshot);
+            if (snapshot && !detached) handler(snapshot);
           });
+          return () => {
+            detached = true;
+            const index = dataHandlers.indexOf(handler);
+            if (index >= 0) dataHandlers.splice(index, 1);
+          };
         },
-        onClose: (handler) => closeHandlers.push(handler),
+        onClose: (handler) => {
+          closeHandlers.push(handler);
+          return () => {
+            const index = closeHandlers.indexOf(handler);
+            if (index >= 0) closeHandlers.splice(index, 1);
+          };
+        },
         close: () => stream.close(),
         /** What has already arrived, for a caller that needs the screen rather than a stream. */
         recent: () => buffered,
@@ -399,10 +414,19 @@ export async function runInShell(
       // Bounded: a device that ignores the space must not be fed forever.
       if (pagerAnswers <= 64) channel.write(' ');
     };
+    let offData: (() => void) | undefined;
+    let offClose: (() => void) | undefined;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      /**
+       * Detach: a session lives as long as the operator's screen, and a handler that stayed
+       * attached after its command finished kept appending every later chunk to a buffer nobody
+       * would read again — memory that grew with the whole transcript.
+       */
+      offData?.();
+      offClose?.();
       const durationMs = Date.now() - startedAt;
       if (error) {
         reject(error);
@@ -424,7 +448,7 @@ export async function runInShell(
       });
     };
     const timer = setTimeout(() => finish(), timeoutMs);
-    channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
+    offClose = channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
     /**
      * The screen before this command, skipped.
      *
@@ -436,7 +460,7 @@ export async function runInShell(
      * when the command is sent is therefore dropped, and the wait starts at the command itself.
      */
     let history = channel.recent().length;
-    channel.onData((chunk) => {
+    offData = channel.onData((chunk) => {
       let text = chunk;
       if (history > 0) {
         const skip = Math.min(history, text.length);
@@ -492,6 +516,90 @@ export async function runInShell(
 }
 
 /**
+ * Write a block of configuration lines and wait for the prompt after the last one.
+ *
+ * Reported: a port change felt slow because every line waited for its own prompt — four round
+ * trips for `configure terminal` / `interface …` / `shutdown` / `end`, each one a visible beat
+ * on the screen. The device processes config lines in order anyway, so the whole block goes out
+ * at once and the wait is for the prompt that follows the *last* line: one round trip instead
+ * of one per line, with the same output collected for the transcript and the same timeout
+ * semantics (a wait that ends without the prompt is reported as a timeout, not as success).
+ *
+ * The echo is not used as the delimiter here: a device echoes each line *between* the
+ * responses of the lines before it, so the block's echo is never contiguous and a matcher
+ * built on it would never fire. Completion is the prompt count — one per line — plus, when the
+ * last line's echo did arrive, a prompt after it.
+ */
+export function runConfigLines(
+  channel: SshShellChannel,
+  lines: string[],
+  prompt: RegExp,
+  timeoutMs: number,
+): Promise<ExecResult> {
+  return new Promise<ExecResult>((resolve, reject) => {
+    const startedAt = Date.now();
+    const lastLine = lines[lines.length - 1] ?? '';
+    let output = '';
+    let settled = false;
+    let paged = false;
+    let pagerAnswers = 0;
+    let offData: (() => void) | undefined;
+    let offClose: (() => void) | undefined;
+    const answerPager = (text: string) => {
+      if (!PAGER_PROMPT.test(text)) return;
+      paged = true;
+      if (!PAGER_PROMPT.test(text.slice(-200))) return;
+      pagerAnswers += 1;
+      if (pagerAnswers <= 64) channel.write(' ');
+    };
+    const promptCount = () => (output.match(new RegExp(prompt.source, 'g')) ?? []).length;
+    const finishedByPrompt = () => {
+      if (promptCount() < lines.length) return false;
+      const marker = lastLine ? output.lastIndexOf(lastLine) : -1;
+      if (marker === -1) return true;
+      return prompt.test(output.slice(marker + lastLine.length));
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      offData?.();
+      offClose?.();
+      const durationMs = Date.now() - startedAt;
+      if (error) {
+        reject(error);
+        return;
+      }
+      const completed = finishedByPrompt() && output.trim().length > 0;
+      resolve({
+        output,
+        exitCode: 0,
+        durationMs,
+        ...(paged ? { paged: true } : {}),
+        ...(completed ? {} : { failed: 'timeout' as const }),
+      });
+    };
+    const timer = setTimeout(() => finish(), timeoutMs);
+    offClose = channel.onClose((reason) => finish(new SshError(reason || 'The device closed the session.', 'closed')));
+    /** Everything already on the screen is history; the block's own text starts after it. */
+    let history = channel.recent().length;
+    offData = channel.onData((chunk) => {
+      let text = chunk;
+      if (history > 0) {
+        const skip = Math.min(history, text.length);
+        history -= skip;
+        text = text.slice(skip);
+        if (!text) return;
+      }
+      output += text;
+      answerPager(output);
+      if (finishedByPrompt()) finish();
+    });
+    channel.write(lines.join('\r\n') + '\r');
+  });
+}
+
+/**
  * The last match of a repeated pattern, with the shape `exec` would have returned.
  *
  * A screen is a history, and the same command can appear in it more than once — a session the
@@ -543,15 +651,17 @@ export async function enterEnableMode(
     let sentSecret = false;
     let settled = false;
 
+    let offData: (() => void) | undefined;
     const finish = (entered: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      offData?.();
       resolve({ entered, output });
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
 
-    channel.onData((chunk) => {
+    offData = channel.onData((chunk) => {
       output += chunk;
       const tail = output.slice(-400);
       // Answer the password prompt once. Sending it twice would lock the account

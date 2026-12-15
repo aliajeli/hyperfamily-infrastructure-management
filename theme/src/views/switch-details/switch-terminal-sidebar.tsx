@@ -580,41 +580,48 @@ export function SwitchTerminalSidebar({
     }
   };
 
-  /* ------------------------------------------------------------------ closed */
+  /* ------------------------------------------------------------- the panel */
 
   /**
-   * The closed state is one slim tab on the right edge — the whole point of "closed by default":
-   * the switch page is the switch page until the operator asks for the terminal. The *same* tab
-   * closes it again when it is open (it floats over the panel's right gutter, where the panel
-   * keeps its content clear), so there is no second ✕ to learn.
+   * One panel, always mounted, sliding in and out — and the **Terminal tab rides on its left
+   * edge**, so opening and closing carries the button across the screen with the panel instead
+   * of leaving a control parked at the viewport's corner. Closed, the panel sits just off the
+   * right edge and only the tab remains visible (it overrides the panel's hidden state);
+   * open, the tab floats over the page on the panel's border. The slide is a single
+   * transform — no layout work, no jank — with a sheet-style easing, and it is skipped for
+   * reduced-motion preferences.
    */
   return (
-    <>
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-label={open ? 'Close the switch terminal' : 'Open the switch terminal'}
-        aria-expanded={open}
-        title={`${open ? 'Close' : 'Open'} the terminal — ${deviceName}`}
-        className={cn(
-          'fixed right-0 top-1/2 z-50 flex -translate-y-1/2 flex-col items-center gap-2 rounded-l-lg border border-r-0',
-          'px-1.5 py-3 shadow-lg transition-colors',
-          open
-            ? 'border-primary/50 bg-primary/10 text-primary'
-            : 'border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground',
-        )}
-      >
-        <IconTerminal2 className="size-4" />
-        <span className="text-[9px] tracking-wide [writing-mode:vertical-rl]">Terminal</span>
-        <IconChevronRight className={cn('size-3 transition-transform', open ? 'rotate-180' : '')} />
-      </button>
-
-      {open && (
-        <aside
-          aria-label={`Terminal — ${deviceName}`}
-          style={{ width, maxWidth: 'calc(100vw - 1rem)' }}
-          className="fixed bottom-0 right-0 top-16 z-40 flex flex-col border-l border-border bg-background pr-9 shadow-2xl"
+    <aside
+      aria-label={`Terminal — ${deviceName}`}
+      style={{ width, maxWidth: 'calc(100vw - 1rem)' }}
+      className={cn(
+        'fixed bottom-0 right-0 top-16 z-40 flex flex-col border-l border-border bg-background shadow-2xl',
+        'transition-[transform,visibility] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none',
+        open ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none',
+      )}
+    >
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={open ? 'Close the switch terminal' : 'Open the switch terminal'}
+          aria-expanded={open}
+          title={`${open ? 'Close' : 'Open'} the terminal — ${deviceName}`}
+          className={cn(
+            'absolute left-0 top-1/2 z-50 flex -translate-x-full -translate-y-1/2 flex-col items-center gap-2',
+            'rounded-l-lg border border-r-0 px-1.5 py-3 shadow-lg transition-colors',
+            open
+              ? 'border-primary/50 bg-primary/10 text-primary'
+              : 'border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground',
+            // Closed, the panel is hidden — the tab is the way back in, so it stays shown and clickable.
+            open ? '' : 'visible pointer-events-auto',
+          )}
         >
+          <IconTerminal2 className="size-4" />
+          <span className="text-[9px] tracking-wide [writing-mode:vertical-rl]">Terminal</span>
+          <IconChevronRight className={cn('size-3 transition-transform', open ? 'rotate-180' : '')} />
+        </button>
+
           {/* The drag handle: the panel's left edge, cursor says what it is for. */}
           <div
             role="separator"
@@ -872,8 +879,6 @@ export function SwitchTerminalSidebar({
               </div>
             </>
           )}
-        </aside>
-      )}
-    </>
+    </aside>
   );
 }

@@ -68,6 +68,14 @@ function startTelnetSwitch(options = {}) {
      * reproduces the wait: the prompts arrive, late, in order.
      */
     const authStallMs = Number(options.authStallMs ?? 0);
+    /**
+     * A device whose failed `enable` restarts the whole login instead of re-asking for the
+     * secret: `% Authentication failed`, then `Username:` again. Reported from the field —
+     * the console had settled the login by then and never answered that prompt, so the
+     * operator was left typing the account by hand into a screen that showed nothing until
+     * Enter. This reproduces the restart, so the re-answering is proven against the wire.
+     */
+    const enableFailRestartsLogin = options.enableFailRestartsLogin === true;
     let awaitingUser = !linePasswordOnly;
     let awaitingPassword = false;
     let awaitingLinePassword = linePasswordOnly;
@@ -190,6 +198,14 @@ function startTelnetSwitch(options = {}) {
       if (awaitingEnable) {
         state.enableAttempts += 1;
         if (line !== enableSecret) {
+          if (enableFailRestartsLogin) {
+            // The login starts over: the account is asked for again, from the top.
+            awaitingEnable = false;
+            awaitingUser = !linePasswordOnly;
+            awaitingLinePassword = linePasswordOnly;
+            socket.write('\r\n% Authentication failed\r\n\r\n' + (linePasswordOnly ? 'Password: ' : userPrompt));
+            return;
+          }
           socket.write('\r\n% Bad secrets\r\n');
           socket.write('\r\nPassword: ');
           return;
@@ -333,6 +349,19 @@ function startTelnetSwitch(options = {}) {
       }
       if (line.startsWith('description ')) {
         socket.write('');
+        prompt();
+        return;
+      }
+      /** `end` leaves configuration mode on a real CLI; without it every change "fails" here. */
+      if (line === 'end') {
+        socket.write('');
+        prompt();
+        return;
+      }
+      if (line.startsWith('show running-config')) {
+        socket.write('Building configuration...\r\n\r\nCurrent configuration : 1024 bytes\r\n!');
+        socket.write('\r\nhostname Switch\r\n!');
+        socket.write('\r\nend\r\n');
         prompt();
         return;
       }
