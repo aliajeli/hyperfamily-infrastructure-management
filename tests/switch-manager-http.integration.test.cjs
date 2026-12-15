@@ -1006,6 +1006,86 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${watched.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* --------------------- the sidebar session: one session for every command */
+
+  /**
+   * Reported requirement: clicking a switch opens a session to it, shown as a right-hand terminal
+   * sidebar; **every command sent to the switch goes through that session** and is printed there.
+   *
+   * The read and the port changes already ran over a named session. The counters collection
+   * (`probe`) was the flow that still opened a connection of its own — invisible in the sidebar.
+   * With `terminalSessionId` it runs over the page's session instead: the read announces each
+   * command onto the session's screen before sending it, so the collection appears in the
+   * transcript, and the device receives those commands on the connection it is already logged in
+   * over. A session belonging to a different switch is refused rather than pointed at the wrong
+   * device.
+   */
+  {
+    const sidebarSwitch = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(sidebarSwitch);
+    const sidebarSwitchId = 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(sidebarSwitchId, branchId, 'Sidebar switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${sidebarSwitchId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: sidebarSwitch.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const session = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: sidebarSwitchId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+
+    // The login and `en` finish first: the read waits for a prompt on this connection.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(sidebarSwitch.state.privileged, true, 'the session logged in and enabled before the read');
+
+    // The counters collection, over that session instead of a second connection.
+    const collected = await call(`/api/v1/switch-manager/switches/${sidebarSwitchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: true, terminalSessionId: session.body.id },
+    });
+    assert.equal(collected.status, 201, JSON.stringify(collected.body));
+    assert.equal(collected.body.problem, '', collected.body.problem);
+    assert.equal(collected.body.interfaces, 2);
+
+    // Every command the read sent is on the session's screen — announced before it went out.
+    const termsSidebar = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorSidebar = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    const attachment = termsSidebar.attach(session.body.id, actorSidebar.id, () => undefined);
+    attachment.detach();
+    assert.match(attachment.replay, /terminal length 0/);
+    assert.match(attachment.replay, /show interfaces status/);
+    assert.match(attachment.replay, /show interfaces Gi0\/1/);
+
+    // …and the device received them on the connection it was already logged in over.
+    assert.ok(sidebarSwitch.state.input.includes('terminal length 0'), 'the preparation ran on that session');
+    assert.ok(sidebarSwitch.state.input.includes('show interfaces status'), 'the port table ran on that session');
+    assert.ok(sidebarSwitch.state.input.includes('show interfaces Gi0/1'), 'the counters command ran on that session');
+
+    // A session connected to another switch is refused, not sent to the wrong device.
+    const wrongDevice = await call(`/api/v1/switch-manager/switches/${switchId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false, terminalSessionId: session.body.id },
+    });
+    assert.equal(wrongDevice.status, 400, JSON.stringify(wrongDevice.body));
+
+    await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ---------------------------------------------------------- credentials */
 
   // A preview before any credentials or detection must be refused, not attempted.

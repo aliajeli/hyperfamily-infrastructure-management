@@ -5,6 +5,36 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-third review: the switch has a terminal sidebar, and everything goes through it
+
+Reported as one flow: *when I click a switch in Switch Manager, a session to that switch opens as a
+terminal page in a sidebar from the right — closed by default, open and closed with one click; every
+command sent to the switch goes through that session; every command and answer is printed there; and
+a command can be sent by hand from inside that terminal.*
+
+- **The sidebar.** The switch page opens the session the moment it opens (the console performs the
+  login and `en` and records every step), while the sidebar itself stays closed: one slim **Terminal**
+  tab sits on the right edge, and one click opens the panel — transcript, status, hand-typed command
+  line — and one click closes it again. The session is released when the page is left. A switch with
+  no stored password gets an explanation and the connection pop-up instead of a login that cannot
+  happen; a failed opening gets *Try again*.
+- **One session, every command.** The read pop-up, the right-click port changes, the selection bar's
+  changes and the counters collection now all run on *that* session (a login typed in the connection
+  pop-up keeps a session of its own — it exists to try those credentials). The last flow that opened
+  a connection of its own was the counters probe; with `terminalSessionId` it borrows the session,
+  announces every command onto its screen first, and is refused if the session belongs to a different
+  switch. The device-side proof is in the tests: one fixture receives `terminal length 0`, the port
+  table and the counters command *on the connection it is already logged in over*, and all three
+  appear in that session's transcript.
+- **Everything printed.** Commands the console sends are echoed into the transcript before the
+  device answers (the read and the change paths already did this); the device's answers stream onto
+  the same screen — so the sidebar shows the login, `en`, every command and every answer, in order,
+  from the first line of the replay.
+- **Hand-typed commands.** A watching session takes no keystrokes by design, so the sidebar sends
+  one whole line at a time through the deliberate door (`type line`): the command is echoed onto the
+  transcript, then the switch answers, and a pasted block goes line by line. The panel also shows
+  where the switch is — privileged `#` or user `>` — with a **Send en** button while it sits at `>`.
+
 ### Twenty-second review: the login and the enable step happen before any command
 
 Reported as the order the mini terminal has to follow, in two shapes:

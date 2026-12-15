@@ -1049,10 +1049,17 @@ export const api = {
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`,
         json('PATCH', input),
       ),
-    probe: (deviceId: string, refreshStats = false) =>
-      request<SwitchProbeResult>(
+    /**
+     * `terminalSessionId` runs the read over that terminal instead of a new connection.
+     *
+     * The switch page opens one session for the switch — a right-hand terminal sidebar — and every
+     * command sent to the switch goes through it, counters collection included. Over a session the
+     * commands are announced onto its screen first, so the sidebar shows the read as it happens.
+     */
+    probe: (deviceId: string, refreshStats = false, terminalSessionId?: string) =>
+      request<SwitchProbeResult | TerminalRead>(
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/probe`,
-        json('POST', { refreshStats }),
+        json('POST', { refreshStats, ...(terminalSessionId ? { terminalSessionId } : {}) }),
       ),
     /**
      * `terminalSessionId` runs the change over that terminal instead of a new connection.
