@@ -5,6 +5,58 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-fourth review: the terminal is a terminal — typed on the screen, resized, and closed by the same tab
+
+Reported as one round: make the sidebar terminal *more beautiful and professional*; send commands
+**inside the terminal itself** — typed on the screen like in any other terminal, not from a separate
+row of controls; make the width **draggable** with the mouse; close the panel with **the same tab
+that opens it**; delete the mini terminal so every command — the header's and the port map's *Read
+device*, the right-click port actions (the form moves into the sidebar), the connection pop-up's
+typed *Read switch* — runs on the sidebar session; and fix the telnet fault where a login typed by
+hand left every command answered *"this terminal is still at its login prompt"*.
+
+- **Typed on the screen.** Keystrokes travel over the session's own socket (the same `input`
+  messages the Terminal page types on): the switch's own echo paints the line, Enter sends it, ↑↓
+  walks a history kept on this screen (a recalled line is painted locally, and Enter reconciles it
+  with the switch's line buffer so what runs is what is shown), a pasted block runs line by line,
+  and Ctrl+C clears both sides. The status line still says where the switch is — privileged `#` or
+  user `>` — with **Send en** while it sits at `>`.
+- **The login that could not finish.** The reported telnet fault had a mechanical cause: a watching
+  session refused every keystroke (the mini terminal's rule — the screen said *"finish the login in
+  the terminal"* while the terminal refused the typing that would finish it) and a line sent as one
+  piece bypassed the console's login state machine, so a hand-typed login never settled — and every
+  read and command was refused with *"still at its login prompt"* while the screen showed a good
+  `#`. The device's own screen is the evidence now: a tail ending in `#`/`>` means the login is over
+  (commands and reads go through, *Save account* works), a tail ending in `Username:` still refuses
+  with the step it is stuck on. All typed bytes go through one shared path — during an unfinished
+  login the line belongs to the handshake, which now types the account **live, character by
+  character** with the device's echo (the reported *"nothing appears until Enter"*), and on a
+  hand-typed session every byte is the operator's, with the account captured from the first line
+  typed at the login prompt so it can be stored afterwards.
+- **The shape.** A proper terminal surface: a header with the switch's name, its transport and a
+  live connection badge, the screen as the body, the change form and a single status line. The
+  width **drags from the panel's left edge** (340–900 px, remembered as `hf-terminal-sidebar-width`), and the
+  **Terminal** tab on the right edge is the only open/close control — the ✕ is gone, and the tab
+  floats in the panel's own right gutter so it never covers the screen.
+- **One terminal.** `mini-terminal-dialog` is deleted. The header's and the port map's *Read
+  device* (and *Read again*) ask the sidebar to read over its session — a request made before the
+  screen is ready waits instead of being lost; a right-click on a port opens the sidebar with the
+  change form preloaded and **Send** gated on the switch's own prompt; the connection pop-up's
+  typed *Read switch* is the one documented exception, because those credentials exist only inside
+  that pop-up — it runs one short-lived session of its own and closes it (the Switch Manager's copy
+  queues the login and hands the operator to the switch's page, which runs it). `OperationDialog`
+  stays and keeps running on the sidebar session. With nothing stored to log in with, the sidebar
+  offers **Log in by hand** — a telnet session the console does not log into — next to *Set the
+  connection*.
+- **Proof (fixture only, no hardware).** The watching-session block now asserts that a typed
+  command **reaches** the switch (the old refusal assertion is inverted — it contradicted this
+  round's instruction), and a new end-to-end block covers the reported fault: a telnet switch with
+  no username → reading over the session is refused with *"login prompt"* → the account is typed
+  character by character over the socket → the console's handshake answers the password and `en`
+  (the fixture receives `admin`, `switch-pass`, then is privileged) → a typed `show version`
+  reaches the device → the read over the same session returns 2 ports with no problem → *Save
+  account* stores `admin`.
+
 ### Twenty-third review: the switch has a terminal sidebar, and everything goes through it
 
 Reported as one flow: *when I click a switch in Switch Manager, a session to that switch opens as a

@@ -17,8 +17,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api, type ManagedSwitch, type SwitchConnection } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
-import { ConnectionDialog, type ConnectionInput } from './switch-details/connection-dialog';
-import { MiniTerminalDialog } from './switch-details/mini-terminal-dialog';
+import { ConnectionDialog } from './switch-details/connection-dialog';
+import { queueTypedRead } from './switch-details-view';
 
 /**
  * Switch Manager, grouped by branch.
@@ -140,7 +140,6 @@ export function SwitchManagerView() {
   };
 
   /** A login typed on a card is used for the read that follows, not stored — *Save* stores it. */
-  const [readFor, setReadFor] = useState<{ entry: ManagedSwitch; login: ConnectionInput } | null>(null);
 
   if (loading) {
     return <p className="py-16 text-center text-xs text-muted-foreground">Loading switch inventory…</p>;
@@ -386,7 +385,15 @@ export function SwitchManagerView() {
         onRead={(input) => {
           const entry = connectionFor?.entry;
           setConnectionFor(null);
-          if (entry) setReadFor({ entry, login: input });
+          /**
+           * The read belongs on the switch's own page — that is where the one terminal on a
+           * switch page prints every command it sends. The typed login is handed over, and the
+           * page runs the read on arrival.
+           */
+          if (entry) {
+            queueTypedRead(input);
+            navigate({ page: 'SwitchDetails', deviceId: entry.deviceId });
+          }
         }}
         onSaved={async () => {
           setConnectionFor(null);
@@ -395,22 +402,7 @@ export function SwitchManagerView() {
         notify={notify}
       />
 
-      {/*
-        A read started from a card opens the *same* mini terminal the port map uses — one
-        implementation, two places it can be opened from. Reported requirement: the read runs from a
-        mini terminal in the middle of the page, and every command it sends is visible.
-      */}
-      {readFor && (
-        <MiniTerminalDialog
-          open
-          deviceId={readFor.entry.deviceId}
-          deviceName={readFor.entry.name}
-          address={readFor.entry.ipAddress}
-          login={readFor.login}
-          onFinished={() => void load()}
-          onClose={() => setReadFor(null)}
-        />
-      )}
+      
     </div>
   );
 }

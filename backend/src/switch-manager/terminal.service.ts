@@ -183,6 +183,21 @@ const LOCAL_DENY_PATTERNS: { pattern: RegExp; reason: string }[] = [
   { pattern: /\b(shutdown|Restart-Computer|Stop-Computer)\b/i, reason: 'Power commands are refused from this terminal.' },
 ];
 
+/**
+ * The device's own screen ends at a CLI prompt — `Switch#`, `core-sw-1>`.
+ *
+ * This is the evidence that a login is *over*, whatever the handshake believes: a hand-typed
+ * login never settles the console's state machine (nothing drove it), and a login whose account
+ * was typed around the state machine leaves it waiting for ever. The prompt on screen is the
+ * device saying "ask me for commands", and it is what turns the reported *"the terminal answers
+ * that it is still stuck in the login section"* into a working terminal. A screen waiting at
+ * `Username:` or `Password:` does not match: those end in a colon, never in `#` or `>`.
+ */
+const SCREEN_AT_PROMPT = /(?:^|[\r\n])[^\r\n]{0,64}?[>#][ \t]*$/;
+
+/** The tail of the screen ends at a login prompt (`Username:`, `User Name:`, `login:`). */
+const SCREEN_AT_LOGIN = /(?:user\s*name|username|login|user)\s*[:：]\s*$/i;
+
 @Injectable()
 export class TerminalService implements OnModuleInit {
   private readonly logger = new Logger('Terminal');
@@ -814,6 +829,35 @@ export class TerminalService implements OnModuleInit {
     const pump = () => {
       if (bridge.done || !telnet.waitingForAccount?.()) return;
       const buffered = bridge.pendingWire ?? '';
+      if (!buffered) return;
+      /**
+       * The device is asking: bytes go out as they are typed.
+       *
+       * Reported: typing the account into the terminal showed nothing until Enter — the line was
+       * held for a prompt that was already on screen, so the device's own echo (what paints a
+       * real terminal) never came and the screen looked dead. While the screen rests at
+       * `Username:` every byte is written immediately, the echo paints the account as it is
+       * typed, and the line ending hands the line to the handshake (`noteTypedAccount`), which
+       * answers the password that follows with the stored one.
+       */
+      if (SCREEN_AT_LOGIN.test((channel.recent?.() ?? '').slice(-160))) {
+        const newline = buffered.search(/[\r\n]/);
+        if (newline === -1) {
+          channel.write(buffered);
+          bridge.typed = (bridge.typed ?? '') + buffered;
+          bridge.pendingWire = '';
+          return;
+        }
+        const head = buffered.slice(0, newline);
+        const ending = buffered[newline] === '\r' && buffered[newline + 1] === '\n' ? '\r\n' : buffered[newline];
+        channel.write(head + ending);
+        const line = `${bridge.typed ?? ''}${head}`.trim();
+        bridge.typed = '';
+        bridge.pendingWire = buffered.slice(newline + ending.length);
+        if (line) telnet.noteTypedAccount?.(line);
+        if (bridge.pendingWire) pump();
+        return;
+      }
       const end = buffered.search(/[\r\n]/);
       if (end === -1) return;
       const line = buffered.slice(0, end).trim();
@@ -875,7 +919,14 @@ export class TerminalService implements OnModuleInit {
     if (!login) {
       throw new BadRequestException('Only a telnet session logs in with an account typed in the terminal.');
     }
-    const settled = login.session.loginSettled?.() ?? login.done;
+    /**
+     * Settled by the handshake — or by the device's own prompt on screen.
+     *
+     * A hand-typed login never settles the console's state machine (nothing drove it), so the
+     * screen is the evidence: at `Username:` the login is genuinely unfinished and the refusal
+     * stands; at a CLI prompt it is over and the account can be stored.
+     */
+    const settled = (login.session.loginSettled?.() ?? false) || login.done || this.atPrompt(runtime);
     if (!settled) {
       const failure = login.session.loginFailure?.() ?? '';
       throw new BadRequestException(
@@ -884,7 +935,8 @@ export class TerminalService implements OnModuleInit {
           : 'This terminal is still at its login prompt: finish the login in the terminal (type the account, then the password), then save it.',
       );
     }
-    const accepted = login.session.loginUsername ?? '';
+    /** The handshake's account, or the one captured from the operator's own typing. */
+    const accepted = login.session.loginUsername || login.username;
     if (!accepted) {
       throw new BadRequestException(
         'This login used a line password, so the device never asked for a username — there is no account to save.',
@@ -1159,16 +1211,17 @@ export class TerminalService implements OnModuleInit {
     if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
     const bounded = String(data ?? '').slice(0, 8192);
     /**
-     * A watching session takes no keystrokes.
+     * A terminal is a terminal: what is typed goes to the device.
      *
-     * The console is the only writer on this screen: it is reading the switch, and a keystroke
-     * typed into the mini terminal would land in the middle of a command whose answer the read is
-     * waiting for. Saying so once, on the screen, is better than silently swallowing the input.
+     * Reported requirement: hand-typed commands in the switch's terminal have to work *like in
+     * any other terminal* — typed inside the screen itself, and answered by the switch. A
+     * watching session used to refuse every keystroke ("driven by the console"), which was the
+     * mini terminal's rule and became the deadlock behind the reported telnet fault: the screen
+     * said "finish the login in the terminal" while the terminal refused the very typing that
+     * would finish it. The session is still one session — the console's reads share it — and
+     * *where* a byte goes is decided by the login state in `deliver`, not by who opened the
+     * screen.
      */
-    if (runtime.watch) {
-      this.append(runtime, '\r\n[this terminal is driven by the console — nothing typed here is sent]\r\n');
-      return;
-    }
     if (runtime.info.kind === 'local') {
       for (const rule of LOCAL_DENY_PATTERNS) {
         if (rule.pattern.test(bounded)) {
@@ -1177,65 +1230,105 @@ export class TerminalService implements OnModuleInit {
         }
       }
       runtime.pty?.write(bounded);
-    } else {
+      return;
+    }
+    this.deliver(runtime, bounded);
+  }
+
+  /**
+   * Put bytes on the wire, honouring the login the session is in.
+   *
+   * Shared by keystrokes and by the deliberate one-line door (`typeLine`), so a command typed
+   * into the screen and a command sent as one whole line behave identically:
+   *
+   *  - a hand-typed login: every byte is the operator's, straight to the device — and the first
+   *    complete line typed at a login prompt is remembered as the account, because a manual
+   *    login has no state machine to record it;
+   *  - a console-driven login still unfinished: the line is handed to the login state machine,
+   *    which answers the password that follows with the stored one;
+   *  - a login the device has already finished — proven by its prompt on screen even when the
+   *    state machine never noticed — and everything after it: straight to the device.
+   */
+  private deliver(runtime: Runtime, data: string): void {
+    const login = runtime.login;
+    if (login && !login.done && login.manual) {
       /**
-       * While a telnet login is unfinished, the keystrokes are also fed to it.
+       * The account, remembered while the device is asking for one.
        *
-       * This is the recovery path: the device asked for an account the console did not have, the
-       * operator types it here, and the login state machine takes that account and answers the
-       * password that follows with the stored one. The bytes still go to the channel, so the
-       * screen shows exactly what was typed.
+       * `noteTypedAccount()` is a no-op on a manual session (its handshake never ran), so the
+       * account is captured here — the first complete line typed while the screen rests at
+       * `Username:` — which is what *Save account* stores afterwards.
        */
-      const login = runtime.login;
-      if (login && !login.done && login.manual) {
-        this.noteTypedCommand(runtime, bounded);
-        /**
-         * Hand-typed login: every byte is the operator's.
-         *
-         * This is the path where the username, the password and `enable` are typed by a person,
-         * so nothing is buffered, nothing is held back, and the console's own login machine takes
-         * no part. What the device answers is exactly what they would see over telnet.
-         */
-        runtime.channel?.write(bounded);
-        return;
+      if (/\r|\n/.test(data) && SCREEN_AT_LOGIN.test(this.screenTail(runtime))) {
+        const buffer = (runtime.typedLine ?? '') + data;
+        const complete = buffer.split(/\r\n|\r|\n/);
+        complete.pop();
+        const account = complete[0]?.trim();
+        if (account) login.username = account.slice(0, 120);
       }
-      if (login && !login.done) {
+      this.noteTypedCommand(runtime, data);
+      /**
+       * Hand-typed login: every byte is the operator's.
+       *
+       * The username, the password and `enable` are typed by a person, so nothing is buffered,
+       * nothing is held back, and the console's own login machine takes no part. What the device
+       * answers is exactly what they would see over telnet.
+       */
+      runtime.channel?.write(data);
+      return;
+    }
+    if (login && !login.done) {
+      const finished = login.session.loginSettled?.() ?? false;
+      const failed = Boolean(login.session.loginFailure?.());
+      if (!finished && !failed && !this.atPrompt(runtime)) {
         /**
          * Only the account is typed on the wire.
          *
          * The device's `Username:` prompt is answered by the operator, because that is the one
          * thing the console does not know. Everything after it — the password, `enable`, the
-         * enable secret — is answered by the login state machine itself; sending the
-         * operator's keystrokes too would answer the same prompt twice. If the login has
-         * already *finished or failed*, nothing is held back: the screen is then a plain telnet
-         * client, which is what makes a device that did not accept the stored password usable
-         * by hand.
+         * enable secret — is answered by the login state machine itself; sending the operator's
+         * keystrokes too would answer the same prompt twice. If the login has already *finished
+         * or failed*, or the device is sitting at its prompt (whatever the state machine
+         * believes), nothing is held back: the screen is then a plain telnet client, which is
+         * what makes a device that did not accept the stored password usable by hand.
          */
-        const finished = login.session.loginSettled?.() ?? false;
-        const failed = Boolean(login.session.loginFailure?.());
-        if (finished || failed) {
-          runtime.channel?.write(bounded);
-          return;
-        }
-        login.noteInput?.(bounded);
+        login.noteInput?.(data);
         return;
       }
-      runtime.channel?.write(bounded);
+      if (!finished && !failed) {
+        /** The prompt on screen settled it; record that, so the next byte takes the short path. */
+        login.done = true;
+        login.username = login.session.loginUsername ?? login.username;
+      }
+      runtime.channel?.write(data);
+      return;
     }
+    runtime.channel?.write(data);
+  }
+
+  /** The tail of what the device has printed, for judging prompts off the screen. */
+  private screenTail(runtime: Runtime): string {
+    const channel = runtime.channel as { recent?: () => string } | null;
+    return (channel?.recent?.() ?? '').slice(-400);
+  }
+
+  /** True when the device's own screen rests at a CLI prompt: the login is over. */
+  private atPrompt(runtime: Runtime): boolean {
+    return SCREEN_AT_PROMPT.test(this.screenTail(runtime));
   }
 
   /**
-   * Send one line to the device on the operator's behalf, on a session the console drives.
+   * Send one whole line to the device on the operator's behalf.
    *
-   * Reported requirement: the mini terminal logs in, runs `en`, and only then does the **Send**
-   * button perform the change. On a watching session (`watch`) keystrokes are refused by design —
-   * the console is mid-read and an operator's character would land inside a command whose answer is
-   * being awaited. That guard is right for typing and wrong for a deliberate button press, so this
-   * is the narrow door: one whole line, echoed onto the screen first so the transcript still shows
-   * everything that was sent, and only accepted while no read is running.
+   * This is the deliberate door — a button that sends a command as one line (`en` above a port
+   * change, a login account typed into the send box) — and it now takes exactly the same path as
+   * a keystroke typed into the screen (`deliver`): during an unfinished login the line belongs to
+   * the login state machine, after it (or once the device shows its prompt) it goes straight to
+   * the switch. A line sent while the login is genuinely still open is *refused with the step it
+   * is stuck on* rather than held in silence behind an echo that claimed it was sent.
    *
-   * The line is validated as a single short command line; this is not a general write channel, and
-   * a client that passes a secret gets it printed, because the screen is the record.
+   * The line is validated as a single short command line; this is not a general write channel,
+   * and a client that passes a secret gets it printed, because the screen is the record.
    */
   typeLine(sessionId: string, actorId: string, line: string): { sent: string } {
     const runtime = this.requireOwned(sessionId, actorId);
@@ -1245,7 +1338,18 @@ export class TerminalService implements OnModuleInit {
     const text = String(line ?? '').replace(/[\r\n]+/g, ' ').trim();
     if (!text) throw new BadRequestException('There is no command to send.');
     if (text.length > 200) throw new BadRequestException('That command is too long to send this way.');
-    runtime.channel.write(`${text}\r`);
+    const login = runtime.login;
+    if (login && !login.done && !login.manual) {
+      const finished = login.session.loginSettled?.() ?? false;
+      const failed = Boolean(login.session.loginFailure?.());
+      const answering = Boolean(login.session.waitingForAccount?.());
+      if (!finished && !failed && !answering && !this.atPrompt(runtime)) {
+        throw new BadRequestException(
+          'This terminal is still at its login prompt: finish the login in the terminal, then send the command.',
+        );
+      }
+    }
+    this.deliver(runtime, `${text}\r`);
     this.echo(sessionId, actorId, text);
     this.audit(actorId, 'terminal.line', sessionId, { line: text });
     return { sent: text };
@@ -1356,7 +1460,17 @@ export class TerminalService implements OnModuleInit {
      */
     const manualLogin = (runtime.login?.session as { manual?: boolean } | undefined)?.manual === true;
     if (runtime.login && !runtime.login.done && !manualLogin) {
-      const settled = runtime.login.session.loginSettled?.() ?? false;
+      /**
+       * Settled by the handshake — or by the device's own prompt on screen.
+       *
+       * Reported fault: a login the operator completed by hand (the account typed into the
+       * terminal while the console's state machine stood aside) left `loginSettled()` false for
+       * ever, and every command afterwards was answered *"still at its login prompt"* while the
+       * screen showed a perfectly good `Switch#`. The prompt is the device's word, and it wins;
+       * a screen resting at `Username:` or `Password:` still refuses, because there the login
+       * really is unfinished.
+       */
+      const settled = (runtime.login.session.loginSettled?.() ?? false) || this.atPrompt(runtime);
       if (!settled) {
         /**
          * A login that *stopped* is reported in the device's own terms.
@@ -1373,7 +1487,7 @@ export class TerminalService implements OnModuleInit {
         );
       }
       runtime.login.done = true;
-      runtime.login.username = runtime.login.session.loginUsername ?? '';
+      runtime.login.username = runtime.login.session.loginUsername ?? runtime.login.username;
     }
     if (runtime.login && manualLogin) runtime.login.done = true;
     return {

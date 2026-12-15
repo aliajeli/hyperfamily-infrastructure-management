@@ -54,7 +54,6 @@ import {
 import { PortMap } from './switch-details/port-map';
 import { PortContextMenu, type ContextAction } from './switch-details/port-context-menu';
 import { ConnectionDialog, type ConnectionInput } from './switch-details/connection-dialog';
-import { MiniTerminalDialog } from './switch-details/mini-terminal-dialog';
 import { SwitchTerminalSidebar } from './switch-details/switch-terminal-sidebar';
 import { OperationDialog } from './switch-details/operation-dialog';
 import { PortDetailsDialog } from './switch-details/port-details';
@@ -119,6 +118,21 @@ const statusTone: Record<string, string> = {
   unknown: 'bg-secondary text-muted-foreground border-border',
 };
 
+/**
+ * A typed login waiting for *this* page.
+ *
+ * The Switch Manager's connection pop-up has a *Read switch* that uses a login typed in that
+ * pop-up. That read belongs on the switch's own page — the one with the terminal that prints
+ * every command — so the list page queues the login here, navigates, and this page runs the
+ * read on arrival. One terminal, one place to watch it.
+ */
+let pendingTypedRead: ConnectionInput | null = null;
+
+/** The Switch Manager hands its typed login over; call before navigating to this page. */
+export function queueTypedRead(login: ConnectionInput): void {
+  pendingTypedRead = login;
+}
+
 export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: string }) {
   const { navigate, notify } = useConsole();
   const terminal = useTerminal();
@@ -147,15 +161,15 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   /** The connection pop-up, opened from the switch card in Switch Manager or from this page. */
   const [connectionOpen, setConnectionOpen] = useState(false);
   /**
-   * The read pop-up: a mini terminal in the middle of the page.
+   * A read the header's or the port map's *Read device* asked for.
    *
-   * Reported requirement: *Read device* sits above the port map, and pressing it opens a pop-up
-   * that connects to the switch from a mini terminal; that pop-up has its own *Read device*, and
-   * every command it sends is visible.
+   * Reported requirement: *Read device* sits above the port map and every command it sends is
+   * visible. The pop-up that used to open is gone: there is one terminal on this page, the
+   * sidebar's, and these buttons simply ask *it* to read — whenever its screen is ready.
    */
-  const [readOpen, setReadOpen] = useState(false);
-  /** The login the read pop-up uses: the stored one, or what was typed in the connection pop-up. */
-  const [readLogin, setReadLogin] = useState<ConnectionInput | null>(null);
+  const [sidebarReadRequest, setSidebarReadRequest] = useState(0);
+  /** The sidebar opened with a hand-typed login — the fallback when nothing is stored. */
+  const [sidebarManual, setSidebarManual] = useState(false);
 
   const [selection, setSelection] = useState<Selection>(clearSelection());
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
@@ -164,12 +178,12 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
   /**
-   * A port change opened from the right-click menu: the mini terminal first, Send afterwards.
+   * A port change opened from the right-click menu: the sidebar's form, Send afterwards.
    *
-   * Reported requirement: right-clicking a port to send a command has to bring the mini terminal
-   * up, log in, run `en`, and only then — on an explicit **Send** — do the thing. The pop-up is the
-   * same one the read uses, opened with the port and the action already chosen and the Send button
-   * gated on the switch's own prompt.
+   * Reported requirement: right-clicking a port to send a command has to bring the terminal up,
+   * log in, run `en`, and only then — on an explicit **Send** — do the thing. The sidebar opens
+   * with the port and the action already chosen, and its Send button is gated on the switch's own
+   * prompt; the commands print on the session the page is already holding.
    */
   const [commandFor, setCommandFor] = useState<{ port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
   /**
@@ -242,13 +256,33 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
    * No session is opened for a switch with nothing stored to log in with: the sidebar says so and
    * offers the connection pop-up instead of hanging on a login that cannot happen.
    */
+  /** A read the Switch Manager queued with a typed login: run it on arrival, once. */
   useEffect(() => {
-    if (!detail?.connection.hasPassword) return;
+    const login = pendingTypedRead;
+    if (!login) return;
+    pendingTypedRead = null;
+    setSidebarOpen(true);
+    void runTypedRead(login);
+    // Runs once on arrival: the queue is emptied before StrictMode's second pass.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    /** A hand-typed session is the way in when nothing is stored to log in with. */
+    const manualMode = sidebarManual;
+    if (!detail?.connection.hasPassword && !manualMode) return;
     let cancelled = false;
     setSidebarError('');
     (async () => {
       try {
-        const session = await api.terminal.create({ kind: 'ssh', deviceId, columns: 110, rows: 40, watch: true });
+        const session = await api.terminal.create({
+          kind: 'ssh',
+          deviceId,
+          columns: 110,
+          rows: 40,
+          watch: true,
+          ...(manualMode ? { manual: true } : {}),
+        });
         if (cancelled) {
           // The page was left (or the attempt superseded) while the login was still running.
           void api.terminal.close(session.id).catch(() => undefined);
@@ -270,7 +304,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       setSidebarSession(null);
     };
     // `sidebarAttempt` is the retry door: bumping it closes whatever is open and starts again.
-  }, [deviceId, detail?.connection.hasPassword, sidebarAttempt]);
+  }, [deviceId, detail?.connection.hasPassword, sidebarAttempt, sidebarManual]);
 
   useEffect(() => {
     const element = tabStripRef.current;
@@ -311,15 +345,50 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   );
 
   /**
-   * Open the read pop-up, with the login it should use.
+   * *Read device* — from the header or the port map — reads over the sidebar's session.
    *
-   * No login is passed when the switch has one stored: the pop-up then opens the session exactly
-   * as the console would, which is the ordinary path. A login typed in the connection pop-up is
-   * passed for that read only.
+   * There is one terminal on this page now: whatever was sent shows up in the sidebar, in order,
+   * with the switch's answers. The request is a number, so pressing Read twice reads twice, and
+   * the sidebar runs it as soon as its screen is attached (a request made while it is still
+   * opening waits rather than being lost).
    */
-  const openRead = (login: ConnectionInput | null = null) => {
-    setReadLogin(login);
-    setReadOpen(true);
+  const openRead = () => {
+    setSidebarOpen(true);
+    setSidebarReadRequest((count) => count + 1);
+  };
+
+  /**
+   * A read with a login typed in the connection pop-up — the one command that does *not* run on
+   * the sidebar's session.
+   *
+   * Those credentials exist only inside that pop-up (that pop-up exists to try *them*), so this
+   * opens a short-lived session for that one read and closes it afterwards. Everything else on
+   * this page — the header's and the port map's *Read device*, every right-click change, the
+   * counters, every hand-typed line — runs on the sidebar session and prints in its transcript.
+   */
+  const runTypedRead = async (login: ConnectionInput) => {
+    setBusy('typed-read');
+    let session: TerminalSession | null = null;
+    try {
+      session = await api.terminal.create({
+        kind: 'ssh',
+        deviceId,
+        columns: 120,
+        rows: 28,
+        watch: true,
+        protocol: login.protocol,
+        username: login.username,
+        ...(login.password ? { password: login.password } : {}),
+        ...(login.enableSecret ? { enableSecret: login.enableSecret } : {}),
+      });
+      const result = await api.terminal.readSession(session.id);
+      await onReadFinished(result);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The read could not be completed.');
+    } finally {
+      if (session) await api.terminal.close(session.id).catch(() => undefined);
+      setBusy('');
+    }
   };
 
   /** The read finished inside the pop-up: say what happened and reload everything behind it. */
@@ -453,11 +522,16 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
       setMenuSelection(null);
       if (!port) {
         setConnectionOpen(false);
-        setError('Choose a port first: the mini terminal sends the command for one port.');
+        setError('Choose a port first: the terminal sends the command for one port.');
         return;
       }
-      setReadLogin(null);
+      /**
+       * The change happens in the sidebar terminal: its form opens preloaded with this port and
+       * this action, the switch's own prompt gates *Send*, and the commands print on the session
+       * the page is already holding.
+       */
       setCommandFor({ port, action });
+      setSidebarOpen(true);
       return;
     }
     setDialogAction(action);
@@ -530,9 +604,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             explanation. Only a device with nothing stored is unreadable.
           */}
           {/*
-            One button, and it opens the read pop-up — not a probe behind a spinner. Reported
-            requirement: the read runs from a mini terminal in the middle of the page, where every
-            command it sends is visible, and the pop-up has its own *Read device*.
+            One button, and it asks the sidebar's terminal to read — not a probe behind a
+            spinner. Reported requirement: every command the read sends is visible, on the one
+            terminal this page has, in order, with the switch's answers.
           */}
           <Button size="sm" variant="outline" onClick={() => openRead()}>
             <IconRefresh className="size-4" />
@@ -548,8 +622,8 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             "Log in by hand" opens the switch with the console taking no part in the login: the
             username, the password and `enable` are typed on the screen, and *Read switch* then
             collects everything from that same session — the only way in when the stored password
-            is wrong, the account is unknown, or the vty has just been reconfigured. The read
-            pop-up offers the same thing over its own mini terminal.
+            is wrong, the account is unknown, or the vty has just been reconfigured. The sidebar
+            offers the same hand-typed door itself, when nothing is stored to log in with.
           */}
           <Button
             size="sm"
@@ -614,7 +688,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                 <span className="font-normal text-error/70">· {new Date(detail.lastRead.at).toLocaleString()}</span>
               )}
             </span>
-            <Button size="xs" variant="outline" onClick={() => setReadOpen(true)}>
+            <Button size="xs" variant="outline" onClick={() => openRead()}>
               Read again
             </Button>
           </div>
@@ -941,43 +1015,21 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         onClose={() => setConnectionOpen(false)}
         onRead={(input) => {
           setConnectionOpen(false);
-          openRead(input);
+          void runTypedRead(input);
         }}
         onSaved={async () => {
           setConnectionOpen(false);
           await load();
+          /**
+           * A hand-typed session was the fallback for a switch with nothing stored; now that
+           * something is stored, the next session is the ordinary automatic one.
+           */
+          if (sidebarManual) {
+            setSidebarManual(false);
+            setSidebarAttempt((count) => count + 1);
+          }
         }}
         notify={notify}
-      />
-
-      {/*
-        The read pop-up: a mini terminal in the middle of the page. Reported requirement — the
-        read button opens it, it connects to the switch, it has its own *Read device*, and every
-        command sent is visible on it.
-      */}
-      <MiniTerminalDialog
-        open={readOpen || Boolean(commandFor)}
-        deviceId={deviceId}
-        deviceName={detail.device.name}
-        address={detail.device.ipAddress}
-        login={readLogin}
-        manual={readLogin === null && detail.connection.protocol === 'telnet' && !detail.connection.hasPassword}
-        interfaces={interfaces}
-        initialAction={readOpen ? null : commandFor}
-        /**
-         * The sidebar's session, so the pop-up's read and port change run on the one session this
-         * page has — the login, the `en` and every command land in the same transcript the sidebar
-         * shows. A login typed in the connection pop-up is the exception: that pop-up exists to try
-         * *those* credentials, so it keeps a session of its own.
-         */
-        sessionId={readLogin ? null : sidebarSession?.id ?? null}
-        onFinished={(result) => void onReadFinished(result)}
-        onChanged={() => void load()}
-        onClose={() => {
-          setReadOpen(false);
-          setReadLogin(null);
-          setCommandFor(null);
-        }}
       />
 
       <VlanDialog
@@ -1015,11 +1067,17 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         session={sidebarSession}
         error={sidebarError}
         canCreate={detail.connection.hasPassword}
+        manualAvailable={detail.connection.protocol === 'telnet'}
         onRetry={() => setSidebarAttempt((value) => value + 1)}
         onSetConnection={() => setConnectionOpen(true)}
+        onLogInByHand={() => setSidebarManual(true)}
         deviceName={detail.device.name}
         address={detail.device.ipAddress}
+        interfaces={interfaces}
         onReadFinished={onReadFinished}
+        readRequest={sidebarReadRequest}
+        initialAction={commandFor}
+        onChanged={() => void load()}
       />
     </div>
   );
