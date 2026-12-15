@@ -937,19 +937,17 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.equal(watchSwitch.state.privileged, true);
 
     /**
-     * A watching session does not forward keystrokes.
+     * A watching session takes keystrokes: the terminal is a terminal.
      *
-     * The console is the only writer while it reads: a key typed into the mini terminal would land
-     * in the middle of a command whose answer the read is waiting for. Typing is refused, on the
-     * screen, instead of being swallowed in silence.
+     * Reported requirement: hand-typed commands have to behave like in any other terminal —
+     * typed inside the screen itself and answered by the switch. The session is still one
+     * session (the reads share it), and with the login finished the device's own prompt proves
+     * it: the typed command goes straight to the switch, on the connection everything else in
+     * this block already uses.
      */
     terms.input(watched.body.id, actorRow.id, 'show version\r');
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(
-      watchSwitch.state.input.includes('show version'),
-      false,
-      'a keystroke in a watching terminal never reaches the switch',
-    );
+    assert.ok(watchSwitch.state.input.includes('show version'), 'a typed command reaches the switch');
 
     /**
      * A change on one port, over the same session.
@@ -1082,6 +1080,99 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       body: { refreshStats: false, terminalSessionId: session.body.id },
     });
     assert.equal(wrongDevice.status, 400, JSON.stringify(wrongDevice.body));
+
+    await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
+  /* -------- no username stored: type the account in the terminal, then everything works */
+
+  /**
+   * Reported fault, end to end: a telnet switch with **no username** opens a terminal, the
+   * account is typed into it by hand — and every command afterwards answers *"this terminal is
+   * still at its login prompt"*.
+   *
+   * The cause was mechanical: the console's own login state machine never learns about a line
+   * typed by hand, so it stayed unfinished for ever, and both the read and *Save account*
+   * refused on it while the screen showed a perfectly good `#` prompt. The screen is the
+   * evidence now: unfinished means *stuck at `Username:`* (refused, with the step named), and a
+   * prompt on screen means the login is over — commands go to the switch, the read runs over
+   * the same session, and the account that was typed can be stored.
+   */
+  {
+    const noUser = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    fixtures.push(noUser);
+    const noUserId = 'b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(noUserId, branchId, 'No-username switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${noUserId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: '',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: noUser.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const session = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: noUserId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    const termsNoUser = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorNoUser = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    // The greeting has arrived: the console is waiting for the account to be typed.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    // (a) The login is genuinely unfinished: refused with the step it is stuck on — not
+    // swallowed, and not "commands work" while the device still asks for a name.
+    const early = await call(`/api/v1/switch-manager/switches/${noUserId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false, terminalSessionId: session.body.id },
+    });
+    assert.equal(early.status, 400, JSON.stringify(early.body));
+    assert.match(JSON.stringify(early.body), /login prompt/);
+
+    // (b) The account, typed into the terminal character by character — the way a hand types it.
+    for (const character of 'admin') {
+      termsNoUser.input(session.body.id, actorNoUser.id, character);
+    }
+    termsNoUser.input(session.body.id, actorNoUser.id, '\r');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // The console's own handshake took the typed account, answered the password with the stored
+    // one, then ran `en` and the enable secret — the order this product commits to.
+    assert.deepEqual(noUser.state.input.slice(0, 2), ['admin', 'switch-pass']);
+    assert.equal(noUser.state.privileged, true, 'the typed login reached enable');
+
+    // (c) A command typed into the terminal now reaches the switch.
+    termsNoUser.input(session.body.id, actorNoUser.id, 'show version\r');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(noUser.state.input.includes('show version'), 'typed commands reach the switch');
+
+    // (d) The read runs over the same session — the prompt on screen settled the login.
+    const read = await call(`/api/v1/terminal/sessions/${session.body.id}/read`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+    assert.equal(read.body.problem, '', read.body.problem);
+    assert.equal(read.body.interfaces, 2);
+
+    // (e) The account typed by hand is the one that gets saved.
+    const saved = await call(`/api/v1/terminal/sessions/${session.body.id}/login-account`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {},
+    });
+    assert.equal(saved.status, 201, JSON.stringify(saved.body));
+    assert.equal(saved.body.username, 'admin');
 
     await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
   }

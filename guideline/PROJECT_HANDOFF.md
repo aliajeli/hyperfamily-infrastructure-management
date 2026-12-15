@@ -1563,6 +1563,95 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ah. The terminal is a terminal: typed on the screen, and the login that could not finish (1.1.8, twenty-fourth review)
+
+Reported round: beautify the sidebar terminal; commands typed **inside** it (xterm keyboard, not a
+separate input row); width dragged with the mouse; closed by the same tab that opens it (no ✕);
+`mini-terminal-dialog` deleted so the header/port-map reads, the right-click port actions and the
+connection pop-up's typed read all run on the sidebar session; and the telnet fault where a login
+done by hand left every command refused with *"still at its login prompt"*.
+
+**1. One delivery path for typed bytes (`backend/src/switch-manager/terminal.service.ts`).**
+`input()` no longer refuses watch sessions — that rule was the mini terminal's, and it deadlocked
+the reported flow. `input()` and `typeLine()` both call `deliver(runtime, data)`:
+
+- **hand-typed** (`login.manual`): `noteTypedCommand` then every byte straight to the device; while
+  the screen tail matches `SCREEN_AT_LOGIN = /(?:user\s*name|username|login|user)\s*[:：]\s*$/i`
+  and the data completes a line, the first line is captured into `login.username` — a manual
+  handshake never parses prompts (`loginUsername` stays `''`), so this capture is what *Save
+  account* stores;
+- **console-driven, unfinished**: the line goes to `login.noteInput` (the pump) *unless* the screen
+  proves otherwise — `atPrompt()` tests `SCREEN_AT_PROMPT = /(?:^|[\r\n])[^\r\n]{0,64}?[>#][ \t]*$/`
+  over `channel.recent().slice(-400)`. At a prompt the login is marked `done` and the bytes go
+  through; `loginSettled()`/`loginFailure()` keep their meaning for the ordinary handshake.
+  `promptFromScreen` cannot be this evidence: it falls back to DEFAULT_PROMPT and always returns a
+  RegExp;
+- **settled**: straight through.
+
+`typeLine` pre-checks the same evidence and, when the login is genuinely open (not settled, not
+failed, not waiting for the account, no prompt on screen), refuses with the step rather than holding
+the line behind an echo that had already claimed it was sent.
+
+**2. The account typed live (the `openTelnetForTerminal` pump).** While `SCREEN_AT_LOGIN` matches
+the screen tail and `waitingForAccount()` is true, every buffered byte is written to the device
+immediately — the device's own echo paints the account as it is typed (the reported *"nothing
+appears until Enter"*) — and accumulated in `bridge.typed`; a line ending calls
+`noteTypedAccount(line)`, which answers the password with the stored one and lets the handshake
+finish `en` + the enable secret by itself. Otherwise the original whole-line buffering stands.
+
+**3. Reads and saves trust the screen.** `readTarget` and `loginAccount` both settle when
+`loginSettled()` **or** `atPrompt()` (manual sessions are skipped in `readTarget`: the console never
+logs them in), and `loginAccount`'s account is `loginUsername || login.username` (the bridge
+capture). The refusal strings are unchanged — *"…still at its login prompt: finish the login…"* —
+and now only appear when the screen really rests at `Username:`/`Password:`.
+
+**4. The sidebar is the terminal (`theme/src/views/switch-details/switch-terminal-sidebar.tsx`,
+rewritten).** Per-character keystrokes over the session socket (`{type:'input', data}`, the same
+messages the Terminal page sends) with **no local echo** — the device's echo is the paint. Enter
+sends `'\r'`; after a history recall (↑↓, painted locally with a `painted` count) it erases the
+painted line and backs the switch's line buffer out (`deviceLine`) before sending the whole visible
+line, so what runs is what is shown; a paste runs line by line; Ctrl+C clears both sides. xterm is
+`disableStdin: false`, `cursorBlink: true`. The panel has a header (name, transport, live badge,
+**Read**, **Reconnect**), the screen, the change form (preloaded from a right-click, **Send** gated
+on the prompt, its own small dismiss ✕) and one status line (prompt pill, **Send en**, hint,
+scroll-to-bottom); the no-session states are honest — *opening…*, failure → *Try again* / *Log in by
+hand*, nothing stored → *Set the connection* / *Log in by hand*. The width drags from the left edge
+(handle `cursor-col-resize`), clamped 340–900 px, persisted as `hf-terminal-sidebar-width`; the right-edge
+**Terminal** tab pill (`fixed right-0 top-1/2 z-50`) is the *only* open/close control (the ✕ is
+gone) and sits in the panel's right gutter (`pr-9`) so it never covers content. A read requested
+before the screen attaches is queued (`readRequest` counter + `readQueued`) and run once the socket
+is open.
+
+**5. One terminal on the page (`switch-details-view.tsx`, `switch-manager-view.tsx`).**
+`mini-terminal-dialog.tsx` is deleted. The header's and the port map's *Read device* (and *Read
+again*) call `openRead()` → `sidebarReadRequest` bump + sidebar opens; the sidebar runs
+`api.terminal.readSession` over its own session. Right-click port actions set `commandFor` and open
+the sidebar (the form lives there now). `OperationDialog` keeps `terminalSessionId`. The connection
+pop-up's typed *Read switch* → `runTypedRead(login)`: one short-lived session created with the typed
+credentials, read, closed — the documented exception (those credentials exist only inside the
+pop-up). The Switch Manager's copy of that pop-up calls the exported `queueTypedRead(login)` and
+navigates to `SwitchDetails`, which consumes the queue once on mount (the queue is emptied before
+StrictMode's second pass). With nothing stored, the sidebar's **Log in by hand** sets
+`sidebarManual`; the session effect then creates `{manual: true, watch: true}` (telnet only —
+`manualAvailable = detail.connection.protocol === 'telnet'`), and saving a connection resets it and
+bumps the attempt. Effect deps stay `[deviceId, hasPassword, sidebarAttempt, sidebarManual]` so
+`load()` identity churn never recreates the session.
+
+**Proof (fixture only, no hardware, no browser automation).** In
+`tests/switch-manager-http.integration.test.cjs`:
+
+- the watching block now asserts a typed `show version` **reaches** the fixture (the round-29
+  refusal assertion is inverted — it contradicted this round's instruction);
+- new block (device `b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2`): credentials with `username: ''`
+  against a default mock (greets `Username: `, expects `admin`/`switch-pass`) → probe over the
+  session before the login → `400` `/login prompt/` → `input()` the account character by character
+  plus `\r` → fixture input starts `['admin','switch-pass']` and is privileged → a typed
+  `show version` reaches the device → `POST sessions/:id/read` → `201`, `problem: ''`, 2 interfaces
+  → `POST login-account` → `username: 'admin'`.
+
+Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; root `npm run build`
+(`tsc --noEmit` + vite) green.
+
 ## 6ag. The switch has a terminal sidebar, and everything goes through it (1.1.8, twenty-third review)
 
 Reported flow: clicking a switch in Switch Manager opens a session to it, shown as a terminal in a
