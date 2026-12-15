@@ -5,6 +5,55 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-sixth review: the switch speaks first, the re-ask is the answer, and a no-login shell still enables
+
+Reported as one round: the internal Switch Terminal **cannot log in automatically** — the telnet
+connection to the Cisco switch opens, but the operator must type the username and password by hand
+before the terminal is usable; the same account typed by hand works every time. The investigation
+traced credentials from the connection dialog through the session API into the telnet handshake —
+they arrive intact — and classified the fault as **prompt detection**, with two device shapes
+failing in the handshake itself: a device that **re-asks** `Username:` when a line's ending is wrong
+(correct account sent five times, then *"press Log in by hand"*), and a device that **counts the
+client's own opening line as a failed attempt** (`% Login invalid` before any configured credential
+was ever sent) — while a hand-typed session, which never sends such a line, walks straight in.
+
+- **The switch speaks first.** The connection used to open by writing a line of its own — a nudge
+  for servers that wait for one line — straight into whatever the device was showing, including a
+  live `Username:` prompt. A build that counts empty lines at a login prompt answers
+  `% Login invalid`, and the automatic login died on the client's own byte. The nudge is now armed
+  rather than sent: it goes out only while the device has said **nothing at all** (1 s of
+  silence, cancelled by any data, settle or fail). Every switch that greets on connect never sees
+  it; a server that truly waits for a line still gets one — silence is the signal, the greeting
+  stops it.
+- **The re-ask is the answer.** The line-ending flip (`\r\n` ⇄ `\r`) waited for 2.5 s of device
+  *silence* — but a device that drops a wrongly-ended line keeps talking: it re-asks `Username:`,
+  so the timer never fired and the account was sent five times with the same wrong ending. The
+  prompt itself is now the data: a second `Username:`, a second login `Password:`, or a second
+  enable `Password:` flips the ending once, immediately, and resends — no fixed delay as the
+  primary sync, exactly as the silence watch remains the fallback for a device that says nothing.
+- **A rejection now needs an answer to refuse.** `REJECTION` matched anywhere in the stream —
+  a banner mentioning `access denied`, the refusal of the opening line — before any credential
+  existed to be refused, and the failure message blamed the stored account. A rejection counts
+  only when an answer was actually sent (`userAnswers`, `passwordAnswers` or the enable secret);
+  from there it is handled exactly as before, including the one-time alternate-password retry.
+- **The password is bounded like the username.** Five answers, then the same actionable
+  *"press Log in by hand"* message — a re-asking password prompt now fails loudly instead of
+  riding the ready timeout to an unrelated *"went quiet"*.
+- **A no-login shell still enables.** Scenario D+E: a device that opens `Switch>` with no
+  authentication used to settle there even with an enable secret on file — the operator had to
+  type `en` by hand. The enable step now runs from that first `>` too: `enable` → `Password:` →
+  stored secret → `Switch#`, inside the same handshake.
+- **The slow enable answer.** When the `enable` line arrived but the *secret* line was dropped,
+  the silence watch used to resend `enable` — which a device waiting at `Password:` reads as the
+  secret and refuses (`% Bad secrets`) on a device that was merely slow. It resends the secret
+  now, answering the prompt actually showing.
+- **Tests.** `tests/telnet-autologin.test.cjs` maps all ten acceptance scenarios onto real
+  conversations (username/password, password-only, no-auth, automatic enable, wrong username,
+  wrong password, wrong enable secret, connection timeout, negotiation, sequential commands) plus
+  the two field shapes above as diagnostics; the mock gains `noAuth` and `rejectEmpty`. All
+  twelve pass, `telnet-transport` stays 23/23, unit 349 (348 pass, 1 skipped) and integration
+  3/3.
+
 ### Twenty-fifth review: the tab rides the panel, a restarted login answers itself, and a change configures itself in one go
 
 Reported as one round: the open/close button must sit on the **left edge of the side panel and move

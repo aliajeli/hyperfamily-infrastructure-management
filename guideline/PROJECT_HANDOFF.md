@@ -1563,6 +1563,84 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6aj. The switch speaks first: automatic telnet login that answers the greeting, the re-ask, and the refusal it provoked itself (1.1.8, twenty-sixth review)
+
+Reported as one round (verbatim intent): the internal Switch Terminal **cannot log in
+automatically** — the telnet connection to the Cisco switch opens, but the operator must enter the
+username and password **by hand** before the terminal is usable; the same credentials typed by hand
+work. Required process: inspect the current telnet implementation, identify why manual works and
+automatic fails, trace how credentials are retrieved and passed, and **classify the fault**
+(negotiation / prompt detection / credential handling / session state); then map ten acceptance
+tests onto the suite (username+password, password-only, no-auth, automatic enable, wrong username,
+wrong password, wrong enable secret, connection timeout, negotiation, login + sequential
+commands) and support every Cisco login shape (A username→password, B password-only, C `login:`
+wording, D direct prompt with no authentication, E `enable` after `>`).
+
+**Classification: prompt detection.** The credential path was traced end to end and is correct
+(dialog → `api.terminal.create` → `POST /terminal/sessions` → `create` → `openSsh` → `deviceInfo`
+→ `openTelnetForTerminal` → `openTelnetSession`; no fetch timeout in the theme's `request()`, no
+field dropped by the controller), negotiation was proven clean by test, and session state was
+proven correct by the integration test — so the fault was inside the handshake's *prompt
+answering*, on two device shapes the suite had never spoken to:
+
+- **The client spoke first.** `openTelnetSession` opened every connection by writing
+  `lineEnding` immediately (the line-protocol nudge). On a device that **counts an empty line at
+  a login prompt as a failed attempt**, that byte is answered `% Login invalid` — before any
+  configured credential exists to refuse — and the whole automatic login failed on the client's
+  own opening line, while a hand-typed session (which never sends such a line) walked in. Fix:
+  the nudge is a `setTimeout(1_000)` guarded by `if (settled || raw) return` (cleared in
+  `settle()`/`fail()`): silence is the signal, the device's own greeting cancels it, a
+  line-protocol server still gets its line.
+- **The re-ask was the answer the timer waited for.** The ending flip (`lineEndingByHost`,
+  `\r\n` ⇄ `\r`) only fired from `armAnswerWatch` after **2.5 s of device silence** — but a device
+  that drops a wrongly-ended line **keeps talking**: it re-asks `Username:`. The re-ask re-armed
+  the watch (`armAnswerWatch()` on every answer), so `triedAlternateEnding` never flipped; the
+  account was sent five times with the same wrong ending and `userAnswers >= 5` failed with
+  "sent five times … press Log in by hand" — correct credentials, wrong sync. Fix: the prompt
+  itself flips the ending once, data-driven — in `atUser` (re-ask = `userAnswers > 1`), the login
+  `Password:` branch (`passwordAnswers > 1`), and the enable secret branch
+  (`step === 'enable-prompt'` re-entry) — before the resend; the silence watch stays as the
+  fallback for a device that says nothing (silent-CR test unchanged).
+- **Rejection matched text that was not about a credential.** `REJECTION.test(tail)` ran before
+  the prompt branches and matched **anywhere** in the accumulated stream: a banner mentioning
+  `access denied`, or the refusal of the opening line, failed the login and blamed the stored
+  account (the refusal also fed the alternate-retry, which swapped the **enable secret** in as
+  the password and poisoned the retry). Fix: `rejected = REJECTION.test(tail) &&
+  (userAnswers > 0 || passwordAnswers > 0 || sentEnableSecret)` — a rejection counts only
+  against an answer this handshake actually sent; everything downstream (enable-scoped refusal,
+  alternate retry, restart-login) is unchanged for real credential refusals.
+- **The password had no bound.** `userAnswers >= 5` failed loudly; `passwordAnswers` was
+  unbounded, so a re-asking `Password:` rode the whole ready timeout to an unrelated "went
+  quiet". Fix: mirror bound at `passwordAnswers >= 5` → `fail('auth')` with the same
+  "press Log in by hand" message.
+- **Scenario D+E gap: a no-login shell never enabled.** The settle branch for a prompt that
+  arrived *before* credentials (`step === 'user' || 'password'`) settled immediately, so a
+  direct `Switch>` with an enable secret on file rested unprivileged and the operator typed `en`
+  by hand. Fix: that branch now runs the enable cycle first
+  (`!privileged && !sentEnable && !enableRejected && options.enableSecret && !promptIsPrivileged`)
+  → `enable` → `Password:` → secret → `Switch#`, same as any other path.
+- **The silence watch answered the wrong prompt at a slow enable.** With `lastAsked === 'enable'`
+  the watch resent `enable` — but if the secret line was the one dropped, the device is waiting
+  at `Password:` and reads `enable` as the secret (`% Bad secrets`) on a device that was merely
+  slow. Fix: when `sentEnableSecret`, the watch resends `options.enableSecret` and sets
+  `step = 'enable-prompt'`.
+
+**Tests.** `tests/telnet-autologin.test.cjs` (new): the ten acceptance scenarios mapped onto
+conversations with the mock (1 username/password + enable + exec, 2 password-only line password,
+3 no-auth device that still enables, 4 automatic enable, 5 wrong username, 6 wrong password, 7
+wrong enable secret → unprivileged with the reason, 8 connection timeout naming the silence, 9
+negotiation bytes stripped from screen/transcript/output, 10 sequential commands on one session)
+plus two diagnostics for the field shapes (11 re-asking CR-only device, 12 `rejectEmpty` device —
+the `% Login invalid` on an empty line). Mock additions: `noAuth` (greeting = banner + `Switch>`,
+no login prompts) and `rejectEmpty` (empty line at a login prompt → `% Login invalid` + prompt);
+the re-ask diagnostic (11) is an inline `node:net` fixture that must model the device's **full**
+conversation (including the enable stage when a secret is on file) or it rejects `enable` as a
+wrong password. All 12 pass.
+
+**Verification.** `npm run backend:build` exit 0; `npm run build` exit 0; unit
+**349/348 pass, 0 fail, 1 skipped** (includes `telnet-transport` **23/23**); autologin
+**12/12**; integration **3/3** (83 s).
+
 ## 6ai. The tab rides the panel, a restarted login answers itself, and a change configures itself in one go (1.1.8, twenty-fifth review)
 
 Reported as one round (verbatim intent): (1) the terminal open/close button must be on the **left

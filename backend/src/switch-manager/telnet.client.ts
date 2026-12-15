@@ -334,8 +334,17 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
               step = 'prompt';
               socket.write(passwordUsed + lineEnding);
             } else if (lastAsked === 'enable') {
-              step = 'enable-secret';
-              socket.write('enable' + lineEnding);
+              if (sentEnableSecret) {
+                // The `enable` line already arrived — the device is waiting at its
+                // `Password:` for the *secret*. Resending `enable` there would be read
+                // as the secret and refused (`% Bad secrets`) on a device that was
+                // merely slow; the answer to the prompt actually showing is the secret.
+                step = 'enable-prompt';
+                if (options.enableSecret) socket.write(options.enableSecret + lineEnding);
+              } else {
+                step = 'enable-secret';
+                socket.write('enable' + lineEnding);
+              }
             } else {
               // Nothing has been asked yet: offer the first answer with the new ending.
               step = 'password';
@@ -417,6 +426,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       if (settled) return;
       settled = true;
       if (answerTimer) clearTimeout(answerTimer);
+      if (nudgeTimer) clearTimeout(nudgeTimer);
       clearTimeout(timer);
       socket.destroy();
       /**
@@ -481,6 +491,17 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       clearTimeout(timer);
       timer = setTimeout(() => fail(new TelnetError(silentReason(), 'timeout')), readyTimeout);
     };
+    /**
+     * The opening nudge for a server that waits for one line before it says anything.
+     *
+     * Armed, not sent: a line written into a login prompt is a *login attempt*, and a device
+     * that counts attempts answers it with `% Login invalid` before any configured credential
+     * exists to refuse — which failed the whole automatic login on the client's own opening
+     * byte, while a hand-typed session (which never sent such a line) walked straight in.
+     * The nudge now goes out only while the device has said nothing at all: every switch that
+     * greets on connect never sees it, and a server that truly waits for a line still gets one.
+     */
+    let nudgeTimer: NodeJS.Timeout | undefined;
 
     const filter = telnetFilter((verb, option) => {
       const reply = telnetReply(verb, option);
@@ -529,6 +550,7 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       if (settled) return;
       settled = true;
       if (answerTimer) clearTimeout(answerTimer);
+      if (nudgeTimer) clearTimeout(nudgeTimer);
       clearTimeout(timer);
       /**
        * Whatever the device said *around* this settle and has not been answered yet — a
@@ -599,7 +621,18 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       const atPrompt = Boolean(promptMatch) && !PASSWORD_PROMPT.test(tail) && !LOGIN_PROMPT.test(tail);
       const promptIsPrivileged = Boolean(promptMatch && promptMatch[0].includes('#'));
 
-      const rejected = REJECTION.test(tail);
+      /**
+       * A rejection only counts against an answer this handshake actually sent.
+       *
+       * A banner that mentions `access denied`, or the device refusing the client's own
+       * opening line, arrive before any configured credential exists to refuse. Failing on
+       * those blamed the stored username and password for text that was never about them —
+       * the automatic login died while a hand-typed session, which answers nothing, walked
+       * straight in. Once a credential *has* been sent the device's own words are evidence
+       * and are handled exactly as before.
+       */
+      const rejected =
+        REJECTION.test(tail) && (userAnswers > 0 || passwordAnswers > 0 || sentEnableSecret);
       if (rejected) {
         clearAnswerWatch();
         /**
@@ -826,6 +859,19 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
          * stays empty — which is the honest answer there.
          */
         acceptedUsername = options.username;
+        /**
+         * The device asked for the account *again*: the line never arrived.
+         *
+         * A device that only accepts a bare CR drops a CR LF line and re-asks the same
+         * question — no error, just the prompt (its own words from the field). That re-ask
+         * is incoming data saying which ending is wrong, so the ending flips here, on the
+         * prompt itself — not on a timer that a device which keeps talking never allows
+         * to fire, which is how correct credentials used to end at "sent five times".
+         */
+        if (userAnswers > 1 && !triedAlternateEnding) {
+          triedAlternateEnding = true;
+          lineEnding = lineEnding === '\r\n' ? '\r' : '\r\n';
+        }
         socket.write(options.username + lineEnding);
         armAnswerWatch();
         return;
@@ -844,7 +890,23 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        */
       const askedPasswordOnly = step === 'user' && !askedUser;
       if (atPassword && (step === 'password' || askedPasswordOnly)) {
+        /** Mirrors the username bound: a device that re-asks for ever is not answered for ever. */
+        if (passwordAnswers >= 5) {
+          fail(
+            new TelnetError(
+              'The device kept asking for the password after it was sent five times, so the login cannot complete. ' +
+                'Open the terminal on this switch and press "Log in by hand" to type the account yourself.',
+              'auth',
+            ),
+          );
+          return;
+        }
         passwordAnswers += 1;
+        /** Asked again for the password: the line never arrived — flip the ending, once. */
+        if (passwordAnswers > 1 && !triedAlternateEnding) {
+          triedAlternateEnding = true;
+          lineEnding = lineEnding === '\r\n' ? '\r' : '\r\n';
+        }
         consumed = raw.length;
         step = 'prompt';
         socket.write(passwordUsed + lineEnding);
@@ -852,6 +914,11 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
         return;
       }
       if (atPassword && (step === 'enable-secret' || step === 'enable-prompt')) {
+        /** Asked again for the secret: the line never arrived — flip the ending, once. */
+        if (step === 'enable-prompt' && !triedAlternateEnding) {
+          triedAlternateEnding = true;
+          lineEnding = lineEnding === '\r\n' ? '\r' : '\r\n';
+        }
         consumed = raw.length;
         step = 'enable-prompt';
         sentEnableSecret = true;
@@ -870,8 +937,18 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
 
       if (step === 'user' || step === 'password') {
         // A prompt before the credentials were sent: the device opened a shell with no
-        // login (a serial box, or `line vty ... no login`). It is usable, but the
-        // stored credentials were never used — the caller can say that plainly.
+        // login (a serial box, or `line vty ... no login`). It is usable — and when a
+        // privileged secret is stored, the enable step still belongs to this handshake:
+        // a shell resting at `>` is exactly where `en` goes next, login or no login, so
+        // the same `enable` → secret → `#` cycle runs here instead of leaving the
+        // session unprivileged for the operator to type `en` into.
+        if (!privileged && !sentEnable && !enableRejected && options.enableSecret && !promptIsPrivileged) {
+          sentEnable = true;
+          step = 'enable-secret';
+          socket.write('enable' + lineEnding);
+          armAnswerWatch();
+          return;
+        }
         step = 'done';
         loggedIn = true;
         settle();
@@ -1137,8 +1214,14 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     });
     socket.on('timeout', () => fail(new TelnetError('The telnet connection timed out.', 'timeout')));
 
-    // A telnet server that speaks a line protocol waits for one line to start.
-    socket.write(lineEnding);
+    // A telnet server that speaks a line protocol waits for one line to start — but only
+    // while it has said nothing itself. See `nudgeTimer`: silence is the signal, the
+    // device's own greeting stops it, so a login prompt is never answered with an empty
+    // attempt the device would count against the stored credentials.
+    nudgeTimer = setTimeout(() => {
+      if (settled || raw) return;
+      socket.write(lineEnding);
+    }, 1_000);
   });
 
   function shellChannel(

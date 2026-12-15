@@ -50,6 +50,21 @@ function startTelnetSwitch(options = {}) {
      */
     const linePasswordOnly = options.linePasswordOnly === true;
     /**
+     * A vty with no login at all (`line vty ... no login`): the device greets with its
+     * prompt straight away and every stored credential goes unused. Reported need:
+     * Scenario D of the telnet login — the client must recognise a shell it was never
+     * asked to authenticate for, and must not wait at a prompt that never comes.
+     */
+    const noAuth = options.noAuth === true;
+    /**
+     * A build that counts an empty line at a login prompt as a failed attempt:
+     * `% Login invalid`, then the prompt again. Reported need: a client that opens the
+     * connection by writing a line of its own used to have that line counted against the
+     * stored credentials before any of them were ever sent — the automatic login failed
+     * on the client's own opening byte while a hand-typed session walked straight in.
+     */
+    const rejectEmpty = options.rejectEmpty === true;
+    /**
      * A release whose port table is called something the adapter does not list.
      *
      * Reported need: log in by hand, press one button, and have the console collect everything.
@@ -76,7 +91,7 @@ function startTelnetSwitch(options = {}) {
      * Enter. This reproduces the restart, so the re-answering is proven against the wire.
      */
     const enableFailRestartsLogin = options.enableFailRestartsLogin === true;
-    let awaitingUser = !linePasswordOnly;
+    let awaitingUser = !linePasswordOnly && !noAuth;
     let awaitingPassword = false;
     let awaitingLinePassword = linePasswordOnly;
     let awaitingEnable = false;
@@ -89,9 +104,11 @@ function startTelnetSwitch(options = {}) {
     const userPrompt = options.userPrompt ?? 'Username: ';
     const greet = () =>
       socket.write(
-        linePasswordOnly
-          ? '\r\nUser Access Verification\r\n\r\nPassword: '
-          : '\r\nUser Access Verification\r\n\r\n' + userPrompt,
+        noAuth
+          ? '\r\nWelcome to the floor switch\r\nSwitch>'
+          : linePasswordOnly
+            ? '\r\nUser Access Verification\r\n\r\nPassword: '
+            : '\r\nUser Access Verification\r\n\r\n' + userPrompt,
       );
     if (authStallMs > 0) setTimeout(greet, authStallMs);
     else greet();
@@ -133,7 +150,9 @@ function startTelnetSwitch(options = {}) {
           pending = pending.slice(terminator + length);
           if (ending !== requiredEnding) continue;
           if (candidate) handle(candidate);
-          else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
+          else if (rejectEmpty && (awaitingUser || awaitingPassword || awaitingEnable || awaitingLinePassword)) {
+            socket.write(`\r\n% Login invalid\r\n\r\n${awaitingUser ? userPrompt : 'Password: '}`);
+          } else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
             socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
           }
         }
@@ -148,8 +167,11 @@ function startTelnetSwitch(options = {}) {
         // how a client nudges a screen that is waiting.
         // Only an idle, logged-in CLI answers an empty line with its prompt. A device
         // waiting at `Password:` (login or enable) says nothing, which is exactly what
-        // makes the enable step unambiguous.
-        else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
+        // makes the enable step unambiguous. A build that *counts* the empty line
+        // (`rejectEmpty`) refuses it in its own words instead.
+        else if (rejectEmpty && (awaitingUser || awaitingPassword || awaitingEnable || awaitingLinePassword)) {
+          socket.write(`\r\n% Login invalid\r\n\r\n${awaitingUser ? userPrompt : 'Password: '}`);
+        } else if (!awaitingUser && !awaitingPassword && !awaitingEnable && !awaitingLinePassword) {
           socket.write(`\r\n${privileged ? 'Switch#' : 'Switch>'}`);
         }
         newline = pending.search(/\r\n|\n|\r/);
