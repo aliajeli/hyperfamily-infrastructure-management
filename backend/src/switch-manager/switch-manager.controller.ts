@@ -11,7 +11,7 @@ import {
 } from './switch-manager.service';
 import { TerminalService } from './terminal.service';
 
-const PROBE_FIELDS = ['refreshStats'] as const;
+const PROBE_FIELDS = ['refreshStats', 'terminalSessionId'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
 /**
  * Nothing is configurable here any more.
@@ -175,11 +175,39 @@ export class SwitchManagerController {
     return this.switches.saveCredentials(deviceId, parseInputObject(body, CREDENTIAL_FIELDS), actorOf(request).id);
   }
 
-  /** Read the device: capabilities, interfaces, VLANs and optionally counters. */
+  /**
+   * Read the device: capabilities, interfaces, VLANs and optionally counters.
+   *
+   * `terminalSessionId` makes the read run over that terminal instead of a new connection — the
+   * session the switch sidebar already opened, which is where every command to this switch is
+   * supposed to go. Over a session each command is announced onto its screen first (the same
+   * `note` the change path uses), so the sidebar shows the read as it happens. The answer keeps
+   * the terminal read's shape; both shapes carry `problem`, which is what a caller checks.
+   *
+   * Unlike the `sessions/:id/read` route this does **not** honour `closeAfterRead`: a counters
+   * collection must not close the session the operator is working in.
+   */
   @Post('switches/:deviceId/probe')
-  probe(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+  async probe(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
     const input = parseInputObject(body ?? {}, PROBE_FIELDS);
-    return this.switches.probe(deviceId, actorOf(request).id, { refreshStats: input.refreshStats === true });
+    const actor = actorOf(request);
+    const sessionId = input.terminalSessionId === undefined ? '' : String(input.terminalSessionId);
+    if (!sessionId) {
+      return this.switches.probe(deviceId, actor.id, { refreshStats: input.refreshStats === true });
+    }
+    const target = this.terminals.readTarget(sessionId, actor.id);
+    if (target.deviceId !== deviceId) {
+      throw new BadRequestException('That terminal session is connected to a different switch.');
+    }
+    return this.switches.readFromTerminal(
+      deviceId,
+      actor.id,
+      {
+        ...target,
+        note: (line: string) => this.terminals.echo(sessionId, actor.id, line),
+      },
+      { refreshStats: input.refreshStats === true },
+    );
   }
 
   /**

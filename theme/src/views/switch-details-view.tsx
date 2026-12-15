@@ -38,6 +38,7 @@ import {
   type SwitchDetail,
   type SwitchSnapshot,
   type TerminalRead,
+  type TerminalSession,
   type VlanChangeResult,
 } from '@/lib/api';
 import { describeProbe } from '@/lib/switch-privilege';
@@ -54,6 +55,7 @@ import { PortMap } from './switch-details/port-map';
 import { PortContextMenu, type ContextAction } from './switch-details/port-context-menu';
 import { ConnectionDialog, type ConnectionInput } from './switch-details/connection-dialog';
 import { MiniTerminalDialog } from './switch-details/mini-terminal-dialog';
+import { SwitchTerminalSidebar } from './switch-details/switch-terminal-sidebar';
 import { OperationDialog } from './switch-details/operation-dialog';
 import { PortDetailsDialog } from './switch-details/port-details';
 import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
@@ -170,6 +172,23 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
    * gated on the switch's own prompt.
    */
   const [commandFor, setCommandFor] = useState<{ port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
+  /**
+   * The switch's own terminal: a sidebar on the right, **closed by default**.
+   *
+   * Reported requirement: clicking a switch in Switch Manager opens a session to that switch and
+   * shows it as a terminal in a right-hand sidebar, openable and closable with one click. The
+   * session is opened with the page (and closed when the page is left) even while the sidebar is
+   * closed — the sidebar is its screen, not its owner — and because there is only one session,
+   * everything on this page that talks to the switch runs on it: the read pop-up, a port change,
+   * the counters collection, and a hand-typed line in the sidebar itself.
+   */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarSession, setSidebarSession] = useState<TerminalSession | null>(null);
+  const [sidebarError, setSidebarError] = useState('');
+  /** Bumped to open a fresh session (a retry after a failure, or after the old one ended). */
+  const [sidebarAttempt, setSidebarAttempt] = useState(0);
+  /** The session id, kept outside React state so the cleanup closes exactly what was opened. */
+  const sidebarIdRef = useRef<string | null>(null);
   const [vlanDialog, setVlanDialog] = useState<VlanDialogMode | null>(null);
   /**
    * The width the tab strip would have if nobody ever selected a port.
@@ -210,6 +229,48 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   useEffect(() => {
     void load();
   }, [load]);
+
+  /**
+   * The session behind the terminal sidebar: opened with the page, closed when the page is left.
+   *
+   * One session per switch page, opened as a *watching* one: the console performs the login and
+   * the `en` (SSH: the stored account, then `en` and the enable password; telnet: username,
+   * password, `en`, enable password) and writes every step into the transcript, so the sidebar
+   * shows how it got in the moment it is opened. Hand-typed lines then go through the deliberate
+   * one-line door (`typeLine`), which a watching session accepts.
+   *
+   * No session is opened for a switch with nothing stored to log in with: the sidebar says so and
+   * offers the connection pop-up instead of hanging on a login that cannot happen.
+   */
+  useEffect(() => {
+    if (!detail?.connection.hasPassword) return;
+    let cancelled = false;
+    setSidebarError('');
+    (async () => {
+      try {
+        const session = await api.terminal.create({ kind: 'ssh', deviceId, columns: 110, rows: 40, watch: true });
+        if (cancelled) {
+          // The page was left (or the attempt superseded) while the login was still running.
+          void api.terminal.close(session.id).catch(() => undefined);
+          return;
+        }
+        sidebarIdRef.current = session.id;
+        setSidebarSession(session);
+      } catch (cause) {
+        if (!cancelled) {
+          setSidebarError(cause instanceof Error ? cause.message : 'The switch session could not be opened.');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      const id = sidebarIdRef.current;
+      sidebarIdRef.current = null;
+      if (id) void api.terminal.close(id).catch(() => undefined);
+      setSidebarSession(null);
+    };
+    // `sidebarAttempt` is the retry door: bumping it closes whatever is open and starts again.
+  }, [deviceId, detail?.connection.hasPassword, sidebarAttempt]);
 
   useEffect(() => {
     const element = tabStripRef.current;
@@ -279,7 +340,12 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
     setBusy('counters');
     setError('');
     try {
-      const result = await api.switchManager.probe(deviceId, true);
+      /**
+       * Counters over the sidebar's session when there is one — a probe of its own would be a
+       * second connection to the switch, sending commands the sidebar never shows. The read
+       * announces every command onto the session first, so the collection is visible there too.
+       */
+      const result = await api.switchManager.probe(deviceId, true, sidebarSession?.id ?? undefined);
       const samples = await api.switchManager.statistics(deviceId, undefined, 200);
       setSnapshots(samples);
       const ports = new Set(samples.map((sample) => sample.interfaceName)).size;
@@ -898,6 +964,13 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         manual={readLogin === null && detail.connection.protocol === 'telnet' && !detail.connection.hasPassword}
         interfaces={interfaces}
         initialAction={readOpen ? null : commandFor}
+        /**
+         * The sidebar's session, so the pop-up's read and port change run on the one session this
+         * page has — the login, the `en` and every command land in the same transcript the sidebar
+         * shows. A login typed in the connection pop-up is the exception: that pop-up exists to try
+         * *those* credentials, so it keeps a session of its own.
+         */
+        sessionId={readLogin ? null : sidebarSession?.id ?? null}
         onFinished={(result) => void onReadFinished(result)}
         onChanged={() => void load()}
         onClose={() => {
@@ -923,8 +996,30 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         deviceId={deviceId}
         action={dialogAction}
         interfaces={selectedEntries.map((entry) => entry.interfaceName)}
+        // Over the sidebar's session when there is one: the selection bar's changes are commands
+        // to this switch like any other, and they belong in the same transcript.
+        terminalSessionId={sidebarSession?.id ?? undefined}
         onClose={() => setDialogAction(null)}
         onFinished={onFinished}
+      />
+
+      {/*
+        The switch's terminal, as a right sidebar — closed by default, one click to open or close.
+        It is the screen of the session this page opened; the read pop-up, the port changes and the
+        counters collection all run on that same session, so everything sent to this switch prints
+        here, in order, with the switch's answers.
+      */}
+      <SwitchTerminalSidebar
+        open={sidebarOpen}
+        onToggle={() => setSidebarOpen((value) => !value)}
+        session={sidebarSession}
+        error={sidebarError}
+        canCreate={detail.connection.hasPassword}
+        onRetry={() => setSidebarAttempt((value) => value + 1)}
+        onSetConnection={() => setConnectionOpen(true)}
+        deviceName={detail.device.name}
+        address={detail.device.ipAddress}
+        onReadFinished={onReadFinished}
       />
     </div>
   );

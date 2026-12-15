@@ -1563,6 +1563,60 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ag. The switch has a terminal sidebar, and everything goes through it (1.1.8, twenty-third review)
+
+Reported flow: clicking a switch in Switch Manager opens a session to it, shown as a terminal in a
+right-hand sidebar — **closed by default**, one click to open or close — and every command sent to
+the switch runs on that session, printed there, with a hand-typed line possible inside it.
+
+**1. The session belongs to the page.** `SwitchDetailsView` opens it with the page
+(`api.terminal.create({ kind: 'ssh', deviceId, watch: true })`, only when a password is stored) and
+closes it in the effect cleanup, keeping the id in `sidebarIdRef` so the cleanup closes exactly what
+was opened — including the race where the page is left while the login is still running
+(`cancelled` flag). `watch: true` because the console performs the login and `en` and writes every
+step into the transcript, which is what the sidebar replays. A retry (failure, or a dead session)
+bumps `sidebarAttempt`; the cleanup closes the old one first.
+
+**2. The sidebar is its screen.** `theme/src/views/switch-details/switch-terminal-sidebar.tsx`:
+closed → a slim fixed tab on the right edge (`Terminal`, vertical text); open → a fixed panel below
+the header (`top-16`, matching the `h-16` header) with the xterm screen, a prompt-state line
+(privileged `#` / user `>` / waiting, with **Send en** while at `>`), a command input + **Send**, a
+**Read device** button, and the honest states for "opening…", "opening failed" (*Try again*), and
+"no stored password" (*Set the connection*). The xterm follows the same rules as the mini terminal
+(created when the holder has a size, `paintNow` after every write, replay replaces the screen).
+
+**3. Every command runs on that session.** The dialog gained `sessionId`: with one it attaches
+(replay carries the login lines, so it prints none of its own) and never closes the session
+(`ownsSession` ref) — without one (a login typed in the connection pop-up, a hand-typed telnet
+session) it opens and closes its own, exactly as before. The selection bar's `OperationDialog` gets
+`terminalSessionId` (its prop already existed). The counters collection — the last flow with a
+connection of its own — now passes `terminalSessionId` to `probe`: the endpoint accepts it
+(`PROBE_FIELDS`), and with it the controller runs `readFromTerminal` over that session with the same
+`note` echo the change path uses, answering in the terminal read's shape (both shapes carry
+`problem`, which is all the caller checks). Unlike `sessions/:id/read` it deliberately does **not**
+honour `closeAfterRead`: collecting counters must not close the session the operator is working in.
+A session belonging to a different switch is refused (`400`) rather than sent to the wrong device.
+
+Not on that session, deliberately: VLAN create/rename/delete and the passive lookups (MAC table,
+live per-port statistics) are structured endpoints with their own verification, not terminal
+commands.
+
+**4. Hand-typed lines.** The sidebar sends one whole line per `POST sessions/:id/type`
+(`typeLine`) — the narrow door a watching session accepts — echoed into the transcript before the
+device answers; a pasted block goes line by line. The input is disabled while a read is running or
+the socket is down, and the state line says which it is.
+
+**Proof.** New block in `tests/switch-manager-http.integration.test.cjs`: a watch session on a
+telnet fixture, then `probe` with `refreshStats: true, terminalSessionId` — the response reports 2
+ports with no problem, the session's transcript contains `terminal length 0`, `show interfaces status`
+and `show interfaces Gi0/1` (announced by `note` before they were sent), the fixture's own
+`state.input` contains all three on that connection, and the same session pointed at another device
+answers `400`.
+
+Baseline: `npm test` **352 tests, 351 pass, 0 fail, 1 skipped** (349 unit + 3 HTTP); `backend:build`,
+`theme:build`, `tsc --noEmit` clean. Fixture-tested only — no hardware, and no browser automation,
+so the sidebar's rendering is covered by types and build, not by a UI test.
+
 ## 6af. The login and the enable step happen before any command (1.1.8, twenty-second review)
 
 The report was an order: SSH → account, `en`, enable password; telnet → username, password, `en`,

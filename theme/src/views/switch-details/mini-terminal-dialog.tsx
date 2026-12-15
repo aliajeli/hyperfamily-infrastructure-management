@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils';
  * It is called after every write, which is cheap (xterm coalesces refreshes into one frame) and
  * makes the invariant "what is in the buffer is on the screen" hold without relying on that race.
  */
-function paintNow(term: unknown): void {
+export function paintNow(term: unknown): void {
   const internals = term as {
     refresh?: (start: number, end: number) => void;
     rows?: number;
@@ -91,6 +91,17 @@ export type MiniTerminalProps = {
    * gated on the switch actually being at a privileged prompt.
    */
   initialAction?: { port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null;
+  /**
+   * An existing session to attach to instead of opening one of the pop-up's own.
+   *
+   * The switch page opens one session for the switch — the right-hand terminal sidebar — and every
+   * command to that switch has to run on *that* session, so the login, the `en`, the reads and the
+   * changes are one transcript. With a session id the pop-up attaches (replay included), prints no
+   * login steps of its own — the session's transcript already has them — and never closes it: the
+   * sidebar owns the session. Without one (a login typed in the connection pop-up, or a hand-typed
+   * telnet session) it opens and closes its own, exactly as before.
+   */
+  sessionId?: string | null;
   /** Called with the read's result, so the page behind the pop-up can reload. */
   onFinished: (result: TerminalRead) => void;
   /** Called after a port change finished, so the page behind the pop-up can reload. */
@@ -130,6 +141,7 @@ export function MiniTerminalDialog({
   manual,
   interfaces,
   initialAction,
+  sessionId,
   onFinished,
   onChanged,
   onClose,
@@ -140,6 +152,13 @@ export function MiniTerminalDialog({
   const socket = useRef<WebSocket | null>(null);
   const sessionIdRef = useRef<string>('');
   const secretsRef = useRef<string[]>([]);
+  /**
+   * Whether this pop-up opened the session it is using.
+   *
+   * An attached session belongs to the switch page's terminal sidebar; closing the pop-up must
+   * detach from it, never end it. A session the pop-up opened itself is still released here.
+   */
+  const ownsSession = useRef(true);
 
   const [state, setState] = useState<'idle' | 'connecting' | 'open' | 'failed' | 'closed'>('idle');
   const [error, setError] = useState('');
@@ -260,13 +279,20 @@ export function MiniTerminalDialog({
     };
   }, [open]);
 
-  /** Close a session the console opened, once it is no longer needed. */
+  /**
+   * Release the session, closing it only when this pop-up opened it.
+   *
+   * An attached session (the switch page's sidebar) is detached from, not ended: the sidebar keeps
+   * working after the pop-up closes, which is the whole point of both screens being the same
+   * session.
+   */
   const closeSession = useCallback(async () => {
     const id = sessionIdRef.current;
+    const owned = ownsSession.current;
     socket.current?.close();
     socket.current = null;
     sessionIdRef.current = '';
-    if (id) await api.terminal.close(id).catch(() => undefined);
+    if (id && owned) await api.terminal.close(id).catch(() => undefined);
   }, []);
 
   /* Open the session and attach the screen to it. */
@@ -275,53 +301,66 @@ export function MiniTerminalDialog({
     setError('');
     setResult(null);
     setPromptMode('unknown');
-    /**
-     * The steps every opening follows, said before they are done.
-     *
-     * Reported requirement, in order: over **SSH** the connection is made with the stored account
-     * and password, then `en`, then the enable password from the settings — and only after that are
-     * the commands sent. Over **telnet** the switch asks for a username (answered from the settings),
-     * then a password (also from the settings), then `en`, then the enable password. Those steps are
-     * performed by the session itself, from the device's own prompts; printing them here means the
-     * screen shows what is about to happen even if the switch stays quiet.
-     */
-    write(`\x1b[90m[${manual ? 'opening a hand-typed session' : 'connecting'} to ${deviceName}]\x1b[0m\r\n`);
-    if (!manual) {
-      const protocol = login?.protocol === 'telnet' ? 'TELNET' : 'SSH';
-      if (protocol === 'TELNET') {
-        write(`\x1b[90m[${protocol}: username from the settings, then password from the settings]\x1b[0m\r\n`);
-      } else {
-        write(`\x1b[90m[${protocol}: logged in with the stored account ${login?.username || 'from the settings'}]\x1b[0m\r\n`);
-      }
-      /** `en` always, and the enable password only when one is stored — the same rule the session follows. */
-      write(`\x1b[90m[en${login?.enableSecret ? ', then the enable password from the settings' : ' (no enable password stored)'}]\x1b[0m\r\n`);
-    }
     try {
-      const session: TerminalSession = await api.terminal.create({
-        kind: 'ssh',
-        deviceId,
-        columns: 120,
-        rows: 28,
+      if (sessionId) {
         /**
-         * `watch` because the console drives the login and the `enable` here.
+         * Attach to the session the page already opened.
          *
-         * The screen has to be told what the console did — a login performed by the transport is
-         * invisible by nature — so those lines are written into the transcript before it attaches.
+         * The sidebar's session carries its own transcript — the login, `en`, every earlier
+         * command — so the replay says all of it; the steps are not written a second time here.
+         * The pop-up is a second screen on the same session, not the owner of it.
          */
-        ...(manual ? { manual: true, watch: true } : { watch: true }),
-        ...(login
-          ? {
-              protocol: login.protocol,
-              username: login.username,
-              ...(login.password ? { password: login.password } : {}),
-              ...(login.enableSecret ? { enableSecret: login.enableSecret } : {}),
-            }
-          : {}),
-      });
-      sessionIdRef.current = session.id;
-      write(`\x1b[90m[${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}]\x1b[0m\r\n`);
+        ownsSession.current = false;
+        sessionIdRef.current = sessionId;
+      } else {
+        ownsSession.current = true;
+        /**
+         * The steps every opening follows, said before they are done.
+         *
+         * Reported requirement, in order: over **SSH** the connection is made with the stored account
+         * and password, then `en`, then the enable password from the settings — and only after that are
+         * the commands sent. Over **telnet** the switch asks for a username (answered from the settings),
+         * then a password (also from the settings), then `en`, then the enable password. Those steps are
+         * performed by the session itself, from the device's own prompts; printing them here means the
+         * screen shows what is about to happen even if the switch stays quiet.
+         */
+        write(`\x1b[90m[${manual ? 'opening a hand-typed session' : 'connecting'} to ${deviceName}]\x1b[0m\r\n`);
+        if (!manual) {
+          const protocol = login?.protocol === 'telnet' ? 'TELNET' : 'SSH';
+          if (protocol === 'TELNET') {
+            write(`\x1b[90m[${protocol}: username from the settings, then password from the settings]\x1b[0m\r\n`);
+          } else {
+            write(`\x1b[90m[${protocol}: logged in with the stored account ${login?.username || 'from the settings'}]\x1b[0m\r\n`);
+          }
+          /** `en` always, and the enable password only when one is stored — the same rule the session follows. */
+          write(`\x1b[90m[en${login?.enableSecret ? ', then the enable password from the settings' : ' (no enable password stored)'}]\x1b[0m\r\n`);
+        }
+        const session: TerminalSession = await api.terminal.create({
+          kind: 'ssh',
+          deviceId,
+          columns: 120,
+          rows: 28,
+          /**
+           * `watch` because the console drives the login and the `enable` here.
+           *
+           * The screen has to be told what the console did — a login performed by the transport is
+           * invisible by nature — so those lines are written into the transcript before it attaches.
+           */
+          ...(manual ? { manual: true, watch: true } : { watch: true }),
+          ...(login
+            ? {
+                protocol: login.protocol,
+                username: login.username,
+                ...(login.password ? { password: login.password } : {}),
+                ...(login.enableSecret ? { enableSecret: login.enableSecret } : {}),
+              }
+            : {}),
+        });
+        sessionIdRef.current = session.id;
+        write(`\x1b[90m[${session.protocol.toUpperCase()} ${session.host}${session.port ? `:${session.port}` : ''}]\x1b[0m\r\n`);
+      }
 
-      const ws = new WebSocket(api.terminal.socketUrl(session.id));
+      const ws = new WebSocket(api.terminal.socketUrl(sessionIdRef.current));
       socket.current = ws;
       ws.onopen = () => {
         setState('open');
@@ -384,7 +423,7 @@ export function MiniTerminalDialog({
       setError(message);
       write(`\x1b[31m${message}\x1b[0m\r\n`);
     }
-  }, [deviceId, deviceName, login, manual, write]);
+  }, [deviceId, deviceName, login, manual, sessionId, write]);
 
   /* One session per opening; leaving the pop-up releases it. */
   useEffect(() => {
@@ -400,9 +439,12 @@ export function MiniTerminalDialog({
       void closeSession();
     };
     // `login` is deliberately not a dependency: the pop-up is opened for one login, and a new
-    // object identity on every render would reconnect the session in a loop.
+    // object identity on every render would reconnect the session in a loop. `sessionId` is a
+    // plain string and is a real dependency: when the sidebar's session arrives a moment after
+    // the pop-up opened, the fallback session this pop-up opened is released and the screen
+    // re-attaches to the session the page owns.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, deviceId, manual]);
+  }, [open, deviceId, manual, sessionId]);
 
   useEffect(() => {
     if (!open) return;
