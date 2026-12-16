@@ -372,6 +372,155 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${openedTelnet.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
+  /* --------------- telnet: typing after the automatic login, one keystroke at a time */
+
+  /**
+   * Reported: on a telnet terminal **only one character could be typed, then the screen
+   * froze** — pressing Enter instead of the first character "made it work". SSH typed
+   * fine.
+   *
+   * The mock had hidden it: this fixture echoes every keystroke as it arrives, the way a
+   * real vty does, so the echo of the first character (`Switch#a`) is on screen before
+   * the second is typed. The old screen-judgement read that echo as "not a prompt" and
+   * dropped every following keystroke; the fix sends them to the switch. Each character
+   * here is its own input call — the way the terminal delivers a hand's keystrokes —
+   * because one call carrying the whole line would never exercise that path.
+   */
+  {
+    const typed = await startTelnetSwitch({ enableSecret: 'enable-secret', charEcho: true });
+    fixtures.push(typed);
+    const typedId = 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(typedId, branchId, 'Echoing telnet switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${typedId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: typed.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const typedSession = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: typedId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(typedSession.status, 201, JSON.stringify(typedSession.body));
+    const termsTyped = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorTyped = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+
+    // The automatic login runs to its privileged prompt; the echo of what comes next
+    // starts the moment the first key lands.
+    const loginDeadline = Date.now() + 20_000;
+    while (!typed.state.privileged && Date.now() < loginDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(typed.state.privileged, true, 'the automatic login reached enable');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    // One keystroke per call — a hand on a keyboard — Enter as its own key.
+    for (const character of 'show\r') {
+      termsTyped.input(typedSession.body.id, actorTyped.id, character);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    const typeDeadline = Date.now() + 5_000;
+    while (!typed.state.input.includes('show') && Date.now() < typeDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(
+      typed.state.input.includes('show'),
+      `every keystroke must reach the switch; the device saw ${JSON.stringify(typed.state.input)}`,
+    );
+
+    await call(`/api/v1/terminal/sessions/${typedSession.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
+  /* --------- a change the switch's own command authorization (AAA) refuses, reported */
+
+  /**
+   * Reported: a port change printed `Command authorization failed.` and
+   * `% Invalid input detected at '^' marker.` on commands that are plainly valid
+   * (`show running-config`, `configure terminal`, `interface …`, `no shutdown`) and
+   * closed with "The device did not accept the change" — pointing at the app. The wire
+   * is not at fault: a switch answers exactly this way when its command authorization
+   * does not let the account run the command. The failure has to *say that*, naming
+   * what the operator must change on the switch, instead of leaving them to hunt for a
+   * typo that does not exist.
+   */
+  {
+    const refused = await startTelnetSwitch({ enableSecret: 'enable-secret', refuseConfig: true });
+    fixtures.push(refused);
+    const refusedId = 'a6a6a6a6-a6a6-4a6a-8a6a-a6a6a6a6a6a6';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(refusedId, branchId, 'AAA-refusing switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${refusedId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'switch-pass',
+        protocol: 'telnet',
+        sshPort: refused.port,
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      },
+    });
+
+    const refusedSession = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: refusedId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(refusedSession.status, 201, JSON.stringify(refusedSession.body));
+    const refusedLogin = Date.now() + 20_000;
+    while (!refused.state.privileged && Date.now() < refusedLogin) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(refused.state.privileged, true, 'the automatic login reached enable');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    // The preview needs the device's own capabilities — the probe reads them.
+    const refusedProbe = await call(`/api/v1/switch-manager/switches/${refusedId}/probe`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: { refreshStats: false },
+    });
+    assert.equal(refusedProbe.status, 201, JSON.stringify(refusedProbe.body));
+
+    const refusedPreview = await call(`/api/v1/switch-manager/switches/${refusedId}/operations/preview`, {
+      method: 'POST',
+      cookie: authCookie,
+      body: {
+        action: 'enable',
+        interfaces: ['Gi0/2'],
+        terminalSessionId: refusedSession.body.id,
+      },
+    });
+    assert.equal(refusedPreview.status, 201, JSON.stringify(refusedPreview.body));
+
+    const refusedRun = await call(
+      `/api/v1/switch-manager/operations/${refusedPreview.body.previewId}/execute`,
+      { method: 'POST', cookie: authCookie, body: {} },
+    );
+    assert.equal(refusedRun.status, 201, JSON.stringify(refusedRun.body));
+    assert.equal(refusedRun.body.result, 'failed', JSON.stringify(refusedRun.body));
+    const refusal = refusedRun.body.details[0]?.message ?? '';
+    // The device's own words, and what they mean: the account's authorization — not a
+    // command the app got wrong — with the fix spelled out.
+    assert.match(refusal, /Invalid input detected/, refusal);
+    assert.match(refusal, /command authorization \(AAA\)/i, refusal);
+    assert.match(refusal, /command set/, refusal);
+
+    await call(`/api/v1/terminal/sessions/${refusedSession.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
+
   /* ------------------------------ telnet with a line password and no account */
 
   /**

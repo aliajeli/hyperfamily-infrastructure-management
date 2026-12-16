@@ -25,9 +25,35 @@ function startTelnetSwitch(options = {}) {
   const enableSecret = options.enableSecret ?? '';
   /** A device with the echo option off does not repeat what the client typed. */
   const echo = options.echo !== false;
+  /**
+   * A vty with line editing echoes every keystroke the moment it arrives — the line is
+   * on screen before Enter is pressed. Reported: a client that judged "am I at a prompt?"
+   * off the screen tail could type exactly one character after an automatic login, because
+   * this device's echo of that character (`Switch#a`) broke the match and the following
+   * keystrokes were dropped. The default line echo hides that; `charEcho` reproduces the
+   * real device.
+   */
+  const charEcho = options.charEcho === true;
+  /**
+   * Refuse configuration commands the way a switch with **AAA command authorization**
+   * does — reported with a port change whose commands were visibly correct: `Command
+   * authorization failed.` for some lines, `% Invalid input detected at '^' marker.`
+   * (with the command reprinted under a caret) for others, while `show interfaces
+   * status` keeps working. That mix is the device's authorization refusing the account,
+   * not a byte sent wrong.
+   */
+  const refuseConfig = options.refuseConfig === true;
   const state = {
     /** Every complete line the client sent, in order. */
     input: [],
+    /**
+     * Every raw byte the client sent, in arrival order (latin1, so nothing is lost).
+     *
+     * `input` shows the lines a parser saw; `wire` shows what actually arrived — the
+     * difference is where an invisible byte (a stray escape, a NUL, a backspace) hides
+     * when a device rejects a line that looks clean on screen.
+     */
+    wire: [],
     privileged: false,
     loggedIn: false,
     /** Set to true when the client answered `enable` with the right secret. */
@@ -128,6 +154,7 @@ function startTelnetSwitch(options = {}) {
     const endingHere = (index) => (pending[index] === '\r' && pending[index + 1] === '\n' ? '\r\n' : pending[index]);
 
     socket.on('data', (chunk) => {
+      state.wire.push(chunk.toString('latin1'));
       // Ignore negotiation replies from the client.
       let text = '';
       for (let index = 0; index < chunk.length; index += 1) {
@@ -137,6 +164,13 @@ function startTelnetSwitch(options = {}) {
           continue;
         }
         text += String.fromCharCode(byte);
+      }
+      // Line editing: each printable keystroke is echoed as it arrives (the line
+      // ending itself is echoed when the line completes, below).
+      if (echo && charEcho) {
+        for (const character of text) {
+          if (character !== '\r' && character !== '\n') socket.write(character);
+        }
       }
       pending += text;
       if (requiredEnding) {
@@ -182,7 +216,7 @@ function startTelnetSwitch(options = {}) {
       state.input.push(line);
       // A telnet server echoes the line it received, which is what makes the echo
       // usable as a delimiter for the answer that follows.
-      if (echo) socket.write(line + '\r\n');
+      if (echo) socket.write(charEcho ? '\r\n' : line + '\r\n');
       if (awaitingLinePassword) {
         if (line !== password) {
           socket.write('\r\n% Authentication failed\r\n\r\nPassword: ');
@@ -304,6 +338,15 @@ function startTelnetSwitch(options = {}) {
         socket.write('Vlan    Mac Address       Type        Ports\r\n----    -----------       --------    -----\r\n');
         socket.write('  50    001b.2f3a.4c5d    DYNAMIC     Gi0/1\r\n');
         socket.write('  50    001b.2f3a.4c5e    DYNAMIC     Gi0/2\r\n');
+        prompt();
+        return;
+      }
+      if (
+        refuseConfig &&
+        /^(terminal length 0|configure terminal|interface \S+|no shutdown|end)$/.test(line)
+      ) {
+        if (line === 'terminal length 0') socket.write('Command authorization failed.');
+        else socket.write(`${line}\r\n% Invalid input detected at '^' marker.`);
         prompt();
         return;
       }

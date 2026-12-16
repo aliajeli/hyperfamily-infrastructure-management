@@ -1563,6 +1563,71 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6ak. The telnet screen types, the switch's own refusal is named, and both port menus land in the side terminal (1.1.8, twenty-seventh review)
+
+Reported as one round (verbatim intent): the telnet connection is fixed — **do not touch it in
+any way**; SSH terminal typing works fully, but on **telnet only one character can be typed and
+then the screen freezes** (pressing Enter instead of the first character makes it work); port
+enable/disable fails on both paths — right-click: `[previewing enable on Fa0/37]`, three
+`terminal length 0`, `Command authorization failed.`, then `show running-config`,
+`configure terminal`, `interface Fa0/37`, `no shutdown`, `end` each answered
+`% Invalid input detected at '^' marker.`, closing "The device did not accept the change";
+selection bar: also `% Invalid input detected…`; for port operations **both cases must run in
+the side Terminal**; the side-terminal open/close effect is **not beautiful at all** — improve
+it.
+
+**Issue 2 — one character, then freeze (fixed in `deliver`; `telnet.client.ts` untouched).**
+The handshake settles and the screen rests at `#`; the first keystroke is written, the device's
+own **per-character echo** (`Switch#a`) then breaks the screen's prompt match, and every later
+keystroke fell into the login's note-input path — which **dropped settled input** (`noteInput`
+returned early once the login settled). One character typed, then silence; SSH never shared the
+path. Fix: in `deliver`, a settled login whose screen is not asking for an account writes
+straight to the switch (mid-handshake still hands bytes to the pump, the re-ask after a settle
+still goes to the pump, `failed`/`manual` unchanged); `noteInput` no longer drops anything — it
+buffers for `pump` only. The mock gained **`charEcho`** (per-keystroke echo + CRLF on Enter — a
+real vty's line editing; default echo unchanged so existing transcripts stand), and the new
+integration test types `show` as five separate `terms.input` calls against a settled telnet
+session: on the old code the device saw nothing after the login (verified by temporarily
+restoring the drop — the test failed with `["admin","switch-pass","enable","enable-secret"]`),
+with the fix it sees `show`.
+
+**Issue 3 — the refusal is the switch's AAA, and the app now says so.** Byte-level capture of a
+borrowed change (`state.wire`) proved the wire pure ASCII — `terminal length 0`, `show
+running-config`, `configure terminal`, `interface …`, `no shutdown`, `end`, then the verify
+command — so hunting invisible bytes was stopped. `% Invalid input detected at '^' marker.` on
+valid commands **plus** `Command authorization failed.` is the documented IOS answer when the
+account's **AAA/TACACS command set** does not include the command (or the session's privilege
+is below it); `show interfaces status` staying permitted is the asymmetry that proves it.
+`authorizationRefusal()` in `switch-manager.service.ts` now composes the execute-failure
+message: the device's own line, the AAA explanation, and the fix (extend this account's command
+set — `configure terminal`, `interface …`, `no shutdown`, `show running-config` — or use an
+account that may configure the switch). `Command authorization failed.` was added to
+`genericErrorPatterns` in `adapters.ts`, and the borrowed runner's prepare line is announced
+once (the outer note next to `runner.exec`'s own note printed `terminal length 0` three times).
+
+**Issue 4 — both menus land in the side terminal.** The divergence: the selection bar called
+`setDialogAction` directly (dialog route) while the right-click menu called `handleAction`
+(sidebar route). The selection bar's Enable/Disable/VLAN now call `handleAction` too;
+`commandFor` became `{ ports: string[]; action }` — `handleAction` passes `[menuSelection]`
+for a right-click and every selected entry for the bar — and the sidebar's form carries
+`ports[]`: a single port keeps the picker, a multi-entry selection shows "N ports selected" and
+`runChange` previews `interfaces: change.ports.filter(Boolean)` on the one `terminalSessionId`.
+The dialog stays for the non-port actions (`speed`/`duplex`/`poe`/…).
+
+**Issue 5 — the panel settles.** `<aside>` keeps one transform + visibility flip: easing
+`cubic-bezier(0.16,1,0.3,1)` over `380ms` (expo-out — the panel arrives instead of slamming),
+and the normal-flow contents are wrapped in a fade layer (`opacity` 0→1 with a short delay on
+open, out first on close) — depth without a second transform. The tab's `transition-colors`
+became `transition-[colors,box-shadow]`. `motion-reduce:transition-none` kept on both layers.
+
+**Untouched, by instruction:** `telnet.client.ts` (connection/login) — zero changes; the five
+round-34 handshake fixes stand as-is, `tests/telnet-autologin.test.cjs` 12/12 and
+`telnet-transport` 23/23 green.
+
+Baseline: `npm run test:unit` **361 tests, 360 pass, 0 fail, 1 skipped**; Switch Manager HTTP
+integration green (both new telnet regression tests included); `tsc` backend + theme,
+`theme:build` clean.
+
 ## 6aj. The switch speaks first: automatic telnet login that answers the greeting, the re-ask, and the refusal it provoked itself (1.1.8, twenty-sixth review)
 
 Reported as one round (verbatim intent): the internal Switch Terminal **cannot log in

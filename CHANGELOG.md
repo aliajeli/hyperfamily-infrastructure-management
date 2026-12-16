@@ -5,6 +5,59 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-seventh review: the telnet screen types again, the switch's own refusal is named, and both port menus land in the side terminal
+
+Reported as one round: the telnet connection is **working and must not be touched**; SSH typing
+works fully, but on **telnet only one character can be typed and then the screen freezes**
+(pressing Enter instead of the first character makes it work); enabling/disabling a port fails on
+**both** paths — the right-click transcript shows `[previewing enable on Fa0/37]`, three
+`terminal length 0` lines, `Command authorization failed.`, then `show running-config`,
+`configure terminal`, `interface Fa0/37`, `no shutdown` and `end` each answered
+`% Invalid input detected at '^' marker.`, closing with "The device did not accept the change";
+the selection bar above the port fails the same way — **port operations must run in the side
+Terminal in both cases**; and the side terminal's open/close effect "is not beautiful at all".
+
+- **The one character was the echo.** A real vty echoes each keystroke the moment it arrives, so
+  after the first character the screen reads `Switch#a` — and the terminal judged "am I at a
+  prompt?" by that screen. The echo broke the match, every following keystroke was handed to the
+  login's input path, and that path **dropped settled input on the floor**: one character typed,
+  then silence — exactly the report (SSH never shared the path). The handshake is untouched: once
+  the login has settled, anything typed at a screen that is not asking for an account now goes
+  straight to the switch, and the login's input path only ever *holds* bytes for the pump to
+  flush at the prompt. The mock gained a `charEcho` option — per-keystroke echo, the way a real
+  device has — because line-at-a-time echo had been hiding the fault; the new test types
+  `s`, `h`, `o`, `w`, Enter as five separate keystrokes and fails on the old code with the
+  device having seen nothing after the login.
+- **The refusal was the switch's own command authorization — and the app now says so.** The wire
+  was captured byte for byte during a borrowed change: pure ASCII, exactly the previewed
+  commands. `% Invalid input detected at '^' marker.` on commands that are plainly valid, mixed
+  with `Command authorization failed.`, is how a switch answers when the account's AAA/TACACS
+  command set does not include the command (or the session's privilege is below it) — published
+  Cisco transcripts show this asymmetry with a `#` prompt. The failure message now names the
+  device's own words, explains that the account's **command authorization (AAA)** refused the
+  command, and says what to do: extend the command set for this account — `configure
+  terminal`, `interface …`, `no shutdown`, `show running-config` — or run the change with an
+  account that may configure the switch. `Command authorization failed.` was also added to the
+  adapters' generic error patterns (it reads like a plain sentence, so probes used to believe
+  a refused command had succeeded), and the prepare line is announced once instead of three
+  times.
+- **Both menus land in the side terminal.** The selection bar's Enable/Disable/VLAN used to open
+  the operation dialog — a different route than the right-click menu, which opens the side
+  terminal's form. Both now go through the same path: the sidebar opens with the action
+  preloaded, its **Send** still gated on the switch's own privileged prompt, and the commands
+  print on the session the page is already holding. The form carries the whole selection — a
+  single right-clicked port stays a port picker, a multi-port selection shows as one entry and
+  changes every port it names, in one preview, on the one screen.
+- **The panel settles instead of slamming.** The open/close keeps its single transform (and the
+  tab that rides it), but now eases out over a slightly longer beat — expo-out, so the panel
+  *arrives* at its edge — while the contents fade in behind the leading edge and out first on
+  the way back, which is what gives the movement its depth. Motion-reduce still switches the
+  whole thing off.
+
+Baseline: `npm run test:unit` **361 tests, 360 pass, 0 fail, 1 skipped**; Switch Manager HTTP
+integration green (including the two new telnet regression tests); `tsc` backend + theme and
+`theme:build` clean.
+
 ### Twenty-sixth review: the switch speaks first, the re-ask is the answer, and a no-login shell still enables
 
 Reported as one round: the internal Switch Terminal **cannot log in automatically** — the telnet

@@ -902,11 +902,13 @@ export class TerminalService implements OnModuleInit {
       /**
        * While the login is unfinished the typed bytes wait for the prompt instead of going
        * straight out: a line written before `Username:` arrives is read by the device as a
-       * command. Once the login is finished or has failed, the keystrokes are not buffered at
-       * all — the caller writes them to the channel, because the screen is a plain telnet
-       * client by then.
+       * command. The caller only hands bytes here while the handshake is still running, or
+       * when the device is asking for the account again after a settle — both are the
+       * pump's to hold, to flush at the prompt, or to answer live at `Username:`. (This
+       * path used to *drop* settled input, and `deliver` used to route settled keystrokes
+       * here whenever the echo of the previous one broke the prompt match — together they
+       * froze a telnet screen after a single character.)
        */
-      if (telnet.loginSettled?.() || telnet.loginFailure?.()) return;
       bridge.pendingWire = (bridge.pendingWire ?? '') + data.slice(0, 4096);
       /** The prompt is usually already on screen, so a complete line goes out at once. */
       pump();
@@ -1305,10 +1307,18 @@ export class TerminalService implements OnModuleInit {
        *    which is what makes a device that refused the stored password usable by hand;
        *  - the device rests at `#`/`>` — the login is over, whatever the handshake believes:
        *    the line goes straight to the switch, and the first one records that it is done;
-       *  - anything else — mid-handshake, or the device asking for the account again after a
-       *    settled login — the handshake owns these bytes: the pump holds them (live while the
-       *    account is being typed, otherwise until the device reaches its prompt), so a line
-       *    typed during a login lands at the prompt instead of in the middle of the exchange.
+       *  - the handshake is settled and the screen is not asking for an account — the login
+       *    is over too, and the bytes go straight to the switch. The echo of what was just
+       *    typed (`Switch#a`) is not a prompt, so this must not be judged by the prompt
+       *    match alone: reported, only *one* character could be typed after an automatic
+       *    telnet login, because the echo of the first broke the match and every following
+       *    keystroke fell into the note-input path, which dropped settled input. A device
+       *    asking for the account again after a settle is the exception — that prompt is
+       *    the keyboard's to answer, and the bytes are handed to the pump;
+       *  - anything else — mid-handshake — the handshake owns these bytes: the pump holds
+       *    them (live while the account is being typed, otherwise until the device reaches
+       *    its prompt), so a line typed during a login lands at the prompt instead of in
+       *    the middle of the exchange.
        */
       if (failed) {
         runtime.channel?.write(data);
@@ -1320,6 +1330,10 @@ export class TerminalService implements OnModuleInit {
           login.done = true;
           login.username = login.session.loginUsername ?? login.username;
         }
+        runtime.channel?.write(data);
+        return;
+      }
+      if (settled && !atLogin) {
         runtime.channel?.write(data);
         return;
       }
