@@ -178,14 +178,18 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const [dialogAction, setDialogAction] = useState<ContextAction | null>(null);
   /**
-   * A port change opened from the right-click menu: the sidebar's form, Send afterwards.
+   * A port change opened from the right-click menu **or the selection bar**: the sidebar's
+   * form, Send afterwards.
    *
    * Reported requirement: right-clicking a port to send a command has to bring the terminal up,
    * log in, run `en`, and only then — on an explicit **Send** — do the thing. The sidebar opens
    * with the port and the action already chosen, and its Send button is gated on the switch's own
-   * prompt; the commands print on the session the page is already holding.
+   * prompt; the commands print on the session the page is already holding. Reported again: the
+   * selection bar's Enable/Disable/VLAN used to open a dialog that could run on a session of its
+   * own — *both* routes now land in the side terminal, so every port operation is on the one
+   * screen, with every port the selection carries.
    */
-  const [commandFor, setCommandFor] = useState<{ port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
+  const [commandFor, setCommandFor] = useState<{ ports: string[]; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
   /**
    * The switch's own terminal: a sidebar on the right, **closed by default**.
    *
@@ -518,19 +522,24 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
      * step; the write still runs over that session, never a new connection.
      */
     if (action === 'enable' || action === 'disable' || action === 'description' || action === 'vlan') {
-      const port = menuSelection ?? selectedEntries[0]?.interfaceName ?? '';
+      /**
+       * The right-clicked port when there is one, otherwise the whole selection — the
+       * selection bar's Enable/Disable/VLAN arrives here too, and every port it carries
+       * goes to the sidebar's form so the change runs on the one session, on screen.
+       */
+      const ports = menuSelection ? [menuSelection] : selectedEntries.map((entry) => entry.interfaceName);
       setMenuSelection(null);
-      if (!port) {
+      if (!ports.length || !ports[0]) {
         setConnectionOpen(false);
-        setError('Choose a port first: the terminal sends the command for one port.');
+        setError('Choose a port first: the terminal sends the command for the selected port(s).');
         return;
       }
       /**
-       * The change happens in the sidebar terminal: its form opens preloaded with this port and
-       * this action, the switch's own prompt gates *Send*, and the commands print on the session
-       * the page is already holding.
+       * The change happens in the sidebar terminal: its form opens preloaded with these ports
+       * and this action, the switch's own prompt gates *Send*, and the commands print on the
+       * session the page is already holding.
        */
-      setCommandFor({ port, action });
+      setCommandFor({ ports, action });
       setSidebarOpen(true);
       return;
     }
@@ -769,13 +778,16 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                   </span>
                 </span>
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <Button size="xs" variant="outline" onClick={() => setDialogAction('enable')} disabled={!capabilities.portEnable}>
+                  {/* Port operations go through the side terminal — the same route the
+                      right-click menu takes — so the commands are on the screen the
+                      operator is watching, never on a session of their own. */}
+                  <Button size="xs" variant="outline" onClick={() => handleAction('enable')} disabled={!capabilities.portEnable}>
                     Enable
                   </Button>
-                  <Button size="xs" variant="outline" onClick={() => setDialogAction('disable')} disabled={!capabilities.portDisable}>
+                  <Button size="xs" variant="outline" onClick={() => handleAction('disable')} disabled={!capabilities.portDisable}>
                     Disable
                   </Button>
-                  <Button size="xs" variant="outline" onClick={() => setDialogAction('vlan')} disabled={!capabilities.vlans}>
+                  <Button size="xs" variant="outline" onClick={() => handleAction('vlan')} disabled={!capabilities.vlans}>
                     VLAN
                   </Button>
                   <Button size="xs" variant="ghost" onClick={() => setSelection(clearSelection())}>

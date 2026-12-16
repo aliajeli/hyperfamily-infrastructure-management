@@ -417,6 +417,39 @@ const groupPorts = (interfaces: { operStatus: string; adminStatus: string; poeSu
 };
 
 /**
+ * A device's own words when its **command authorization** (AAA / TACACS) refuses the
+ * account — not when a line was malformed.
+ *
+ * Reported: a port change failed with `% Invalid input detected at '^' marker.` on
+ * commands that are plainly valid (`show running-config`, `configure terminal`,
+ * `interface …`, `no shutdown`), while `Command authorization failed.` answered others —
+ * the wire carried exactly the previewed commands (proven byte for byte), and this is
+ * how a switch answers when the command set for the account does not include the
+ * command, or the session's privilege is below it. The message has to say that: the raw
+ * `% Invalid input` reads like the app sent a broken command, and the operator then
+ * hunts for a typo that does not exist.
+ *
+ * Returns the explanation to append, or `null` when the output is an ordinary failure.
+ */
+function authorizationRefusal(text: string): string | null {
+  const marker = /Command authorization failed|% Authorization failed|% Invalid input detected/i;
+  if (!marker.test(text)) return null;
+  const line = text
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) => marker.test(entry));
+  return (
+    `The switch refused it with "${(line ?? '').slice(0, 160)}" — that is the device's own ` +
+    'command authorization (AAA) answering, not a wrong line: a switch prints exactly this when ' +
+    'the TACACS/ACS command set for this account does not include the command, or the ' +
+    "session's privilege is below it. The commands were sent as previewed. Add them to this " +
+    'account’s command set — `configure terminal`, `interface …`, `no shutdown`, ' +
+    '`show running-config` — or run the change with an account that may configure the ' +
+    'switch, then try again.'
+  );
+}
+
+/**
  * Switch Manager.
  *
  * The inventory stays in `devices`; this service adds the device's own view of
@@ -2958,7 +2991,7 @@ export class SwitchManagerService {
       try {
         const adapter = adapterFor(entry.adapter);
         for (const command of adapter.prepareCommands) {
-          entry.note?.(command);
+          /** No note here: the runner below announces the line itself — one print, not two. */
           await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
         }
 
@@ -3047,7 +3080,9 @@ export class SwitchManagerService {
           details.push({
             interfaceName,
             status: success ? 'succeeded' : 'failed',
-            message: success ? 'Verified on the device.' : rejected,
+            message: success
+              ? 'Verified on the device.'
+              : authorizationRefusal(`${transcript.join('\n')}\n${rejected}`) ?? rejected,
             output: transcript.join('\n').trim().slice(0, 4000),
             verified,
           });

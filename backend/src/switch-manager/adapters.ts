@@ -261,6 +261,13 @@ const genericErrorPatterns = [
   /%\s*(invalid|incomplete|ambiguous|unknown|error|unrecognized)/i,
   /^\s*(error|failure|invalid|syntax error|bad command|command not found)/im,
   /error:\s/i,
+  /**
+   * The device's command authorization (AAA) refused the account — the line never ran.
+   * It reads like a plain sentence, so the patterns above miss it, and a probe that
+   * believed it succeeded would report a switch as readable when every command was
+   * refused.
+   */
+  /command authorization failed/i,
 ];
 
 /* -------------------------------------------------------------- MAC addresses */

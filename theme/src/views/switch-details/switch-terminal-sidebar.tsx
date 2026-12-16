@@ -102,8 +102,9 @@ export type SwitchTerminalSidebarProps = {
   onReadFinished: (result: TerminalRead) => void;
   /** Bumped by the page's *Read device* buttons: read over this session, whatever is on screen. */
   readRequest: number;
-  /** The change the page was asked for (a right-click on a port), preloaded into the form. */
-  initialAction?: { port: string; action: 'enable' | 'disable' | 'description' | 'vlan' } | null;
+  /** The change the page was asked for (a right-click on a port, or the selection bar's
+   * action over every selected port), preloaded into the form. */
+  initialAction?: { ports: string[]; action: 'enable' | 'disable' | 'description' | 'vlan' } | null;
   /** A port change finished: the page behind reloads. */
   onChanged?: () => void;
 };
@@ -143,11 +144,17 @@ export function SwitchTerminalSidebar({
   const [screen, setScreen] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [promptMode, setPromptMode] = useState<'unknown' | 'enabled' | 'user'>('unknown');
   const [reading, setReading] = useState(false);
-  /** The port change form, preloaded from a right-click and dismissible here. */
-  const [change, setChange] = useState<{ port: string; action: (typeof PORT_ACTIONS)[number]['value'] } | null>(null);
+  /** The port change form, preloaded from a right-click or the selection bar, dismissible here. */
+  const [change, setChange] = useState<{ ports: string[]; action: (typeof PORT_ACTIONS)[number]['value'] } | null>(null);
   const [changeValue, setChangeValue] = useState('');
   const [changing, setChanging] = useState(false);
   const [changeMessage, setChangeMessage] = useState('');
+  /** What the form calls the port(s) under change: one name, or the count. */
+  const changeLabel = change
+    ? change.ports.length === 1
+      ? change.ports[0]
+      : `${change.ports.length} ports`
+    : '';
   /** A read the page asked for before the screen was ready. */
   const readHandled = useRef(0);
   const [readQueued, setReadQueued] = useState(false);
@@ -164,10 +171,10 @@ export function SwitchTerminalSidebar({
   const widthRef = useRef(width);
   widthRef.current = width;
 
-  /** The form follows the page: a new right-click replaces whatever was shown. */
+  /** The form follows the page: a new right-click or selection-bar action replaces whatever was shown. */
   useEffect(() => {
     if (initialAction) {
-      setChange({ port: initialAction.port, action: initialAction.action });
+      setChange({ ports: initialAction.ports, action: initialAction.action });
       setChangeValue('');
       setChangeMessage('');
     }
@@ -546,15 +553,15 @@ export function SwitchTerminalSidebar({
    * privileged prompt, which is what the status line reports.
    */
   const runChange = async () => {
-    if (!session || !change?.port) return;
+    if (!session || !change || !change.ports.some(Boolean)) return;
     setChanging(true);
     setChangeMessage('');
     try {
       const needsValue = change.action === 'description' || change.action === 'vlan';
-      write(`\r\n\x1b[90m[previewing ${change.action} on ${change.port}]\x1b[0m\r\n`);
+      write(`\r\n\x1b[90m[previewing ${change.action} on ${changeLabel}]\x1b[0m\r\n`);
       const preview = await api.switchManager.preview(session.deviceId ?? '', {
         action: change.action,
-        interfaces: [change.port],
+        interfaces: change.ports.filter(Boolean),
         ...(needsValue ? { value: change.action === 'vlan' ? Number(changeValue) : changeValue } : {}),
         terminalSessionId: session.id,
       });
@@ -567,7 +574,7 @@ export function SwitchTerminalSidebar({
       const failed = done.details.filter((detail) => detail.status !== 'succeeded');
       const line = failed.length
         ? `The device did not accept the change: ${failed.map((detail) => detail.message).join(' ')}`
-        : `${change.port}: ${done.details.map((detail) => detail.verified || detail.status).join(', ') || done.result}.`;
+        : `${changeLabel}: ${done.details.map((detail) => detail.verified || detail.status).join(', ') || done.result}.`;
       setChangeMessage(line);
       write(`\x1b[${failed.length ? '31' : '32'}m${line}\x1b[0m\r\n`);
       if (!failed.length) onChanged?.();
@@ -597,7 +604,12 @@ export function SwitchTerminalSidebar({
       style={{ width, maxWidth: 'calc(100vw - 1rem)' }}
       className={cn(
         'fixed bottom-0 right-0 top-16 z-40 flex flex-col border-l border-border bg-background shadow-2xl',
-        'transition-[transform,visibility] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none',
+        /**
+         * One transform, one visibility flip — expo-out over a slightly longer beat, so the
+         * panel *settles* at its edge instead of slamming into place. The contents fade on
+         * their own layer (below), which is what gives the movement its depth.
+         */
+        'transition-[transform,visibility] duration-[380ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
         open ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none',
       )}
     >
@@ -609,7 +621,7 @@ export function SwitchTerminalSidebar({
           title={`${open ? 'Close' : 'Open'} the terminal — ${deviceName}`}
           className={cn(
             'absolute left-0 top-1/2 z-50 flex -translate-x-full -translate-y-1/2 flex-col items-center gap-2',
-            'rounded-l-lg border border-r-0 px-1.5 py-3 shadow-lg transition-colors',
+            'rounded-l-lg border border-r-0 px-1.5 py-3 shadow-lg transition-[colors,box-shadow] duration-300',
             open
               ? 'border-primary/50 bg-primary/10 text-primary'
               : 'border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground',
@@ -632,253 +644,274 @@ export function SwitchTerminalSidebar({
           />
 
           {/* ---------------------------------------------------------- header */}
-          <header className="flex shrink-0 items-center gap-2.5 border-b border-border bg-muted/30 py-2.5 pl-3">
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
-              <IconTerminal2 className="size-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-semibold leading-tight">{deviceName}</p>
-              <p className="truncate font-mono text-[10px] text-muted-foreground">
-                {session
-                  ? `${session.protocol.toUpperCase()} · ${session.host}${session.port ? `:${session.port}` : ''}`
-                  : address}
-              </p>
-            </div>
-            <span
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px]',
-                screen === 'open'
-                  ? 'border-success/40 bg-success/10 text-success'
-                  : screen === 'connecting'
-                    ? 'border-warning/40 bg-warning/10 text-warning'
-                    : 'border-border bg-secondary text-muted-foreground',
-              )}
-            >
+          {/* The contents fade in behind the sliding edge instead of arriving flat
+              with it, and fade out first on the way back: the transform alone read
+              as a slab sliding, this gives the open/close some depth. */}
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col transition-opacity motion-reduce:transition-none',
+              open ? 'opacity-100 delay-150 duration-300' : 'opacity-0 delay-0 duration-200',
+            )}
+          >
+            <header className="flex shrink-0 items-center gap-2.5 border-b border-border bg-muted/30 py-2.5 pl-3">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
+                <IconTerminal2 className="size-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold leading-tight">{deviceName}</p>
+                <p className="truncate font-mono text-[10px] text-muted-foreground">
+                  {session
+                    ? `${session.protocol.toUpperCase()} · ${session.host}${session.port ? `:${session.port}` : ''}`
+                    : address}
+                </p>
+              </div>
               <span
                 className={cn(
-                  'size-1.5 rounded-full',
-                  screen === 'open' ? 'bg-success' : screen === 'connecting' ? 'animate-pulse bg-warning' : 'bg-muted-foreground',
+                  'flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px]',
+                  screen === 'open'
+                    ? 'border-success/40 bg-success/10 text-success'
+                    : screen === 'connecting'
+                      ? 'border-warning/40 bg-warning/10 text-warning'
+                      : 'border-border bg-secondary text-muted-foreground',
                 )}
-              />
-              {!session ? (error ? 'failed' : 'opening…') : screen === 'open' ? 'connected' : screen === 'connecting' ? 'connecting…' : 'closed'}
-            </span>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => void runRead()}
-              disabled={reading || !session || screen !== 'open'}
-              title="Read the switch over this session"
-            >
-              {reading ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconPlugConnected className="size-3.5" />}
-              {reading ? 'Reading…' : 'Read'}
-            </Button>
-            {session && screen !== 'open' && (
-              <Button size="xs" variant="ghost" onClick={onRetry} title="Open a fresh session">
-                <IconRefresh className="size-3.5" />
-              </Button>
-            )}
-          </header>
-
-          {!session ? (
-            /* ------------------------------------------- no session (yet) */
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              {error ? (
-                <>
-                  <IconAlertTriangle className="size-6 text-error" />
-                  <p className="max-w-xs text-[11px] text-error">{error}</p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {canCreate && (
-                      <Button size="sm" variant="outline" onClick={onRetry}>
-                        <IconRefresh className="size-4" /> Try again
-                      </Button>
-                    )}
-                    {manualAvailable && onLogInByHand && (
-                      <Button size="sm" variant="outline" onClick={onLogInByHand}>
-                        <IconTerminal2 className="size-4" /> Log in by hand
-                      </Button>
-                    )}
-                  </div>
-                </>
-              ) : canCreate ? (
-                <>
-                  <IconLoader2 className="size-5 animate-spin text-primary" />
-                  <p className="text-[11px] text-muted-foreground">Opening a session to this switch…</p>
-                </>
-              ) : (
-                <>
-                  <IconAlertTriangle className="size-6 text-warning" />
-                  <p className="max-w-xs text-[11px] text-muted-foreground">
-                    This switch has no stored password, so no automatic session can be opened. Type the connection once —
-                    or log in by hand right here.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {onSetConnection && (
-                      <Button size="sm" variant="outline" onClick={onSetConnection}>
-                        Set the connection
-                      </Button>
-                    )}
-                    {manualAvailable && onLogInByHand && (
-                      <Button size="sm" onClick={onLogInByHand}>
-                        <IconTerminal2 className="size-4" /> Log in by hand
-                      </Button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <>
-              {/* ------------------------------------------------------ screen */}
-              <div className="relative min-h-0 flex-1 overflow-hidden border-b border-border bg-[#0b1120] shadow-inner">
-                <div ref={holder} className="absolute inset-0 p-2" />
-              </div>
-
-              {/* --------------------------------------------- change a port */}
-              {change && (
-                <div className="shrink-0 border-b border-border bg-muted/20 px-3 py-2">
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      Change · {change.port || 'choose a port'}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setChange(null)}
-                      aria-label="Dismiss the change form"
-                      className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                    >
-                      <IconX className="size-3.5" />
-                    </button>
-                  </div>
-                  <p
-                    className={cn(
-                      'mb-1.5 flex items-center gap-1.5 rounded px-1.5 py-1 text-[10px]',
-                      promptMode === 'enabled' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning',
-                    )}
-                  >
-                    {promptMode === 'enabled' ? (
-                      <>The switch is at a privileged prompt — Send will run this change.</>
-                    ) : promptMode === 'user' ? (
-                      <>
-                        The switch is at the user prompt (&gt;) — send <span className="font-mono">en</span> first.
-                        <Button size="xs" variant="outline" className="h-5 text-[9px]" onClick={sendEnable}>
-                          Send en
-                        </Button>
-                      </>
-                    ) : screen !== 'open' ? (
-                      <>Connecting to the switch…</>
-                    ) : (
-                      <>Waiting for the switch to answer at a privileged prompt (#).</>
-                    )}
-                  </p>
-                  <div className="flex flex-wrap items-end gap-1">
-                    <div className="flex flex-col gap-1">
-                      <label htmlFor="sidebar-change-port" className="text-[10px] text-muted-foreground">Port</label>
-                      <select
-                        id="sidebar-change-port"
-                        value={change.port}
-                        onChange={(event) => setChange((current) => (current ? { ...current, port: event.target.value } : current))}
-                        className="h-7 rounded border border-border bg-input px-1 font-mono text-[11px]"
-                      >
-                        <option value="">choose a port…</option>
-                        {interfaces.map((entry) => (
-                          <option key={entry.id} value={entry.interfaceName}>
-                            {entry.interfaceName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <label htmlFor="sidebar-change-action" className="text-[10px] text-muted-foreground">Change</label>
-                      <select
-                        id="sidebar-change-action"
-                        value={change.action}
-                        onChange={(event) =>
-                          setChange((current) =>
-                            current ? { ...current, action: event.target.value as (typeof PORT_ACTIONS)[number]['value'] } : current,
-                          )
-                        }
-                        className="h-7 rounded border border-border bg-input px-1 text-[11px]"
-                      >
-                        {PORT_ACTIONS.map((entry) => (
-                          <option key={entry.value} value={entry.value}>
-                            {entry.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {(change.action === 'description' || change.action === 'vlan') && (
-                      <div className="flex flex-col gap-1">
-                        <label htmlFor="sidebar-change-value" className="text-[10px] text-muted-foreground">
-                          {change.action === 'vlan' ? 'VLAN id' : 'Description'}
-                        </label>
-                        <input
-                          id="sidebar-change-value"
-                          value={changeValue}
-                          onChange={(event) => setChangeValue(event.target.value)}
-                          placeholder={change.action === 'vlan' ? '10' : 'Front door'}
-                          className="h-7 w-32 rounded border border-border bg-input px-1 font-mono text-[11px]"
-                        />
-                      </div>
-                    )}
-                    <Button
-                      size="xs"
-                      className="h-7"
-                      /**
-                       * Send, and nothing before it: the switch's own prompt is the gate.
-                       * Everything above is a preview; this button is the only thing that writes.
-                       */
-                      disabled={changing || !change.port || screen !== 'open' || promptMode !== 'enabled'}
-                      onClick={() => void runChange()}
-                      title={promptMode === 'enabled' ? 'Run this change on the session above' : 'Wait for a privileged prompt (#) first'}
-                    >
-                      {changing ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconPlugConnected className="size-3.5" />} Send
-                    </Button>
-                  </div>
-                  {changeMessage && <p className="mt-1 text-[10px] text-muted-foreground">{changeMessage}</p>}
-                </div>
-              )}
-
-              {/* ------------------------------------------------ status line */}
-              <div className="flex shrink-0 flex-wrap items-center gap-2 bg-muted/30 px-3 py-1.5 text-[10px]">
+              >
                 <span
                   className={cn(
-                    'rounded-full border px-2 py-0.5',
-                    promptMode === 'enabled'
-                      ? 'border-success/40 bg-success/10 text-success'
-                      : promptMode === 'user'
-                        ? 'border-warning/40 bg-warning/10 text-warning'
-                        : 'border-border bg-secondary text-muted-foreground',
+                    'size-1.5 rounded-full',
+                    screen === 'open' ? 'bg-success' : screen === 'connecting' ? 'animate-pulse bg-warning' : 'bg-muted-foreground',
                   )}
-                >
-                  {screen !== 'open'
-                    ? 'not connected'
-                    : promptMode === 'enabled'
-                      ? 'privileged (#)'
-                      : promptMode === 'user'
-                        ? 'user prompt (>)'
-                        : 'waiting for the prompt'}
-                </span>
-                {screen === 'open' && promptMode === 'user' && (
-                  <Button size="xs" variant="outline" className="h-5 text-[9px]" onClick={sendEnable}>
-                    Send en
-                  </Button>
+                />
+                {!session ? (error ? 'failed' : 'opening…') : screen === 'open' ? 'connected' : screen === 'connecting' ? 'connecting…' : 'closed'}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void runRead()}
+                disabled={reading || !session || screen !== 'open'}
+                title="Read the switch over this session"
+              >
+                {reading ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconPlugConnected className="size-3.5" />}
+                {reading ? 'Reading…' : 'Read'}
+              </Button>
+              {session && screen !== 'open' && (
+                <Button size="xs" variant="ghost" onClick={onRetry} title="Open a fresh session">
+                  <IconRefresh className="size-3.5" />
+                </Button>
+              )}
+            </header>
+
+            {!session ? (
+              /* ------------------------------------------- no session (yet) */
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                {error ? (
+                  <>
+                    <IconAlertTriangle className="size-6 text-error" />
+                    <p className="max-w-xs text-[11px] text-error">{error}</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {canCreate && (
+                        <Button size="sm" variant="outline" onClick={onRetry}>
+                          <IconRefresh className="size-4" /> Try again
+                        </Button>
+                      )}
+                      {manualAvailable && onLogInByHand && (
+                        <Button size="sm" variant="outline" onClick={onLogInByHand}>
+                          <IconTerminal2 className="size-4" /> Log in by hand
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                ) : canCreate ? (
+                  <>
+                    <IconLoader2 className="size-5 animate-spin text-primary" />
+                    <p className="text-[11px] text-muted-foreground">Opening a session to this switch…</p>
+                  </>
+                ) : (
+                  <>
+                    <IconAlertTriangle className="size-6 text-warning" />
+                    <p className="max-w-xs text-[11px] text-muted-foreground">
+                      This switch has no stored password, so no automatic session can be opened. Type the connection once —
+                      or log in by hand right here.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {onSetConnection && (
+                        <Button size="sm" variant="outline" onClick={onSetConnection}>
+                          Set the connection
+                        </Button>
+                      )}
+                      {manualAvailable && onLogInByHand && (
+                        <Button size="sm" onClick={onLogInByHand}>
+                          <IconTerminal2 className="size-4" /> Log in by hand
+                        </Button>
+                      )}
+                    </div>
+                  </>
                 )}
-                <span className="text-muted-foreground">
-                  {screen === 'open' ? 'Type in the terminal · Enter sends · ↑↓ history' : 'The session is not connected'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    terminal.current?.scrollToBottom();
-                  }}
-                  title="Jump to the latest line"
-                  className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"
-                >
-                  <IconArrowDown className="size-3.5" />
-                </button>
               </div>
-            </>
-          )}
+            ) : (
+              <>
+                {/* ------------------------------------------------------ screen */}
+                <div className="relative min-h-0 flex-1 overflow-hidden border-b border-border bg-[#0b1120] shadow-inner">
+                  <div ref={holder} className="absolute inset-0 p-2" />
+                </div>
+
+                {/* --------------------------------------------- change a port */}
+                {change && (
+                  <div className="shrink-0 border-b border-border bg-muted/20 px-3 py-2">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Change · {changeLabel || 'choose a port'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setChange(null)}
+                        aria-label="Dismiss the change form"
+                        className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                      >
+                        <IconX className="size-3.5" />
+                      </button>
+                    </div>
+                    <p
+                      className={cn(
+                        'mb-1.5 flex items-center gap-1.5 rounded px-1.5 py-1 text-[10px]',
+                        promptMode === 'enabled' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning',
+                      )}
+                    >
+                      {promptMode === 'enabled' ? (
+                        <>The switch is at a privileged prompt — Send will run this change.</>
+                      ) : promptMode === 'user' ? (
+                        <>
+                          The switch is at the user prompt (&gt;) — send <span className="font-mono">en</span> first.
+                          <Button size="xs" variant="outline" className="h-5 text-[9px]" onClick={sendEnable}>
+                            Send en
+                          </Button>
+                        </>
+                      ) : screen !== 'open' ? (
+                        <>Connecting to the switch…</>
+                      ) : (
+                        <>Waiting for the switch to answer at a privileged prompt (#).</>
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-end gap-1">
+                      {change.ports.length > 1 ? (
+                        /* A selection of ports travels as a whole: the form says so rather than
+                           silently narrowing the change to the first name in the list. */
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[10px] text-muted-foreground">Ports</span>
+                          <span className="flex h-7 items-center rounded border border-border bg-input px-2 font-mono text-[11px]">
+                            {change.ports.length} ports selected
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          <label htmlFor="sidebar-change-port" className="text-[10px] text-muted-foreground">Port</label>
+                          <select
+                            id="sidebar-change-port"
+                            value={change.ports[0] ?? ''}
+                            onChange={(event) => setChange((current) => (current ? { ...current, ports: [event.target.value] } : current))}
+                            className="h-7 rounded border border-border bg-input px-1 font-mono text-[11px]"
+                          >
+                            <option value="">choose a port…</option>
+                            {interfaces.map((entry) => (
+                              <option key={entry.id} value={entry.interfaceName}>
+                                {entry.interfaceName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="sidebar-change-action" className="text-[10px] text-muted-foreground">Change</label>
+                        <select
+                          id="sidebar-change-action"
+                          value={change.action}
+                          onChange={(event) =>
+                            setChange((current) =>
+                              current ? { ...current, action: event.target.value as (typeof PORT_ACTIONS)[number]['value'] } : current,
+                            )
+                          }
+                          className="h-7 rounded border border-border bg-input px-1 text-[11px]"
+                        >
+                          {PORT_ACTIONS.map((entry) => (
+                            <option key={entry.value} value={entry.value}>
+                              {entry.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {(change.action === 'description' || change.action === 'vlan') && (
+                        <div className="flex flex-col gap-1">
+                          <label htmlFor="sidebar-change-value" className="text-[10px] text-muted-foreground">
+                            {change.action === 'vlan' ? 'VLAN id' : 'Description'}
+                          </label>
+                          <input
+                            id="sidebar-change-value"
+                            value={changeValue}
+                            onChange={(event) => setChangeValue(event.target.value)}
+                            placeholder={change.action === 'vlan' ? '10' : 'Front door'}
+                            className="h-7 w-32 rounded border border-border bg-input px-1 font-mono text-[11px]"
+                          />
+                        </div>
+                      )}
+                      <Button
+                        size="xs"
+                        className="h-7"
+                        /**
+                         * Send, and nothing before it: the switch's own prompt is the gate.
+                         * Everything above is a preview; this button is the only thing that writes.
+                         */
+                        disabled={changing || !change.ports.some(Boolean) || screen !== 'open' || promptMode !== 'enabled'}
+                        onClick={() => void runChange()}
+                        title={promptMode === 'enabled' ? 'Run this change on the session above' : 'Wait for a privileged prompt (#) first'}
+                      >
+                        {changing ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconPlugConnected className="size-3.5" />} Send
+                      </Button>
+                    </div>
+                    {changeMessage && <p className="mt-1 text-[10px] text-muted-foreground">{changeMessage}</p>}
+                  </div>
+                )}
+
+                {/* ------------------------------------------------ status line */}
+                <div className="flex shrink-0 flex-wrap items-center gap-2 bg-muted/30 px-3 py-1.5 text-[10px]">
+                  <span
+                    className={cn(
+                      'rounded-full border px-2 py-0.5',
+                      promptMode === 'enabled'
+                        ? 'border-success/40 bg-success/10 text-success'
+                        : promptMode === 'user'
+                          ? 'border-warning/40 bg-warning/10 text-warning'
+                          : 'border-border bg-secondary text-muted-foreground',
+                    )}
+                  >
+                    {screen !== 'open'
+                      ? 'not connected'
+                      : promptMode === 'enabled'
+                        ? 'privileged (#)'
+                        : promptMode === 'user'
+                          ? 'user prompt (>)'
+                          : 'waiting for the prompt'}
+                  </span>
+                  {screen === 'open' && promptMode === 'user' && (
+                    <Button size="xs" variant="outline" className="h-5 text-[9px]" onClick={sendEnable}>
+                      Send en
+                    </Button>
+                  )}
+                  <span className="text-muted-foreground">
+                    {screen === 'open' ? 'Type in the terminal · Enter sends · ↑↓ history' : 'The session is not connected'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      terminal.current?.scrollToBottom();
+                    }}
+                    title="Jump to the latest line"
+                    className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <IconArrowDown className="size-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
     </aside>
   );
 }
