@@ -23,6 +23,7 @@ function startTelnetSwitch(options = {}) {
   const username = options.username ?? 'admin';
   const password = options.password ?? 'switch-pass';
   const enableSecret = options.enableSecret ?? '';
+  const initialPrivilegeLevel = Number(options.initialPrivilegeLevel ?? 1);
   /** A device with the echo option off does not repeat what the client typed. */
   const echo = options.echo !== false;
   /**
@@ -55,6 +56,7 @@ function startTelnetSwitch(options = {}) {
      */
     wire: [],
     privileged: false,
+    privilegeLevel: initialPrivilegeLevel,
     loggedIn: false,
     /** Set to true when the client answered `enable` with the right secret. */
     enableAttempts: 0,
@@ -68,6 +70,7 @@ function startTelnetSwitch(options = {}) {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     let privileged = false;
+    let privilegeLevel = initialPrivilegeLevel;
     /**
      * A vty that uses a **line password** (`line vty 0 4` / `password …` / `login`,
      * with no `login local`) asks for the password *only* — there is no username
@@ -139,7 +142,7 @@ function startTelnetSwitch(options = {}) {
     if (authStallMs > 0) setTimeout(greet, authStallMs);
     else greet();
 
-    const prompt = () => socket.write(privileged ? 'Switch#' : 'Switch>');
+    const prompt = () => socket.write(privileged || privilegeLevel > 1 ? 'Switch#' : 'Switch>');
 
     /**
      * A device that only accepts a bare CR.
@@ -269,6 +272,8 @@ function startTelnetSwitch(options = {}) {
         awaitingEnable = false;
         privileged = true;
         state.privileged = true;
+        privilegeLevel = 15;
+        state.privilegeLevel = 15;
         socket.write('\r\n');
         prompt();
         return;
@@ -278,6 +283,8 @@ function startTelnetSwitch(options = {}) {
         if (!enableSecret || privileged) {
           privileged = true;
           state.privileged = true;
+          privilegeLevel = 15;
+          state.privilegeLevel = 15;
           prompt();
           return;
         }
@@ -288,6 +295,11 @@ function startTelnetSwitch(options = {}) {
       if (line === 'exit' || line === 'logout') {
         socket.write('\r\n');
         socket.end();
+        return;
+      }
+      if (line === 'show privilege') {
+        socket.write(`\r\nCurrent privilege level is ${privileged ? 15 : privilegeLevel}\r\n`);
+        prompt();
         return;
       }
       if (!privileged && !line.startsWith('show')) {

@@ -1413,7 +1413,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
    * *after* the terminal was opened: the change reads it at the moment it runs.
    */
   {
-    const autoEnable = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+    const autoEnable = await startTelnetSwitch({ enableSecret: 'enable-secret', initialPrivilegeLevel: 8 });
     fixtures.push(autoEnable);
     const autoId = 'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4';
     database
@@ -1433,8 +1433,17 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     });
     assert.equal(session.status, 201, JSON.stringify(session.body));
     await new Promise((resolve) => setTimeout(resolve, 500));
-    // The login finished at `>` — no secret was stored, so nothing could enable.
-    assert.equal(autoEnable.state.privileged, false, 'the console had no secret to enable with');
+    // IOS shows `#` at privilege 8, but without the stored enable secret the console cannot raise it to 15.
+    assert.equal(autoEnable.state.privilegeLevel, 8, 'the login landed at IOS privilege level 8');
+    assert.ok(autoEnable.state.input.includes('show privilege'), 'the terminal checked the numeric IOS privilege level');
+    const termsAuto = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actorAuto = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    const autoAttachment = termsAuto.attach(session.body.id, actorAuto.id, () => undefined);
+    autoAttachment.detach();
+    assert.match(autoAttachment.replay, /Current privilege level is 8/);
+    assert.match(autoAttachment.replay.trimEnd(), /Switch#$/); // A fresh prompt is painted without a manual Enter.
+
+    assert.equal(autoEnable.state.privileged, false, 'the console had no secret to reach privilege 15');
 
     // The operator stores the secret afterwards — the next change uses it without being asked.
     await call(`/api/v1/switch-manager/switches/${autoId}/credentials`, {
@@ -1471,6 +1480,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.ok(autoEnable.state.input.includes('enable'), 'the change sent `en` by itself');
     assert.ok(autoEnable.state.input.includes('enable-secret'), 'the change used the stored secret');
     assert.equal(autoEnable.state.privileged, true, 'the change reached privileged mode');
+    assert.equal(autoEnable.state.privilegeLevel, 15, 'the change raised IOS from level 8 to level 15');
     // …and every configuration line went out on that connection, ending with the verification
     // that reads the port back.
     for (const line of ['configure terminal', 'interface Gi0/1', 'no shutdown', 'end', 'show interfaces status | include Gi0/1']) {

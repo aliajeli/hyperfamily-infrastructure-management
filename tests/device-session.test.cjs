@@ -16,8 +16,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
-const { openSshSession } = require('../backend-dist/switch-manager/ssh.client.js');
+const { openSshSession, ensureCiscoPrivilege15 } = require('../backend-dist/switch-manager/ssh.client.js');
 const { openDeviceRunner, promptFromScreen, stripCommandEcho } = require('../backend-dist/switch-manager/device-session.js');
+const { startTelnetSwitch } = require('./support/mock-telnet-server.cjs');
+const { openTransport } = require('../backend-dist/switch-manager/transport.js');
 
 const RESPONSES = {
   'show version': 'Cisco IOS Software, C2960S Software (C2960S-UNIVERSALK9-M), Version 15.0(2)SE11',
@@ -140,6 +142,30 @@ test.it('strips the command echo but keeps the output that follows it', () => {
 /* ------------------------------------------------------- privileged mode */
 
 const { startEnableSwitch, ENABLE_SECRET } = require('./support/mock-enable-switch.cjs');
+
+test.it('raises Cisco from privilege 8 to 15 even though the prompt already ends in #', async () => {
+  const mock = await startTelnetSwitch({ enableSecret: ENABLE_SECRET, initialPrivilegeLevel: 8 });
+  servers.push(mock);
+  const { session } = await openTransport(
+    {
+      host: '127.0.0.1',
+      port: mock.port,
+      username: 'admin',
+      password: 'switch-pass',
+      protocol: 'telnet',
+      hostKey: null,
+      enableSecret: ENABLE_SECRET,
+    },
+    { allowFirstUse: true },
+  );
+  sessions.push(session);
+  const channel = await session.shell(120, 32);
+  const outcome = await ensureCiscoPrivilege15(channel, ENABLE_SECRET, promptFromScreen(channel.recent()), 3_000);
+  assert.equal(outcome.entered, true);
+  assert.equal(outcome.level, 15);
+  assert.deepEqual(mock.state.input.slice(-4), ['show privilege', 'enable', ENABLE_SECRET, 'show privilege']);
+  channel.close();
+});
 
 test.it('enters privileged mode before running anything, then reads the ports', async () => {
   // The reported device: an admin account, a switch that asks for the enable

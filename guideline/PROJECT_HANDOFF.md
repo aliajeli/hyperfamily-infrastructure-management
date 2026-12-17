@@ -1563,6 +1563,16 @@ misreads in 40 000 requests. Both occurrences now use `snmp.parseRequestMeta(req
 Baseline: `npm test` **349 tests, 348 pass, 0 fail, 1 skipped**; HTTP 3/3; `tsc`,
 `theme:build` clean.
 
+## 6al. Cisco `#` at privilege 8 now escalates to 15 before port changes (1.1.8, twenty-eighth review)
+
+The user supplied decisive live evidence from `FMR-SWA-05-074`: the automatic Telnet login showed `FMR-SWA-05-074#`, but `show privilege` returned **8**. Manually running `en` and the enable password changed the result to **15**, after which configuration worked. The earlier scrollback/prompt fix did not address this: IOS can display `#` at a privilege level below 15, and the old helper treated `#` alone as proof of sufficient access. The Telnet prologue also printed `en` / `[enable password sent]` even when the handshake had skipped them because the prompt was already `#`.
+
+**Fix:** `ensureCiscoPrivilege15()` issues `show privilege`, and if the level is below 15 it forces `enable` even from a `#` prompt, sends the stored enable secret, then reads `show privilege` again and requires level 15 before configuration. Borrowed Cisco operations use this check before any change commands. For saved Cisco Telnet sessions, the terminal checks privilege after login settles; it also redraws the prompt after the login transcript so the first keypress need not be Enter. The Telnet handshake implementation (`telnet.client.ts`) remains untouched. Telnet prologue claims `en` was sent only when the handshake actually attempted it.
+
+**Regression proof:** mock Telnet now supports an initial privilege level and `show privilege`. The integration fixture starts at level 8 with prompt `#`, verifies the initial terminal reports level 8 and displays the prompt without manual Enter, then stores the secret and executes a port change. The device must receive `show privilege`, `enable`, the enable secret, a second privilege check reporting 15, and only then the configuration/verification chain. A focused `device-session` test also asserts the level-8-to-15 sequence.
+
+Validation: backend build clean; Switch Manager HTTP integration **1/1**; `device-session` **17/17**; Telnet autologin **12/12**; Telnet transport **23/23**. No hardware was available; the user should retest release after this correction is merged and published.
+
 ## 6ak. The telnet screen types, the switch's own refusal is named, and both port menus land in the side terminal (1.1.8, twenty-seventh review)
 
 Reported as one round (verbatim intent): the telnet connection is fixed — **do not touch it in
