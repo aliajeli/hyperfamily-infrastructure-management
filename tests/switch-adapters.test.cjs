@@ -194,14 +194,14 @@ test.describe('Cisco IOS parsing', () => {
 
   test.it('builds configuration commands inside configuration mode', () => {
     const commands = adapter.buildPortCommands('Gi0/1', { kind: 'disable' });
-    assert.deepEqual(commands, ['configure terminal', 'interface Gi0/1', 'shutdown', 'end']);
+    assert.deepEqual(commands, ['configure terminal', 'interface Gi0/1', 'shutdown', 'exit', 'exit']);
     assert.deepEqual(adapter.buildPortCommands('Gi0/1', { kind: 'vlan', value: 20 }), [
-      'configure terminal', 'interface Gi0/1', 'switchport access vlan 20', 'end',
+      'configure terminal', 'interface Gi0/1', 'switchport access vlan 20', 'exit', 'exit',
     ]);
     // PoE is an IOS-XE capability; plain IOS builds no command for it.
     assert.deepEqual(adapter.buildPortCommands('Gi0/1', { kind: 'poe', value: 'enable' }), []);
     assert.deepEqual(adapters.adapterFor('cisco_iosxe').buildPortCommands('Gi0/1', { kind: 'poe', value: 'enable' }), [
-      'configure terminal', 'interface Gi0/1', 'power inline auto', 'end',
+      'configure terminal', 'interface Gi0/1', 'power inline auto', 'exit', 'exit',
     ]);
   });
 

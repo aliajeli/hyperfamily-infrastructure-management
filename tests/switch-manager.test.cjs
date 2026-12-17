@@ -119,6 +119,7 @@ function deviceResponses(overrides = {}) {
     'switchport access vlan 30': '',
     'description Uplink to core': '',
     end: '',
+    exit: '',
     'show interfaces Gi0/2': 'GigabitEthernet0/2 is up\n  1000 bytes input\n  2000 bytes output',
     // Configuration mode: a real switch echoes its prompt, and one that rejects a
     // command answers with the caret marker instead.
@@ -480,7 +481,7 @@ test.describe('operations', () => {
     try {
       configureDevice(device.port, 'switch-pass');
       const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
-      assert.deepEqual(preview.commands, ['configure terminal', 'interface Gi0/3', 'switchport access vlan 30', 'end']);
+      assert.deepEqual(preview.commands, ['configure terminal', 'interface Gi0/3', 'switchport access vlan 30', 'exit', 'exit']);
       assert.equal(preview.previous['Gi0/3'], '10');
       // The device may have been read by an earlier probe; what matters is that no
       // configuration command was sent.
@@ -489,7 +490,7 @@ test.describe('operations', () => {
         false,
         'a preview must not change anything on the device',
       );
-      assert.ok(preview.warnings.some((warning) => /running configuration is captured/i.test(warning)));
+      assert.equal(preview.warnings.some((warning) => /running configuration is captured/i.test(warning)), false);
     } finally {
       await device.close();
     }
@@ -527,7 +528,7 @@ test.describe('operations', () => {
         'configure terminal': 'Enter configuration commands, one per line. End with CNTL/Z.',
         'interface Gi0/3': 'CoreSwitch(config-if)#',
         'switchport access vlan 30': 'CoreSwitch(config-if)#',
-        end: 'CoreSwitch#',
+        exit: 'CoreSwitch#',
       }),
       banner: CISCO_VERSION,
       ...PRIVILEGED_SHELL,
@@ -591,7 +592,7 @@ test.describe('operations', () => {
         'interface Gi0/2': 'CoreSwitch(config-if)#',
         'interface Gi0/3': 'CoreSwitch(config-if)#',
         shutdown: 'CoreSwitch(config-if)#',
-        end: 'CoreSwitch#',
+        exit: 'CoreSwitch#',
       }),
       banner: CISCO_VERSION,
       ...PRIVILEGED_SHELL,
@@ -638,7 +639,7 @@ test.describe('operations', () => {
 });
 
 test.describe('configuration recording', () => {
-  test.it('records the configuration before a change and can read it back', async () => {
+  test.it('does not run an interactive running-config command before a change', async () => {
     const device = await mockSwitch({
       password: 'switch-pass',
       responses: deviceResponses(),
@@ -651,13 +652,9 @@ test.describe('configuration recording', () => {
       configureDevice(device.port, 'switch-pass');
       const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
       const result = await service.executePreview(preview.previewId, '', '');
-      assert.ok(result.configBackupId, 'the running configuration was captured as a backup');
-      const backups = service.listBackups(switchId);
-      // Every executed operation that captured the configuration leaves one.
-      assert.ok(backups.length >= 1);
-      assert.ok(backups.every((backup) => backup.trigger === 'pre_change'));
-      const content = service.readBackup(switchId, backups[0].id);
-      assert.match(content, /interface GigabitEthernet0\/3/);
+      assert.equal(result.configBackupId, '', 'the optional interactive configuration backup is skipped');
+      assert.equal(device.state.commands.includes('show running-config'), false);
+      assert.equal(service.listBackups(switchId).length, 0);
     } finally {
       if (previousPath === undefined) delete process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;
       else process.env.HYPERFAMILY_CONFIG_REMOTE_PATH = previousPath;

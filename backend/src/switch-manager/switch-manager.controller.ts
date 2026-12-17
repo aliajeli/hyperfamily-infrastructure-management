@@ -352,8 +352,7 @@ export class TerminalController {
      * Every command the read sends is put on the screen first.
      *
      * Reported requirement: the mini terminal shows all the entered commands. A vty normally
-     * echoes them, but not always, and never for what the console sends on its own
-     * (`terminal length 0`), so the read announces each line and the terminal prints it.
+     * echoes them, but not always, so the read announces each line and the terminal prints it.
      */
     const result = await this.switches.readFromTerminal(
       target.deviceId,

@@ -445,8 +445,8 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
 
   /**
    * Reported: a port change printed `Command authorization failed.` and
-   * `% Invalid input detected at '^' marker.` on commands that are plainly valid
-   * (`show running-config`, `configure terminal`, `interface …`, `no shutdown`) and
+   * `% Invalid input detected at '^' marker.` on configuration commands that are plainly valid
+   * (`configure terminal`, `interface …`, `no shutdown`) and
    * closed with "The device did not accept the change" — pointing at the app. The wire
    * is not at fault: a switch answers exactly this way when its command authorization
    * does not let the account run the command. The failure has to *say that*, naming
@@ -1119,7 +1119,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       body: { action: 'disable', interfaces: ['Gi0/2'], terminalSessionId: watched.body.id },
     });
     assert.equal(change.status, 201, JSON.stringify(change.body));
-    assert.deepEqual(change.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']);
+    assert.deepEqual(change.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'exit', 'exit']);
 
     const applied = await call(`/api/v1/switch-manager/operations/${change.body.previewId}/execute`, {
       method: 'POST',
@@ -1128,9 +1128,11 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     });
     assert.equal(applied.status, 201, JSON.stringify(applied.body));
     // The change really ran on that session — the device received its configuration lines.
-    for (const line of ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']) {
+    for (const line of ['configure terminal', 'interface Gi0/2', 'shutdown', 'exit', 'exit']) {
       assert.ok(watchSwitch.state.input.includes(line), `the switch received "${line}"`);
     }
+    assert.equal(watchSwitch.state.input.includes('terminal length 0'), false);
+    assert.equal(watchSwitch.state.input.includes('show running-config'), false);
     // And the same lines were put on the screen the operator is reading.
     const afterChange = terms.attach(watched.body.id, actorRow.id, () => undefined);
     afterChange.detach();
@@ -1213,12 +1215,12 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     const actorSidebar = database.prepare('SELECT id FROM app_users LIMIT 1').get();
     const attachment = termsSidebar.attach(session.body.id, actorSidebar.id, () => undefined);
     attachment.detach();
-    assert.match(attachment.replay, /terminal length 0/);
+    assert.doesNotMatch(attachment.replay, /terminal length 0/);
     assert.match(attachment.replay, /show interfaces status/);
     assert.match(attachment.replay, /show interfaces Gi0\/1/);
 
     // …and the device received them on the connection it was already logged in over.
-    assert.ok(sidebarSwitch.state.input.includes('terminal length 0'), 'the preparation ran on that session');
+    assert.equal(sidebarSwitch.state.input.includes('terminal length 0'), false, 'the rejected optional preparation is not sent');
     assert.ok(sidebarSwitch.state.input.includes('show interfaces status'), 'the port table ran on that session');
     assert.ok(sidebarSwitch.state.input.includes('show interfaces Gi0/1'), 'the counters command ran on that session');
 
@@ -1483,7 +1485,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.equal(autoEnable.state.privilegeLevel, 15, 'the change raised IOS from level 8 to level 15');
     // …and every configuration line went out on that connection, ending with the verification
     // that reads the port back.
-    for (const line of ['configure terminal', 'interface Gi0/1', 'no shutdown', 'end', 'show interfaces status | include Gi0/1']) {
+    for (const line of ['configure terminal', 'interface Gi0/1', 'no shutdown', 'exit', 'exit', 'show interfaces status | include Gi0/1']) {
       assert.ok(autoEnable.state.input.includes(line), `the switch received "${line}"`);
     }
 
@@ -1542,7 +1544,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       'configure terminal': 'Enter configuration commands',
       'interface Gi0/2': 'FloorSwitch(config-if)#',
       shutdown: 'FloorSwitch(config-if)#',
-      end: 'FloorSwitch#',
+      exit: 'FloorSwitch#',
     },
     banner: CISCO_VERSION,
     // The account lands in privileged mode: this fixture exists to prove the HTTP
@@ -1646,7 +1648,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     body: { action: 'disable', interfaces: ['Gi0/2'] },
   });
   assert.equal(preview.status, 201);
-  assert.deepEqual(preview.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'end']);
+  assert.deepEqual(preview.body.commands, ['configure terminal', 'interface Gi0/2', 'shutdown', 'exit', 'exit']);
 
   const executed = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {
     method: 'POST',
@@ -1654,7 +1656,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     body: {},
   });
   assert.equal(executed.status, 201);
-  assert.equal(executed.body.result, 'succeeded');
+  assert.equal(executed.body.result, 'succeeded', JSON.stringify(executed.body));
   assert.equal(executed.body.details[0].verified, 'down');
 
   const replay = await call(`/api/v1/switch-manager/operations/${preview.body.previewId}/execute`, {

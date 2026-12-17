@@ -95,7 +95,7 @@ export type RunnerOptions = {
    * like a device that cannot be read.
    */
   enableSecret?: string;
-  /** Prepended to every command once privileged (`terminal length 0`). */
+  /** Optional vendor-specific commands run once after entering privileged mode. */
   prepareCommands?: string[];
 };
 
