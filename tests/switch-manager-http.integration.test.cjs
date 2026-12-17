@@ -1532,6 +1532,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     password: 'http-switch-pass',
     responses: {
       'show version': CISCO_VERSION,
+      'show privilege': 'Current privilege level is 15',
       // The first read-only command of the connection test: a device that answers this
       // is logged in *and* privileged, which is what the test reports.
       'show clock': '*10:24:31.412 UTC Wed Dec 9 2026',

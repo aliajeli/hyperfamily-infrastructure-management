@@ -34,6 +34,8 @@ function startMockSwitch(options) {
 
   /** @type {{commands: string[], shellInput: string[], uploads: {name: string, content: string}[], authAttempts: number}} */
   const state = { commands: [], shellInput: [], uploads: [], authAttempts: 0, opens: [] };
+  let privilegeLevel = Number(options.privilegeLevel ?? 15);
+  state.privilegeLevel = privilegeLevel;
 
   /**
    * Where the shell's prompt sits.
@@ -105,6 +107,8 @@ function startMockSwitch(options) {
               if (enableSecret && waitingForEnableSecret) {
                 waitingForEnableSecret = false;
                 if (line === enableSecret) {
+                  privilegeLevel = 15;
+                  state.privilegeLevel = privilegeLevel;
                   currentPrompt = privilegedPrompt;
                   stream.write('\r\n' + currentPrompt);
                 } else {
@@ -120,8 +124,9 @@ function startMockSwitch(options) {
               }
               // The shell answers from the same table as exec, so a device whose
               // only transport is a shell still returns the recorded output.
-              const response =
-                options.responses[line] ?? options.shellFallback ?? '% Invalid input detected at \'^\' marker.\r\n';
+              const response = line === 'show privilege'
+                ? `Current privilege level is ${privilegeLevel}`
+                : options.responses[line] ?? options.shellFallback ?? `% Invalid input detected at '^' marker.\r\n`;
               stream.write('\r\n' + response + '\r\n' + currentPrompt);
             }
           });

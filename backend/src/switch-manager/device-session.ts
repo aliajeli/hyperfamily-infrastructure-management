@@ -19,6 +19,7 @@ import {
   ENABLE_PROMPT,
   SshError,
   enterEnableMode,
+  ensureCiscoPrivilege15,
   type ExecResult,
   type SshSession,
   type SshShellChannel,
@@ -97,6 +98,8 @@ export type RunnerOptions = {
   enableSecret?: string;
   /** Optional vendor-specific commands run once after entering privileged mode. */
   prepareCommands?: string[];
+  /** Verify and, if possible, raise a Cisco SSH shell to numeric privilege level 15. */
+  requireCiscoPrivilege15?: boolean;
 };
 
 /**
@@ -152,25 +155,32 @@ export async function openDeviceRunner(
     // A terminal CLI can hold its prompt until it sees a newline; one empty line
     // gets the banner and the first prompt out without running anything.
     const { entered, output } = await enterEnableMode(channel, options.enableSecret ?? '', /#\s*$/, 12_000);
+    let privileged = entered;
+    let enableOutput = output;
+    if (entered && options.requireCiscoPrivilege15) {
+      const verified = await ensureCiscoPrivilege15(
+        channel,
+        options.enableSecret ?? '',
+        prompt,
+        12_000,
+      );
+      privileged = verified.entered;
+      enableOutput += verified.output;
+    }
     /**
-     * Privileged mode is decided by the prompt alone.
-     *
-     * An earlier version also ran a command and treated "no error text" as
-     * success. That was wrong in the one case that matters: an unprivileged
-     * session refuses *every* command, so the answer was reported as success and
-     * the device was then read with every command rejected — indistinguishable
-     * from a device with no ports. The prompt is the only trustworthy signal.
+     * Prompt-only privilege is sufficient for generic shells, but Cisco can show `#` at level 8.
+     * Callers that require IOS configuration privileges ask for the numeric level check above.
      */
     const exec = (command: string, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs);
-    if (entered) {
+    if (privileged) {
       for (const command of options.prepareCommands ?? []) {
         await exec(command, 8_000).catch(() => null);
       }
     }
     return {
       mode: 'shell',
-      privileged: entered,
-      enableOutput: redactSecret(output, options.enableSecret ?? ''),
+      privileged,
+      enableOutput: redactSecret(enableOutput, options.enableSecret ?? ''),
       verification: 'prompt',
       exec,
       close: () => {

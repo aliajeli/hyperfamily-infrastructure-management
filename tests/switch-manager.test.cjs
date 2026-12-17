@@ -82,6 +82,7 @@ end`;
 function deviceResponses(overrides = {}) {
   return {
     'show version': CISCO_VERSION,
+    'show privilege': 'Current privilege level is 15',
     'terminal length 0': '',
     'show interfaces status': CISCO_STATUS_ENABLED,
     'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     connected    10           a-full  a-1000 10/100/1000BaseTX',
@@ -542,7 +543,7 @@ test.describe('operations', () => {
       assert.equal(result.details.length, 1);
       assert.equal(result.details[0].status, 'succeeded');
       assert.equal(result.details[0].verified, '30');
-      assert.ok(device.state.commands.includes('switchport access vlan 30'));
+      assert.ok(device.state.shellInput.join('').includes('switchport access vlan 30'));
       // The stored row now reflects what the device reported.
       assert.equal(service.listInterfaces(switchId).find((entry) => entry.interfaceName === 'Gi0/3').vlanId, 30);
 
@@ -555,6 +556,42 @@ test.describe('operations', () => {
 
       // A preview is single use.
       await assert.rejects(() => service.executePreview(preview.previewId, '', ''), /expired or was already used/);
+    } finally {
+      await device.close();
+    }
+  });
+
+  test.it('raises SSH Cisco from privilege 8 to 15 before a port change', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      enableSecret: 'enable-secret',
+      privilegeLevel: 8,
+      shellPrompt: 'CoreSwitch# ',
+      privilegedPrompt: 'CoreSwitch# ',
+      responses: deviceResponses({
+        'show interfaces status | include Gi0/2': 'Gi0/2     Uplink to core     disabled     10           a-full  a-1000 10/100/1000BaseTX',
+      }),
+      banner: CISCO_VERSION,
+    });
+    try {
+      configureDevice(device.port, 'switch-pass', {
+        protocol: 'ssh',
+        vendor: 'cisco_iosxe',
+        enableSecret: 'enable-secret',
+      });
+      const preview = service.previewOperation(switchId, { action: 'disable', interfaces: ['Gi0/2'] });
+      const result = await service.executePreview(preview.previewId, '', '');
+      assert.equal(result.result, 'succeeded', JSON.stringify(result));
+      assert.equal(device.state.privilegeLevel, 15, 'the SSH shell reached numeric privilege 15');
+      assert.equal(device.state.enableAsked, true, 'the runner entered enable from the # prompt at level 8');
+
+      const sent = device.state.shellInput.join('');
+      const firstCheck = sent.indexOf('show privilege');
+      const enable = sent.indexOf('enable', firstCheck + 1);
+      const secret = sent.indexOf('enable-secret', enable + 1);
+      const secondCheck = sent.indexOf('show privilege', secret + 1);
+      assert.ok(firstCheck >= 0 && firstCheck < enable && enable < secret && secret < secondCheck,
+        'numeric privilege is checked, elevated, and checked again before configuration');
     } finally {
       await device.close();
     }
@@ -653,7 +690,7 @@ test.describe('configuration recording', () => {
       const preview = service.previewOperation(switchId, { action: 'vlan', interfaces: ['Gi0/3'], value: 30 });
       const result = await service.executePreview(preview.previewId, '', '');
       assert.equal(result.configBackupId, '', 'the optional interactive configuration backup is skipped');
-      assert.equal(device.state.commands.includes('show running-config'), false);
+      assert.equal(device.state.shellInput.join('').includes('show running-config'), false);
       assert.equal(service.listBackups(switchId).length, 0);
     } finally {
       if (previousPath === undefined) delete process.env.HYPERFAMILY_CONFIG_REMOTE_PATH;

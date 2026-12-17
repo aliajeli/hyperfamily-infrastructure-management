@@ -2885,6 +2885,9 @@ export class SwitchManagerService {
       const rawSession = borrowed
         ? null
         : await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
+      const ciscoSshPrivilege15 =
+        normaliseProtocol(credentials.protocol) === 'ssh' &&
+        (entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe');
       const runner: DeviceRunner = borrowed
         ? await (async () => {
             /**
@@ -2900,7 +2903,9 @@ export class SwitchManagerService {
              * when necessary, explicitly run `enable` from `#` and verify the resulting level.
              */
             const prompt = promptFromScreen(borrowed.recent());
-            const entered = entry.adapter === 'cisco_iosxe'
+            const ciscoAdapter = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe';
+            const verifyCiscoSshPrivilege = ciscoAdapter && normaliseProtocol(credentials.protocol) === 'ssh';
+            const entered = entry.adapter === 'cisco_iosxe' || verifyCiscoSshPrivilege
               ? await ensureCiscoPrivilege15(borrowed, secret, prompt, 12_000)
               : await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
             const enableOutput = redactSecret(entered.output, secret);
@@ -2924,10 +2929,13 @@ export class SwitchManagerService {
           })()
         : await openDeviceRunner(
         rawSession as CliSession,
-        storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
+        ciscoSshPrivilege15
+          ? 'shell'
+          : storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
         undefined,
         {
           enableSecret: enableSecretOf(credentials),
+          requireCiscoPrivilege15: ciscoSshPrivilege15,
         },
       );
       /**
