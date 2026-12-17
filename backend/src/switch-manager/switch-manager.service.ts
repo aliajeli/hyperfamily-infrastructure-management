@@ -443,8 +443,8 @@ function authorizationRefusal(text: string): string | null {
     'command authorization (AAA) answering, not a wrong line: a switch prints exactly this when ' +
     'the TACACS/ACS command set for this account does not include the command, or the ' +
     "session's privilege is below it. The commands were sent as previewed. Add them to this " +
-    'account’s command set — `configure terminal`, `interface …`, `no shutdown`, ' +
-    '`show running-config` — or run the change with an account that may configure the ' +
+    'account’s command set — `configure terminal`, `interface …`, `shutdown`/`no shutdown`, ' +
+    '`exit` — or run the change with an account that may configure the ' +
     'switch, then try again.'
   );
 }
@@ -1100,20 +1100,6 @@ export class SwitchManagerService {
     try {
       runner = await openDeviceRunner(session, credentials.execMode, undefined, {
         enableSecret: credentials.enableSecret,
-        /**
-         * Paging is disabled *inside* the runner, before its first command, not
-         * after the adapter is known.
-         *
-         * Reported: `show interfaces status` on a 48-port switch took 63 seconds and
-         * returned 0 interfaces while `show vlan brief` worked — a pager waiting for
-         * a keypress. `terminal length 0` was sent later, by the service, after the
-         * adapter had already run `show version`; on a session that was slow to
-         * become ready that left the pager on, and the second wait timed out with a
-         * half-printed table. The runner now sends `terminal length 0` itself (the
-         * commands are harmless and rejected quietly elsewhere) and answers any
-         * `--More--` prompt with a space, so no read can ever wait on a pager.
-         */
-        prepareCommands: ['terminal length 0'],
       });
     } catch (error) {
       session.close();
@@ -1307,9 +1293,8 @@ export class SwitchManagerService {
        * Receives every command before it is sent.
        *
        * Reported requirement: *all entered commands must be visible in the mini terminal.* The
-       * device echoes what it receives on a normal vty, but not on every firmware, and not for
-       * the preparation commands (`terminal length 0`) a reader sends without being asked. The
-       * read therefore says what it is about to send, and the terminal prints it — so the screen
+       * device echoes what it receives on a normal vty, but not on every firmware. The read
+       * therefore says what it is about to send, and the terminal prints it — so the screen
        * is the same whether the device echoes or not.
        */
       note?: (line: string) => void;
@@ -2460,7 +2445,7 @@ export class SwitchManagerService {
         rawSession,
         storedMode === 'exec' || storedMode === 'shell' ? storedMode : 'auto',
         undefined,
-        { enableSecret: enableSecretOf(credentials), prepareCommands: ['terminal length 0'] },
+        { enableSecret: enableSecretOf(credentials) },
       );
       if (!runner.privileged) {
         const said = runner.enableOutput.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
@@ -2763,10 +2748,6 @@ export class SwitchManagerService {
       );
     }
 
-    if (adapter.capabilities.has('runningConfig')) {
-      warnings.push('The running configuration is captured before the change and stored with the operation.');
-    }
-
     const operationId = randomUUID();
     const previewId = randomUUID();
     const expiresAtMs = Date.now() + PREVIEW_TTL_MS;
@@ -2931,7 +2912,10 @@ export class SwitchManagerService {
               verification: 'prompt' as const,
               exec: async (command: string, timeoutMs?: number) => {
                 entry.note?.(command);
-                const result = await runInShell(borrowed, command, prompt, timeoutMs ?? PROBE_TIMEOUT_MS);
+                const commandPrompt = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe'
+                  ? /(?:^|\r?\n)[^\r\n]{0,80}[#>]\s*$/
+                  : prompt;
+                const result = await runInShell(borrowed, command, commandPrompt, timeoutMs ?? PROBE_TIMEOUT_MS);
                 return { ...result, output: restAfterEcho(stripCommandEcho(result.output, command), command) };
               },
               // The session belongs to the terminal; closing it here would close the operator's screen.
@@ -2944,15 +2928,6 @@ export class SwitchManagerService {
         undefined,
         {
           enableSecret: enableSecretOf(credentials),
-          /**
-           * `enable` before the first change, as the reported requirement says:
-           * a switch that needs privileged mode needs it for `configure terminal`
-           * too, and an unprivileged session answers every configuration command
-           * with `% Invalid input`. The runner already enters privileged mode with
-           * the stored secret before its first command and confirms it by the `#`
-           * prompt; these are the session preparations that belong with it.
-           */
-          prepareCommands: ['terminal length 0'],
         },
       );
       /**
@@ -2995,19 +2970,9 @@ export class SwitchManagerService {
           await session.exec(command, 8_000).catch(() => ({ output: '', exitCode: null }));
         }
 
-        if (adapter.capabilities.has('runningConfig') && adapter.commands.runningConfig) {
-          try {
-            const { output } = await session.exec(adapter.commands.runningConfig, 15_000);
-            if (output.trim()) configBackupId = this.storeBackup(entry.deviceId, actorId, 'pre_change', output);
-          } catch {
-            // A missing pre-change backup is reported in the result, not hidden.
-          }
-        }
-        if (!configBackupId) {
-          // The CLI did not give the configuration (or the adapter has no such
-          // command). A device that offers SFTP can still hand over its file.
-          configBackupId = await this.recordByTransfer(entry.deviceId, actorId, credentials);
-        }
+        // Skip optional interactive `show running-config` before changes; TACACS may
+        // deny it. Preserve the non-interactive transfer backup when the device offers it.
+        configBackupId = await this.recordByTransfer(entry.deviceId, actorId, credentials);
 
         for (const interfaceName of entry.interfaces) {
           const setting = entry.setting;
@@ -3019,13 +2984,15 @@ export class SwitchManagerService {
           const transcript: string[] = [];
           let rejected = '';
           /**
-           * On the terminal's own shell the whole block goes out at once — one round trip for
-           * `configure terminal` / `interface …` / `shutdown` / `end` instead of one per line,
-           * which is the pacing an operator described as "a line, a wait, then the next line".
-           * An exec channel still runs one command per call: it has no line discipline of its
-           * own to batch against.
+           * Some vendors accept a whole configuration block on the terminal shell. Cisco runs
+           * line by line because its prompt changes at each config level and a refused command
+           * must stop before later lines (especially `exit`) are sent. Exec channels always run
+           * one command per call.
            */
-          const shellBlock = borrowed && runner.mode === 'shell' && commandsForPort.length > 1;
+          // IOS prompts change at each config level; run those lines one at a time so each
+          // prompt is matched and a rejected command stops the sequence before any `exit`.
+          const ciscoIos = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe';
+          const shellBlock = borrowed && runner.mode === 'shell' && commandsForPort.length > 1 && !ciscoIos;
           try {
             if (shellBlock && borrowed) {
               for (const command of commandsForPort) entry.note?.(command);
@@ -3045,7 +3012,10 @@ export class SwitchManagerService {
               for (const command of commandsForPort) {
                 const { output } = await session.exec(command, 20_000);
                 transcript.push(output);
-                if (commandFailed(output, adapter)) rejected = output.trim() || 'The device rejected the command.';
+                if (commandFailed(output, adapter)) {
+                  rejected = output.trim() || 'The device rejected the command.';
+                  break;
+                }
               }
             }
           } catch (error) {

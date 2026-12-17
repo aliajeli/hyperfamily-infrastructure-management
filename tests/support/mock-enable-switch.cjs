@@ -155,17 +155,21 @@ function startEnableSwitch(options = {}) {
     if (command === 'terminal length 0') return '';
     if (command === 'configure terminal') {
       state.configMode = true;
+      state.exitedOnce = false;
       return 'Enter configuration commands, one per line.  End with CNTL/Z.';
     }
     if (command === 'end') {
       state.configMode = false;
+      state.exitedOnce = false;
       state.configVlan = null;
       return '';
     }
     if (command === 'exit') {
-      // Leaving VLAN configuration returns to global configuration, not to the
-      // prompt, so `end` is still needed afterwards.
+      // Two exits leave interface configuration and then global configuration.
       state.configVlan = null;
+      state.configInterface = null;
+      if (state.configMode && !state.exitedOnce) state.exitedOnce = true;
+      else state.configMode = false;
       return '';
     }
     const vlanMatch = command.match(/^(?:no )?vlan (\d+)$/);

@@ -71,6 +71,8 @@ function startTelnetSwitch(options = {}) {
     socket.on('close', () => sockets.delete(socket));
     let privileged = false;
     let privilegeLevel = initialPrivilegeLevel;
+    let configMode = false;
+    let interfaceMode = false;
     /**
      * A vty that uses a **line password** (`line vty 0 4` / `password …` / `login`,
      * with no `login local`) asks for the password *only* — there is no username
@@ -142,7 +144,11 @@ function startTelnetSwitch(options = {}) {
     if (authStallMs > 0) setTimeout(greet, authStallMs);
     else greet();
 
-    const prompt = () => socket.write(privileged || privilegeLevel > 1 ? 'Switch#' : 'Switch>');
+    const prompt = () => socket.write(
+      configMode
+        ? interfaceMode ? 'Switch(config-if)#' : 'Switch(config)#'
+        : privileged || privilegeLevel > 1 ? 'Switch#' : 'Switch>',
+    );
 
     /**
      * A device that only accepts a bare CR.
@@ -292,7 +298,7 @@ function startTelnetSwitch(options = {}) {
         socket.write('Password: ');
         return;
       }
-      if (line === 'exit' || line === 'logout') {
+      if ((line === 'exit' && !configMode) || line === 'logout') {
         socket.write('\r\n');
         socket.end();
         return;
@@ -403,11 +409,14 @@ function startTelnetSwitch(options = {}) {
         return;
       }
       if (line.startsWith('configure terminal')) {
+        configMode = true;
+        interfaceMode = false;
         socket.write('Enter configuration commands, one per line.  End with CNTL/Z.\r\n');
         prompt();
         return;
       }
       if (line.startsWith('interface ')) {
+        interfaceMode = true;
         const name = line.slice('interface '.length).trim();
         state.descriptions[name] = state.descriptions[name] ?? '';
         socket.write('');
@@ -429,8 +438,15 @@ function startTelnetSwitch(options = {}) {
         prompt();
         return;
       }
-      /** `end` leaves configuration mode on a real CLI; without it every change "fails" here. */
-      if (line === 'end') {
+      if (line === 'end' || line === 'exit') {
+        if (line === 'end') {
+          configMode = false;
+          interfaceMode = false;
+        } else if (interfaceMode) {
+          interfaceMode = false;
+        } else {
+          configMode = false;
+        }
         socket.write('');
         prompt();
         return;

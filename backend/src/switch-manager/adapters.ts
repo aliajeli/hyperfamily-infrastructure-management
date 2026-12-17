@@ -649,8 +649,10 @@ export const ciscoIos: Adapter = {
     'identify', 'interfaces', 'interfaceStatus', 'vlans', 'runningConfig',
     'portEnable', 'portDisable', 'description', 'speed', 'duplex', 'statistics', 'macTable',
   ]),
-  prepareCommands: ['terminal length 0'],
-  exitConfigCommands: ['end'],
+  // Do not issue `terminal length 0` automatically. Some IOS TACACS policies reject it,
+  // and the command is not required for configuration changes; readers handle pager prompts.
+  prepareCommands: [],
+  exitConfigCommands: ['exit', 'exit'],
   commands: {
     identify: 'show version',
     interfaces: 'show interfaces status',
@@ -734,7 +736,9 @@ export const ciscoIos: Adapter = {
   },
   buildPortCommands: (name, setting) => {
     const enter = ['configure terminal', 'interface ' + name];
-    const leave = ['end'];
+    // `exit` is permitted by the reported TACACS policy where `end` is denied.
+    // Two levels are required: interface configuration, then global configuration.
+    const leave = ['exit', 'exit'];
     switch (setting.kind) {
       case 'enable': return [...enter, 'no shutdown', ...leave];
       case 'disable': return [...enter, 'shutdown', ...leave];
@@ -778,7 +782,7 @@ export const ciscoIosxe: Adapter = {
   buildPortCommands: (name, setting) => {
     // PoE is the only capability IOS-XE adds over plain IOS here.
     if (setting.kind === 'poe') {
-      return ['configure terminal', 'interface ' + name, setting.value === 'enable' ? 'power inline auto' : 'power inline never', 'end'];
+      return ['configure terminal', 'interface ' + name, setting.value === 'enable' ? 'power inline auto' : 'power inline never', 'exit', 'exit'];
     }
     return ciscoIos.buildPortCommands ? ciscoIos.buildPortCommands(name, setting) : [];
   },
