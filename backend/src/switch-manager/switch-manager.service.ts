@@ -2897,9 +2897,9 @@ export class SwitchManagerService {
       /**
        * A borrowed channel comes back as the same runner shape the rest of this method expects.
        *
-       * Its prompt is read off the screen, exactly as the read does — the session may already say
-       * `Switch#` because the operator or the read pop-up performed the `enable`, and guessing
-       * `Switch>` there would send every configuration line to a prompt that refuses it.
+       * Its prompt is checked live — the session may already say `Switch#` because the operator
+       * or the read pop-up performed `enable`; otherwise the stored secret is used to enter it.
+       * Scrollback is not treated as proof of privilege because it can be stale.
        */
       const rawSession = borrowed
         ? null
@@ -2909,21 +2909,21 @@ export class SwitchManagerService {
             /**
              * The borrowed screen may be sitting at `>` — nobody typed `en` yet. Reported: a
              * port change refused every time until `en` and the enable password were typed by
-             * hand first. The change enters privileged mode *itself*, with the stored secret,
-             * exactly as a fresh session would; a screen already at `#` skips the step, so the
-             * ordinary case costs nothing.
+             * hand first. The change checks the live prompt and enters privileged mode *itself*,
+             * with the stored secret. At `#`, the check simply confirms the existing privilege.
              */
-            let recent = borrowed.recent();
-            let privileged = /#[ \t]*$/.test(recent.trimEnd());
-            let enableOutput = '';
-            if (!privileged) {
-              const secret = enableSecretOf(credentials);
-              const entered = await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
-              enableOutput = redactSecret(entered.output, secret);
-              privileged = entered.entered;
-              recent = borrowed.recent();
-            }
-            const prompt = promptFromScreen(recent);
+            const secret = enableSecretOf(credentials);
+            /**
+             * Do not infer privilege from the channel's scrollback. That text can end in an old
+             * `#` even when the live prompt has since returned to `>`; skipping enable on that
+             * stale tail sends every configuration command unprivileged. Ask the device for its
+             * current prompt instead. `enterEnableMode` is safe at `#` (it confirms and exits) and
+             * sends `enable` plus the stored secret only when the live prompt is `>`.
+             */
+            const entered = await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
+            const enableOutput = redactSecret(entered.output, secret);
+            const privileged = entered.entered;
+            const prompt = promptFromScreen(borrowed.recent());
             return {
               mode: 'shell' as const,
               privileged,
