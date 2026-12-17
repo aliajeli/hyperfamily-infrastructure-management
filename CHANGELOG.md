@@ -5,6 +5,12 @@
 Thirteen changes reported from use, all about the screen standing between the
 operator and the hardware.
 
+### Twenty-eighth review: IOS `#` is not always privilege 15, and the first terminal prompt is ready without Enter
+
+The Telnet transcript showed `FMR-SWA-05-074#`, yet `show privilege` reported level 8; after manually entering `en` and the enable password, it reported level 15 and port configuration worked. IOS can therefore show `#` below the privilege required for configuration. The earlier fix only checked for a fresh prompt and still treated every `#` as fully privileged.
+
+Cisco sessions now query `show privilege`, enter `enable` from `#` when below level 15, and verify level 15 before any port-change commands are sent. The terminal also refreshes the prompt after the login transcript, so the operator does not need to press Enter to start typing. The Telnet login handshake in `telnet.client.ts` remains untouched. Regression coverage models an IOS session that starts at privilege 8, verifies the automatic escalation to 15, and confirms the prompt is ready after opening.
+
 ### Twenty-seventh review: the telnet screen types again, the switch's own refusal is named, and both port menus land in the side terminal
 
 Reported as one round: the telnet connection is **working and must not be touched**; SSH typing

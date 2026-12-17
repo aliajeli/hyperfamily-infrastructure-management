@@ -27,7 +27,7 @@ import {
 } from './adapters';
 import { SwitchIpBindingsService } from '../switch-tables/switch-ip-bindings.service';
 import { recordRemoteConfig, TransferUnsupported } from './config-recorder';
-import { SshError, type ExecResult, type SshSession, type SshShellChannel, enterEnableMode, openSshSession, runConfigLines, runInShell } from './ssh.client';
+import { SshError, type ExecResult, type SshSession, type SshShellChannel, enterEnableMode, ensureCiscoPrivilege15, openSshSession, runConfigLines, runInShell } from './ssh.client';
 import {
   DEFAULT_PROMPT,
   openDeviceRunner,
@@ -2914,16 +2914,16 @@ export class SwitchManagerService {
              */
             const secret = enableSecretOf(credentials);
             /**
-             * Do not infer privilege from the channel's scrollback. That text can end in an old
-             * `#` even when the live prompt has since returned to `>`; skipping enable on that
-             * stale tail sends every configuration command unprivileged. Ask the device for its
-             * current prompt instead. `enterEnableMode` is safe at `#` (it confirms and exits) and
-             * sends `enable` plus the stored secret only when the live prompt is `>`.
+             * A Cisco `#` prompt is not proof of privilege 15: this account may be at level 8
+             * while configuration commands still require level 15. Query the numeric level and,
+             * when necessary, explicitly run `enable` from `#` and verify the resulting level.
              */
-            const entered = await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
+            const prompt = promptFromScreen(borrowed.recent());
+            const entered = entry.adapter === 'cisco_iosxe'
+              ? await ensureCiscoPrivilege15(borrowed, secret, prompt, 12_000)
+              : await enterEnableMode(borrowed, secret, /#\s*$/, 12_000);
             const enableOutput = redactSecret(entered.output, secret);
             const privileged = entered.entered;
-            const prompt = promptFromScreen(borrowed.recent());
             return {
               mode: 'shell' as const,
               privileged,

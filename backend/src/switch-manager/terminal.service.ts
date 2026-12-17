@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import type { IPty } from 'node-pty';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
-import { SshError, enterEnableMode, type SshSession, type SshShellChannel } from './ssh.client';
+import { SshError, enterEnableMode, ensureCiscoPrivilege15, type SshSession, type SshShellChannel } from './ssh.client';
+import { promptFromScreen } from './device-session';
 import { DEFAULT_PORTS, normaliseProtocol, openTransport } from './transport';
 import { TelnetError } from './telnet.client';
 
@@ -385,6 +386,7 @@ export class TerminalService implements OnModuleInit {
     name: string; branchName: string; ip: string; port: number; protocol: 'ssh' | 'telnet';
     username: string; password: string; hostKey: { algorithm: string; base64: string } | null;
     title: string;
+    vendor: string;
     /** No stored login is used: the operator types it (telnet only). */
     manual?: boolean;
     /** The privileged-mode secret to use for this session, from the stored row or the override. */
@@ -402,7 +404,7 @@ export class TerminalService implements OnModuleInit {
       | {
           username: string; password_ciphertext: string; password_iv: string; password_tag: string;
           ssh_port: number; host_key_base64: string; host_key_algorithm: string; protocol?: string;
-          enable_ciphertext?: string; enable_iv?: string; enable_tag?: string;
+          enable_ciphertext?: string; enable_iv?: string; enable_tag?: string; vendor?: string;
         }
       | undefined;
     /**
@@ -426,6 +428,7 @@ export class TerminalService implements OnModuleInit {
         ip: device.management_ip,
         port: credentials?.ssh_port ?? DEFAULT_PORTS.telnet,
         protocol,
+        vendor: credentials?.vendor ?? 'auto',
         username: overrides?.username ?? credentials?.username ?? '',
         password: '',
         hostKey: null,
@@ -477,6 +480,7 @@ export class TerminalService implements OnModuleInit {
       ip: device.management_ip,
       port: credentials?.ssh_port ?? DEFAULT_PORTS[protocol],
       protocol,
+      vendor: credentials?.vendor ?? 'auto',
       username,
       password,
       hostKey: credentials?.host_key_base64
@@ -640,36 +644,57 @@ export class TerminalService implements OnModuleInit {
      * it is done and kept in the scrollback — which is what an attach replays.
      */
     if (watch) {
-      for (const line of this.prologue(target, manual)) this.append(runtime, `${line}\r\n`);
+      const telnetPrivilege = (session as unknown as {
+        privilege?: { enableAttempted?: boolean };
+      }).privilege;
+      for (const line of this.prologue(target, manual, Boolean(telnetPrivilege?.enableAttempted))) {
+        this.append(runtime, `${line}\r\n`);
+      }
       /**
-       * SSH: the enable step is done here, before anyone attaches.
-       *
-       * Reported requirement, in order: over SSH the connection is made with the stored username and
-       * password, and *then* `en` is sent, then the enable password from the settings, and only
-       * after that are the commands sent. On telnet that sequence belongs to the login handshake
-       * (one stream, one reader). On SSH the account is handed over before a shell exists, so `en`
-       * and its secret have to be typed on the shell by whoever opened it — and that is this
-       * method. The secret goes out exactly once, is never echoed back, and the prompt is what
-       * decides whether it worked.
+       * Authentication has finished before this point on SSH. Telnet performs its initial login
+       * and enable attempt in one handshake, but IOS can stop at privilege 8 while showing `#`.
+       * The level check below runs only after the live screen is at a CLI prompt, then raises it to
+       * 15 if needed; it does not race an unfinished username/password exchange.
        */
-      if (target.protocol !== 'telnet' && target.enableSecret) {
+      /**
+       * A `#` alone does not prove IOS privilege 15. This device can show `#` at level 8,
+       * so read the numeric level and explicitly run `enable` when the account needs elevation.
+       * The command itself also leaves a fresh prompt below the prologue; the operator should not
+       * have to press Enter just to get the first usable prompt.
+       */
+      const telnetTail = this.screenTail(runtime);
+      const telnetLoginReady = !runtime.login || (
+        SCREEN_AT_PROMPT.test(telnetTail) &&
+        !SCREEN_AT_LOGIN.test(telnetTail) &&
+        !runtime.login.session.loginFailure?.()
+      );
+      if (!manual && telnetLoginReady && target.protocol === 'telnet' && target.vendor === 'cisco_iosxe') {
+        const outcome = await ensureCiscoPrivilege15(
+          runtime.channel,
+          target.enableSecret ?? '',
+          promptFromScreen(runtime.channel.recent()),
+          12_000,
+        );
+        if (!outcome.entered && (outcome.level === null || target.enableSecret)) {
+          this.append(
+            runtime,
+            '\u001b[33m[privilege 15 was not confirmed; type en and the enable password on this screen]\u001b[0m\r\n',
+          );
+        }
+      } else if (target.protocol !== 'telnet' && target.enableSecret) {
         const outcome = await enterEnableMode(runtime.channel, target.enableSecret, /#\s*$/, 12_000);
         if (outcome.entered) {
           this.append(runtime, '\u001b[90m[in enable mode]\u001b[0m\r\n');
         } else {
-          /**
-           * A secret the device refused is said plainly, on the screen.
-           *
-           * The session stays open: the operator can type `en` and the secret themselves, which
-           * `input()` allows because the login on an SSH session is already finished. Saying
-           * nothing here is what made a refused secret look like a session that simply does not
-           * answer.
-           */
           this.append(
             runtime,
             '\u001b[33m[the enable password was not accepted — the session is not privileged; type en and the password on this screen]\u001b[0m\r\n',
           );
         }
+      } else if (!manual && telnetLoginReady && target.protocol === 'telnet') {
+        // The login output and the transcript notes were produced at different times. Redraw the
+        // device prompt after the notes so the terminal starts ready for the first command.
+        runtime.channel.write('\r');
       }
     }
 
@@ -688,10 +713,10 @@ export class TerminalService implements OnModuleInit {
   /**
    * What the console did to reach a prompt, as lines the operator can read.
    *
-   * Reported requirement, in order: for telnet, type the username and the password from the
-   * settings so the login happens; then `en`; then the enable password; then the commands. SSH has
-   * no login prompt (the account is handed over during the protocol's own authentication), so its
-   * transcript starts at `en`.
+   * Telnet account/password lines reflect the saved login; `en` and its secret are shown only if
+   * the login handshake actually attempted them. IOS privilege is checked from the numeric level
+   * after login, because a `#` prompt can still mean level 8. SSH has no login prompt (the account
+   * is handed over during authentication), so its transcript starts with the enable step.
    *
    * Both passwords are printed as `[password sent]`. The *commands* are the record — that is the
    * requirement — and a secret on a shared screen is how it ends up in a screenshot; the enable
@@ -700,6 +725,7 @@ export class TerminalService implements OnModuleInit {
   private prologue(
     target: { protocol: string; username: string; enableSecret?: string },
     manual = false,
+    telnetEnableAttempted = false,
   ): string[] {
     if (manual) return ['\u001b[90m[manual login: everything on this screen is typed by you]\u001b[0m'];
     const lines: string[] = [];
@@ -721,9 +747,16 @@ export class TerminalService implements OnModuleInit {
     if (protocol === 'telnet') {
       if (target.username) lines.push(target.username);
       lines.push('[password sent]');
+      if (telnetEnableAttempted) {
+        lines.push('en');
+        if (target.enableSecret) lines.push('[enable password sent]');
+      }
+      // A `#` at a lower IOS privilege level does not mean the Telnet handshake
+      // attempted enable; the live privilege check below determines that.
+    } else {
+      lines.push('en');
+      if (target.enableSecret) lines.push('[enable password sent]');
     }
-    lines.push('en');
-    if (target.enableSecret) lines.push('[enable password sent]');
     return lines;
   }
 
@@ -774,11 +807,10 @@ export class TerminalService implements OnModuleInit {
         protocol: 'telnet',
         hostKey: target.hostKey,
         /**
-         * The enable step, inside the login.
-         *
-         * Reported requirement: enter `en`, send the enable password from the settings, and *then*
-         * start reading. Telnet has one stream and one reader, so the `enable` belongs to the login
-         * handshake — doing it afterwards would race the operator's screen for the same bytes.
+         * Telnet can attempt enable as part of the login handshake when it lands at `>`.
+         * Cisco IOS may instead land at `#` below privilege 15; after the handshake settles, the
+         * watching terminal checks `show privilege` and performs a second, explicit elevation if
+         * necessary. The login reader itself stays untouched.
          */
         enableSecret: target.enableSecret,
       },

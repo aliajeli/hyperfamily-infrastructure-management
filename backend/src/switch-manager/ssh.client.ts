@@ -644,6 +644,7 @@ export async function enterEnableMode(
   secret: string,
   privilegedPrompt: RegExp,
   timeoutMs = 15_000,
+  forceEnable = false,
 ): Promise<{ entered: boolean; output: string }> {
   return new Promise((resolve) => {
     let output = '';
@@ -681,13 +682,14 @@ export async function enterEnableMode(
         if (privilegedPrompt.test(tail) && !ENABLE_PROMPT.test(tail)) finish(true);
         return;
       }
-      if (!sentEnable && /[#]\s*$/.test(tail)) {
-        // Already privileged: the device has no unprivileged mode, or the account
-        // lands in it directly. Nothing to do.
+      if (!sentEnable && !forceEnable && /[#]\s*$/.test(tail)) {
+        // The caller normally treats `#` as privileged. Cisco IOS can be configured
+        // to show `#` at a lower privilege level, so callers that verified that level
+        // can explicitly request an enable attempt even from this prompt.
         finish(true);
         return;
       }
-      if (!sentEnable && /[>]\s*$/.test(tail)) {
+      if (!sentEnable && (forceEnable ? /[#>]\s*$/.test(tail) : /[>]\s*$/.test(tail))) {
         if (!secret) {
           /**
            * No secret stored. Asking for enable would leave the device waiting at
@@ -705,6 +707,38 @@ export async function enterEnableMode(
     // Nudge the channel so the prompt comes out before anything is written.
     channel.write('\r');
   });
+}
+
+/**
+ * Cisco IOS can display `#` while the account is below privilege 15. Confirm the
+ * numeric level, then request `enable` even from `#` if the account needs elevation.
+ */
+export async function ensureCiscoPrivilege15(
+  channel: SshShellChannel,
+  secret: string,
+  prompt: RegExp,
+  timeoutMs = 12_000,
+): Promise<{ entered: boolean; level: number | null; output: string }> {
+  const readLevel = async () => {
+    const result = await runInShell(channel, 'show privilege', prompt, timeoutMs);
+    const match = result.output.match(/current privilege level is\s+(\d+)/i);
+    return { level: match ? Number(match[1]) : null, output: result.output };
+  };
+
+  const before = await readLevel();
+  if (before.level === null) return { entered: false, level: null, output: before.output };
+  if (before.level >= 15) return { entered: true, level: before.level, output: before.output };
+  if (!secret) return { entered: false, level: before.level, output: before.output };
+
+  const enabled = await enterEnableMode(channel, secret, /#\s*$/, timeoutMs, true);
+  const output = before.output + enabled.output;
+  if (!enabled.entered) return { entered: false, level: before.level, output };
+  const after = await readLevel();
+  return {
+    entered: after.level !== null && after.level >= 15,
+    level: after.level,
+    output: output + after.output,
+  };
 }
 
 /** A socket-shaped handle kept only so a caller can drop a hung session. */
