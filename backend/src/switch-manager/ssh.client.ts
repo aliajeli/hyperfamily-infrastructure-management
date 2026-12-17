@@ -650,6 +650,7 @@ export async function enterEnableMode(
     let output = '';
     let sentEnable = false;
     let sentSecret = false;
+    let promptAvailable = false;
     let settled = false;
 
     let offData: (() => void) | undefined;
@@ -668,6 +669,7 @@ export async function enterEnableMode(
       // Answer the password prompt once. Sending it twice would lock the account
       // on firmware that counts failed attempts.
       if (!sentSecret && ENABLE_PROMPT.test(tail)) {
+        promptAvailable = true;
         sentSecret = true;
         channel.write(secret + '\r');
         return;
@@ -683,6 +685,7 @@ export async function enterEnableMode(
         return;
       }
       if (!sentEnable && !forceEnable && /[#]\s*$/.test(tail)) {
+        promptAvailable = true;
         // The caller normally treats `#` as privileged. Cisco IOS can be configured
         // to show `#` at a lower privilege level, so callers that verified that level
         // can explicitly request an enable attempt even from this prompt.
@@ -690,6 +693,7 @@ export async function enterEnableMode(
         return;
       }
       if (!sentEnable && (forceEnable ? /[#>]\s*$/.test(tail) : /[>]\s*$/.test(tail))) {
+        promptAvailable = true;
         if (!secret) {
           /**
            * No secret stored. Asking for enable would leave the device waiting at
@@ -704,8 +708,11 @@ export async function enterEnableMode(
         channel.write('enable\r');
       }
     });
-    // Nudge the channel so the prompt comes out before anything is written.
-    channel.write('\r');
+    // Some shell channels replay the current prompt to a new listener immediately.
+    // In that case we've already acted on it; sending an extra CR after `enable`
+    // can submit an empty password before the real secret. Nudge only if no prompt
+    // was available in the replay/current stream.
+    if (!promptAvailable) channel.write('\r');
   });
 }
 

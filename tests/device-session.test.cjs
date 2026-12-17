@@ -163,6 +163,7 @@ test.it('raises Cisco from privilege 8 to 15 even though the prompt already ends
   const outcome = await ensureCiscoPrivilege15(channel, ENABLE_SECRET, promptFromScreen(channel.recent()), 3_000);
   assert.equal(outcome.entered, true);
   assert.equal(outcome.level, 15);
+  assert.equal(mock.state.enableAttempts, 1, 'the enable secret is not preceded by a blank-password attempt');
   assert.deepEqual(mock.state.input.slice(-4), ['show privilege', 'enable', ENABLE_SECRET, 'show privilege']);
   channel.close();
 });
