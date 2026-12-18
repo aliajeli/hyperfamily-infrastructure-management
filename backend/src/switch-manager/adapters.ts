@@ -507,7 +507,7 @@ export function parseCiscoSpanningTree(output: string): Record<string, { state: 
   for (const line of output.split(/\r?\n/)) {
     const vlanMatch = line.match(/^\s*VLAN(\d+)\s*$/i);
     if (vlanMatch) {
-      vlan = vlanMatch[1];
+      vlan = String(Number(vlanMatch[1]));
       continue;
     }
     const row = line.match(/^\s*((?:TwentyFiveGigE|HundredGigE|FortyGigabitEthernet|TenGigabitEthernet|GigabitEthernet|FastEthernet|Port-?channel|Twe|Hu|Fo|Te|Gi|Fa|Po)\S*)\s+(Root|Desg|Altn|Back|Boun|Mstr)\s+(FWD|BLK|LRN|LIS|DIS|BKN\*?)/i);
