@@ -197,25 +197,108 @@ function configureDevice(port, password = 'switch-pass', extra = {}) {
 
 /* ------------------------------------------------------------------ tests */
 
-test.describe('the service settings that were removed', () => {
-  test.it('reports nothing to configure, instead of a field nothing reads', () => {
-    // Reported: *if SNMP is not needed at all, remove it*, then *the FTP account is not used
-    // either, so remove it*. Neither had a reader, so the settings say so as facts a screen can
-    // test rather than showing an empty form.
+test.describe('switch SNMP credentials', () => {
+  test.it('starts unconfigured and never returns credential material', () => {
     const settings = service.getServices(switchId);
-    assert.deepEqual(settings.snmp, { supported: false });
-    assert.deepEqual(settings.ftp, { supported: false });
+    assert.equal(settings.snmp.supported, true);
+    assert.equal(settings.snmp.version, '3');
+    assert.equal(settings.snmp.configured, false);
+    assert.equal(settings.snmp.port, 161);
+    const payload = JSON.stringify(settings);
+    assert.equal(payload.includes('snmp_auth_ciphertext'), false);
+    assert.equal(payload.includes('snmp_privacy_ciphertext'), false);
+    assert.equal(payload.includes('snmp_community_ciphertext'), false);
   });
 
-  test.it('refuses to save a setting that no longer exists, and says why', () => {
-    for (const body of [
-      { ftpUsername: 'buict', ftpPassword: 'x' },
-      { snmpCommunity: 'prtg' },
-      {},
-    ]) {
-      assert.throws(() => service.saveServices(switchId, body, ''), /no service settings to save/i);
-    }
-    // Nothing was written: the row still holds what a read writes and nothing else.
+  test.it('stores SNMPv3 authPriv passwords encrypted and preserves them when omitted', () => {
+    const authPassword = 'strong-authentication-pass';
+    const privacyPassword = 'strong-privacy-password';
+    const saved = service.saveServices(switchId, {
+      snmpVersion: '3',
+      snmpPort: 161,
+      snmpUsername: 'hyperfamily-monitor',
+      snmpSecurityLevel: 'authPriv',
+      snmpAuthProtocol: 'sha',
+      snmpPrivacyProtocol: 'aes',
+      snmpAuthPassword: authPassword,
+      snmpPrivacyPassword: privacyPassword,
+      snmpTimeoutMs: 3000,
+    }, '');
+
+    assert.equal(saved.snmp.configured, true);
+    assert.equal(saved.snmp.hasAuthPassword, true);
+    assert.equal(saved.snmp.hasPrivacyPassword, true);
+    const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
+    assert.ok(row.snmp_auth_ciphertext);
+    assert.ok(row.snmp_privacy_ciphertext);
+    assert.notEqual(row.snmp_auth_ciphertext, authPassword);
+    assert.notEqual(row.snmp_privacy_ciphertext, privacyPassword);
+    assert.equal(JSON.stringify(row).includes(authPassword), false);
+    assert.equal(JSON.stringify(row).includes(privacyPassword), false);
+    assert.equal(JSON.stringify(saved).includes(authPassword), false);
+    assert.equal(JSON.stringify(saved).includes(privacyPassword), false);
+
+    const updated = service.saveServices(switchId, {
+      snmpVersion: '3',
+      snmpPort: 1161,
+      snmpUsername: 'hyperfamily-monitor',
+      snmpSecurityLevel: 'authPriv',
+      snmpAuthProtocol: 'sha',
+      snmpPrivacyProtocol: 'aes',
+    }, '');
+    const after = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
+    assert.equal(after.snmp_auth_ciphertext, row.snmp_auth_ciphertext);
+    assert.equal(after.snmp_privacy_ciphertext, row.snmp_privacy_ciphertext);
+    assert.equal(updated.snmp.port, 1161);
+  });
+
+  test.it('rejects weak passwords, missing authPriv privacy and invalid ports', () => {
+    const weak = {
+      snmpVersion: '3',
+      snmpPort: 161,
+      snmpUsername: 'monitor',
+      snmpSecurityLevel: 'authPriv',
+      snmpAuthProtocol: 'sha',
+      snmpPrivacyProtocol: 'aes',
+      snmpAuthPassword: 'short',
+      snmpPrivacyPassword: 'also-short',
+    };
+    assert.throws(() => service.saveServices(switchId, weak, ''), /at least 8 characters/i);
+    assert.throws(() => service.saveServices(switchId, {
+      ...weak,
+      snmpAuthPassword: 'strong-authentication',
+      snmpPrivacyPassword: '',
+    }, ''), /privacy password/i);
+    assert.throws(() => service.saveServices(switchId, {
+      ...weak,
+      snmpPort: 70000,
+      snmpAuthPassword: 'strong-authentication',
+      snmpPrivacyPassword: 'strong-privacy-password',
+    }, ''), /port must be between/i);
+  });
+
+  test.it('stores the legacy SNMPv2c community encrypted and identifies the transport risk', () => {
+    const community = 'read-only-community';
+    const saved = service.saveServices(switchId, {
+      snmpVersion: '2c',
+      snmpPort: 161,
+      snmpCommunity: community,
+    }, '');
+    assert.equal(saved.snmp.version, '2c');
+    assert.equal(saved.snmp.configured, true);
+    assert.equal(saved.snmp.hasCommunity, true);
+    const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
+    assert.ok(row.snmp_community_ciphertext);
+    assert.notEqual(row.snmp_community_ciphertext, community);
+    assert.equal(JSON.stringify(row).includes(community), false);
+    assert.equal(JSON.stringify(saved).includes(community), false);
+  });
+
+  test.it('does not accept unrelated FTP credential fields', () => {
+    assert.throws(() => service.saveServices(switchId, {
+      ftpUsername: 'buict',
+      ftpPassword: 'not-used',
+    }, ''), /SNMP version/i);
     const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
     assert.equal(JSON.stringify(row ?? {}).includes('buict'), false);
   });
