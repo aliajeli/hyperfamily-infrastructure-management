@@ -10,6 +10,7 @@ import {
   SwitchManagerService,
 } from './switch-manager.service';
 import { TerminalService } from './terminal.service';
+import { SwitchSnmpService } from './snmp.service';
 
 const PROBE_FIELDS = ['refreshStats', 'terminalSessionId'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
@@ -21,7 +22,11 @@ const COMMAND_FIELDS = ['command', 'confirmed'] as const;
  * accepting them kept a form alive that did nothing. Any field is now an unknown field, so a
  * client is told plainly instead of storing something nothing uses.
  */
-const SERVICE_FIELDS: readonly string[] = [];
+const SERVICE_FIELDS = [
+  'snmpVersion', 'snmpPort', 'snmpCommunity', 'snmpUsername', 'snmpSecurityLevel',
+  'snmpAuthProtocol', 'snmpAuthPassword', 'snmpPrivacyProtocol', 'snmpPrivacyPassword',
+  'snmpContext', 'snmpTimeoutMs',
+] as const;
 
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
 const VLAN_FIELDS = ['kind', 'vlanId', 'name'] as const;
@@ -39,6 +44,7 @@ export class SwitchManagerController {
     private readonly switches: SwitchManagerService,
     /** Used only to borrow a terminal the operator already has open (see `preview`). */
     private readonly terminals: TerminalService,
+    private readonly snmp: SwitchSnmpService,
   ) {}
 
   /**
@@ -168,6 +174,11 @@ export class SwitchManagerController {
   @Patch('switches/:deviceId/services')
   saveServices(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
     return this.switches.saveServices(deviceId, parseInputObject(body, SERVICE_FIELDS), actorOf(request).id);
+  }
+
+  @Post('switches/:deviceId/snmp/read')
+  readSnmp(@Param('deviceId') deviceId: string, @Req() request: Request) {
+    return this.snmp.readDevice(deviceId, actorOf(request).id);
   }
 
   @Patch('switches/:deviceId/credentials')

@@ -730,43 +730,108 @@ export class SwitchManagerService {
    * `learned_commands_json`, the last-run report) remain in the table, so a database written by an
    * older version keeps working without a rebuild.
    */
-  private serviceRow(deviceId: string):
-    | {
-        ip_method: string;
-        ip_last_run_at: string;
-        ip_last_message: string;
-        learned_commands_json: string;
-      }
-    | undefined {
+  private serviceRow(deviceId: string): Record<string, unknown> | undefined {
     return this.db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(deviceId) as
-      | ReturnType<SwitchManagerService['serviceRow']>
+      | Record<string, unknown>
       | undefined;
   }
 
-  /**
-   * The device services settings, kept only so an older screen is answered rather than broken.
-   *
-   * Both settings that ever lived here are gone on request: SNMP (*if it is not needed at all,
-   * remove it*) and then the FTP account (*the FTP account is not used either, so remove it*).
-   * Neither had a reader — the port table, the forwarding table and the address table all come
-   * from the console session, and nothing transfers files over FTP — so the honest answer is that
-   * there is nothing to configure, stated as facts a screen can test.
-   */
   getServices(deviceId: string) {
     this.requireSwitch(deviceId);
+    const row = this.serviceRow(deviceId);
+    const version = String(row?.snmp_version ?? '3');
+    const hasCommunity = Boolean(row?.snmp_community_ciphertext);
+    const hasAuthPassword = Boolean(row?.snmp_auth_ciphertext);
+    const hasPrivacyPassword = Boolean(row?.snmp_privacy_ciphertext);
     return {
-      snmp: { supported: false },
-      ftp: { supported: false },
-      updatedAt: this.serviceRow(deviceId)?.ip_last_run_at ?? '',
+      snmp: {
+        supported: true,
+        configured: version === '2c' ? hasCommunity : Boolean(row?.snmp_username && hasAuthPassword),
+        version,
+        port: Number(row?.snmp_port ?? 161),
+        username: String(row?.snmp_username ?? ''),
+        securityLevel: String(row?.snmp_security_level ?? 'authPriv'),
+        authProtocol: String(row?.snmp_auth_protocol ?? 'sha'),
+        hasAuthPassword,
+        privacyProtocol: String(row?.snmp_privacy_protocol ?? 'aes'),
+        hasPrivacyPassword,
+        hasCommunity,
+        context: String(row?.snmp_context ?? ''),
+        timeoutMs: Number(row?.snmp_timeout_ms ?? 3000),
+      },
+      updatedAt: String(row?.updated_at ?? row?.ip_last_run_at ?? ''),
     };
   }
 
-  /** Saving a service setting that no longer exists is refused, with the reason. */
-  saveServices(deviceId: string, _input: Input, _actorId: string) {
+  saveServices(deviceId: string, input: Input, actorId: string) {
     this.requireSwitch(deviceId);
-    throw new BadRequestException(
-      'There are no service settings to save: SNMP and the FTP account were removed, and the switch is read over its console session.',
-    );
+    const existing = this.serviceRow(deviceId);
+    const version = String(input.snmpVersion ?? existing?.snmp_version ?? '3');
+    if (version !== '3' && version !== '2c') throw new BadRequestException('SNMP version must be 3 or 2c.');
+    const port = Number(input.snmpPort ?? existing?.snmp_port ?? 161);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('SNMP port must be between 1 and 65535.');
+    const timeoutMs = Number(input.snmpTimeoutMs ?? existing?.snmp_timeout_ms ?? 3000);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 500 || timeoutMs > 15000) {
+      throw new BadRequestException('SNMP timeout must be between 500 and 15000 milliseconds.');
+    }
+
+    const username = String(input.snmpUsername ?? existing?.snmp_username ?? '').trim();
+    const securityLevel = String(input.snmpSecurityLevel ?? existing?.snmp_security_level ?? 'authPriv');
+    const authProtocol = String(input.snmpAuthProtocol ?? existing?.snmp_auth_protocol ?? 'sha');
+    const privacyProtocol = String(input.snmpPrivacyProtocol ?? existing?.snmp_privacy_protocol ?? 'aes');
+    const context = String(input.snmpContext ?? existing?.snmp_context ?? '').trim().slice(0, 128);
+    if (version === '3') {
+      if (!username || username.length > 32) throw new BadRequestException('SNMPv3 username must contain 1–32 characters.');
+      if (securityLevel !== 'authPriv' && securityLevel !== 'authNoPriv') throw new BadRequestException('SNMPv3 security level must be authPriv or authNoPriv.');
+      if (authProtocol !== 'sha') throw new BadRequestException('Only SHA authentication is enabled for SNMPv3.');
+      if (securityLevel === 'authPriv' && privacyProtocol !== 'aes') throw new BadRequestException('Only AES privacy is enabled for SNMPv3.');
+      const authPassword = String(input.snmpAuthPassword ?? '');
+      const privacyPassword = String(input.snmpPrivacyPassword ?? '');
+      if (!authPassword && !existing?.snmp_auth_ciphertext) throw new BadRequestException('SNMPv3 authentication password is required.');
+      if (securityLevel === 'authPriv' && !privacyPassword && !existing?.snmp_privacy_ciphertext) {
+        throw new BadRequestException('SNMPv3 authPriv requires a privacy password.');
+      }
+      if (authPassword && authPassword.length < 8) throw new BadRequestException('SNMPv3 authentication password must be at least 8 characters.');
+      if (privacyPassword && privacyPassword.length < 8) throw new BadRequestException('SNMPv3 privacy password must be at least 8 characters.');
+    } else {
+      const communityValue = String(input.snmpCommunity ?? '');
+      if (!communityValue && !existing?.snmp_community_ciphertext) throw new BadRequestException('SNMPv2c read community is required.');
+    }
+
+    const auth = input.snmpAuthPassword ? sealSecret(String(input.snmpAuthPassword)) : null;
+    const privacy = input.snmpPrivacyPassword ? sealSecret(String(input.snmpPrivacyPassword)) : null;
+    const community = input.snmpCommunity ? sealSecret(String(input.snmpCommunity)) : null;
+    this.db.connection.prepare(
+      'INSERT INTO device_services (device_id,snmp_port,snmp_version,snmp_username,snmp_security_level,' +
+      'snmp_auth_protocol,snmp_auth_ciphertext,snmp_auth_iv,snmp_auth_tag,snmp_privacy_protocol,' +
+      'snmp_privacy_ciphertext,snmp_privacy_iv,snmp_privacy_tag,snmp_community_ciphertext,' +
+      'snmp_community_iv,snmp_community_tag,snmp_context,snmp_timeout_ms,updated_at) ' +
+      "VALUES (@deviceId,@port,@version,@username,@securityLevel,@authProtocol,@authCiphertext,@authIv,@authTag," +
+      "@privacyProtocol,@privacyCiphertext,@privacyIv,@privacyTag,@communityCiphertext,@communityIv,@communityTag," +
+      "@context,@timeoutMs,strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
+      'ON CONFLICT(device_id) DO UPDATE SET snmp_port=excluded.snmp_port,snmp_version=excluded.snmp_version,' +
+      'snmp_username=excluded.snmp_username,snmp_security_level=excluded.snmp_security_level,' +
+      'snmp_auth_protocol=excluded.snmp_auth_protocol,' +
+      'snmp_auth_ciphertext=CASE WHEN @authProvided=1 THEN excluded.snmp_auth_ciphertext ELSE device_services.snmp_auth_ciphertext END,' +
+      'snmp_auth_iv=CASE WHEN @authProvided=1 THEN excluded.snmp_auth_iv ELSE device_services.snmp_auth_iv END,' +
+      'snmp_auth_tag=CASE WHEN @authProvided=1 THEN excluded.snmp_auth_tag ELSE device_services.snmp_auth_tag END,' +
+      'snmp_privacy_protocol=excluded.snmp_privacy_protocol,' +
+      'snmp_privacy_ciphertext=CASE WHEN @privacyProvided=1 THEN excluded.snmp_privacy_ciphertext ELSE device_services.snmp_privacy_ciphertext END,' +
+      'snmp_privacy_iv=CASE WHEN @privacyProvided=1 THEN excluded.snmp_privacy_iv ELSE device_services.snmp_privacy_iv END,' +
+      'snmp_privacy_tag=CASE WHEN @privacyProvided=1 THEN excluded.snmp_privacy_tag ELSE device_services.snmp_privacy_tag END,' +
+      'snmp_community_ciphertext=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_ciphertext ELSE device_services.snmp_community_ciphertext END,' +
+      'snmp_community_iv=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_iv ELSE device_services.snmp_community_iv END,' +
+      'snmp_community_tag=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_tag ELSE device_services.snmp_community_tag END,' +
+      'snmp_context=excluded.snmp_context,snmp_timeout_ms=excluded.snmp_timeout_ms,updated_at=excluded.updated_at',
+    ).run({
+      deviceId, port, version, username, securityLevel, authProtocol, privacyProtocol, context, timeoutMs,
+      authCiphertext: auth?.ciphertext ?? '', authIv: auth?.iv ?? '', authTag: auth?.tag ?? '',
+      privacyCiphertext: privacy?.ciphertext ?? '', privacyIv: privacy?.iv ?? '', privacyTag: privacy?.tag ?? '',
+      communityCiphertext: community?.ciphertext ?? '', communityIv: community?.iv ?? '', communityTag: community?.tag ?? '',
+      authProvided: auth ? 1 : 0, privacyProvided: privacy ? 1 : 0, communityProvided: community ? 1 : 0,
+    });
+    this.audit(actorId, 'switch.snmp.settings.updated', deviceId, { version, port, securityLevel });
+    return this.getServices(deviceId);
   }
 
   /* ---------------------------------------------------------- credentials */

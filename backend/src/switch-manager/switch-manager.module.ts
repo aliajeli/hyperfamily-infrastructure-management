@@ -6,11 +6,12 @@ import { SwitchManagerController, TerminalController } from './switch-manager.co
 import { SwitchManagerService } from './switch-manager.service';
 import { TerminalGateway } from './terminal.gateway';
 import { TerminalService } from './terminal.service';
+import { SwitchSnmpService } from './snmp.service';
 
 @Module({
   imports: [AuthModule, SwitchTablesModule],
   controllers: [SwitchManagerController, TerminalController],
-  providers: [SwitchManagerService, TerminalService, CommandLibrarySeeder, TerminalGateway],
+  providers: [SwitchManagerService, SwitchSnmpService, TerminalService, CommandLibrarySeeder, TerminalGateway],
   exports: [TerminalGateway, SwitchManagerService],
 })
 export class SwitchManagerModule {
