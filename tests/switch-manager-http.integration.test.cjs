@@ -817,7 +817,8 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       body: { line: 'en' },
     });
     assert.equal(typed.status, 201, JSON.stringify(typed.body));
-    assert.equal(typed.body.sent, 'en');
+    // The endpoint deliberately confirms delivery without echoing the raw input value.
+    assert.equal(typed.body.sent, '[input sent]');
 
     const blank = await call(`/api/v1/terminal/sessions/${opened.body.id}/type`, {
       method: 'POST',

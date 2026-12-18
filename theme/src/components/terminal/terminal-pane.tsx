@@ -202,14 +202,28 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
       term.writeln(`\x1b[31m${session.closeReason}\x1b[0m`);
     }
 
+    const queueInput = (data: string) => {
+      const queuedBytes = pendingInput.current.reduce((total, item) => total + item.length, 0);
+      if (queuedBytes + data.length <= 64 * 1024) {
+        pendingInput.current.push(data);
+      } else {
+        write('\r\n\x1b[33m[input queue full; wait for the connection]\x1b[0m\r\n');
+      }
+    };
+
     const disposable = term.onData((data) => {
       const current = socket.current;
       if (current && current.readyState === WebSocket.OPEN) {
-        current.send(JSON.stringify({ type: 'input', data }));
-      } else if (current && current.readyState === WebSocket.CONNECTING) {
-        const queuedBytes = pendingInput.current.reduce((total, item) => total + item.length, 0);
-        if (queuedBytes + data.length <= 64 * 1024) pendingInput.current.push(data);
-        else write('\r\n\x1b[33m[input queue full; wait for the connection]\x1b[0m\r\n');
+        try {
+          current.send(JSON.stringify({ type: 'input', data }));
+        } catch {
+          // A socket can close between the readyState check and send().
+          queueInput(data);
+        }
+      } else {
+        // Preserve keystrokes while CONNECTING, CLOSING, CLOSED or before the
+        // initial socket has been assigned. The next successful open flushes in order.
+        queueInput(data);
       }
     });
 
@@ -273,7 +287,14 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
         }
         // Flush input typed while CONNECTING, preserving keystroke order.
         while (pendingInput.current.length && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'input', data: pendingInput.current.shift() }));
+          const next = pendingInput.current[0];
+          try {
+            ws.send(JSON.stringify({ type: 'input', data: next }));
+            pendingInput.current.shift();
+          } catch {
+            // Keep the remaining queue for the next reconnect attempt.
+            break;
+          }
         }
       };
       ws.onmessage = (event) => {
