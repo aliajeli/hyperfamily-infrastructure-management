@@ -84,12 +84,14 @@ export function parseSnmpInterfaceTables(
     const txUnicast = valueNumber(row[17]);
     const txNonUnicast = valueNumber(row[18]);
     const admin = valueNumber(row[7]);
+    const adminStatus: SnmpInterfaceSnapshot['adminStatus'] =
+      admin === 1 ? 'up' : admin === 2 ? 'down' : 'unknown';
     return {
       ifIndex,
       interfaceName,
       description: valueText(row[2]),
       speedMbps,
-      adminStatus: admin === 1 ? 'up' : admin === 2 ? 'down' : 'unknown',
+      adminStatus,
       operStatus: statusName(row[8]),
       rxBytes: valueNumber(extended[6]) ?? valueNumber(row[10]),
       txBytes: valueNumber(extended[10]) ?? valueNumber(row[16]),
