@@ -597,6 +597,35 @@ test.describe('operations', () => {
     }
   });
 
+  test.it('restarts a port by disabling it, waiting five seconds, and enabling it', async () => {
+    const device = await mockSwitch({
+      password: 'switch-pass',
+      banner: CISCO_VERSION,
+      shellPrompt: 'CoreSwitch# ',
+      responses: deviceResponses(),
+    });
+    try {
+      configureDevice(device.port, 'switch-pass', { protocol: 'ssh', vendor: 'cisco_iosxe' });
+      const preview = service.previewOperation(switchId, { action: 'restart', interfaces: ['Gi0/2'] });
+      assert.deepEqual(preview.commands, [
+        'configure terminal', 'interface Gi0/2', 'shutdown', 'exit', 'exit',
+        'configure terminal', 'interface Gi0/2', 'no shutdown', 'exit', 'exit',
+      ]);
+      assert.ok(preview.warnings.some((warning) => /waits 5 seconds/i.test(warning)));
+
+      const started = Date.now();
+      const result = await service.executePreview(preview.previewId, '', '');
+      assert.ok(Date.now() - started >= 4_900, 'restart waits at least five seconds before enabling');
+      assert.equal(result.result, 'succeeded', JSON.stringify(result));
+      assert.equal(result.details[0].verified, 'up');
+      const sent = device.state.shellInput.join('');
+      assert.ok(sent.indexOf('shutdown') >= 0 && sent.indexOf('shutdown') < sent.indexOf('no shutdown'));
+      assert.match(result.details[0].output, /Waiting 5 seconds before re-enabling Gi0\/2/);
+    } finally {
+      await device.close();
+    }
+  });
+
   test.it('reports a command the device accepted but did not apply as a failure', async () => {
     const device = await mockSwitch({
       password: 'switch-pass',

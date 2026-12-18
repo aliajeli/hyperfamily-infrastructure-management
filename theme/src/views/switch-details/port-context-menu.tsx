@@ -8,6 +8,7 @@ import {
   IconPlugConnected,
   IconPlugConnectedX,
   IconPower,
+  IconRefresh,
   IconTerminal2,
   IconTextCaption,
   IconArrowsLeftRight,
@@ -28,6 +29,7 @@ export type ContextAction =
   | 'details'
   | 'enable'
   | 'disable'
+  | 'restart'
   | 'vlan'
   | 'description'
   | 'speed'
@@ -61,6 +63,13 @@ export function buildMenu(
     { action: 'details', label: 'View details', icon: IconInfoCircle, divider: true },
     { action: 'enable', label: 'Enable port', icon: IconPlugConnected, reason: unavailable('portEnable') },
     { action: 'disable', label: 'Disable port', icon: IconPlugConnectedX, reason: unavailable('portDisable'), danger: true },
+    {
+      action: 'restart',
+      label: 'Restart port (5s)',
+      icon: IconRefresh,
+      reason: unavailable('portDisable') ?? unavailable('portEnable'),
+      divider: true,
+    },
     { action: 'vlan', label: 'Configure VLAN', icon: IconNetwork, reason: unavailable('vlans') },
     { action: 'description', label: 'Change description', icon: IconTextCaption, reason: unavailable('description') },
     { action: 'speed', label: 'Set speed', icon: IconAdjustments, reason: unavailable('speed') },

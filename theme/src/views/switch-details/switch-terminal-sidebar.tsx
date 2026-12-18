@@ -50,6 +50,7 @@ const MAX_WIDTH = 960;
 const PORT_ACTIONS = [
   { value: 'disable', label: 'Disable the port' },
   { value: 'enable', label: 'Enable the port' },
+  { value: 'restart', label: 'Restart the port (5-second downtime)' },
   { value: 'description', label: 'Set the description' },
   { value: 'vlan', label: 'Move to a VLAN' },
 ] as const;
@@ -104,7 +105,7 @@ export type SwitchTerminalSidebarProps = {
   readRequest: number;
   /** The change the page was asked for (a right-click on a port, or the selection bar's
    * action over every selected port), preloaded into the form. */
-  initialAction?: { ports: string[]; action: 'enable' | 'disable' | 'description' | 'vlan' } | null;
+  initialAction?: { ports: string[]; action: 'enable' | 'disable' | 'restart' | 'description' | 'vlan' } | null;
   /** A port change finished: the page behind reloads. */
   onChanged?: () => void;
 };
@@ -570,6 +571,9 @@ export function SwitchTerminalSidebar({
         write(`\x1b[31m${preview.blocked.join(' ')}\x1b[0m\r\n`);
         return;
       }
+      for (const warning of preview.warnings) {
+        write(`\x1b[33m[${warning}]\x1b[0m\r\n`);
+      }
       const done = await api.switchManager.execute(preview.previewId);
       const failed = done.details.filter((detail) => detail.status !== 'succeeded');
       const line = failed.length
@@ -605,11 +609,10 @@ export function SwitchTerminalSidebar({
       className={cn(
         'fixed bottom-0 right-0 top-16 z-40 flex flex-col border-l border-border bg-background shadow-2xl',
         /**
-         * One transform, one visibility flip — expo-out over a slightly longer beat, so the
-         * panel *settles* at its edge instead of slamming into place. The contents fade on
-         * their own layer (below), which is what gives the movement its depth.
+         * One transform, one visibility flip — an expo-out slide lasting two seconds. The
+         * contents fade on their own layer (below), which gives the longer drawer movement depth.
          */
-        'transition-[transform,visibility] duration-[380ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+        'transition-[transform,visibility] duration-[2000ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
         open ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none',
       )}
     >

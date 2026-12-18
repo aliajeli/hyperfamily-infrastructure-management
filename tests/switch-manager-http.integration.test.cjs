@@ -299,6 +299,46 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.equal(sshSwitch.state.shellInput.length >= 2, true);
     await call(`/api/v1/terminal/sessions/${openedSsh.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
+
+  /** SSH switches that wait for an empty line before printing their first prompt. */
+  {
+    const promptOnEnter = await startMockSwitch({
+      password: 'ssh-prompt-pass',
+      shellPrompt: 'BareSwitch# ',
+      promptOnNudge: true,
+      responses: { 'show version': CISCO_VERSION },
+    });
+    fixtures.push(promptOnEnter);
+    const promptDeviceId = 'fafafafa-fafa-4faf-8faf-fafafafafa01';
+    database
+      .prepare('INSERT INTO devices (id,branch_id,name,device_type,management_ip) VALUES (?,?,?,?,?)')
+      .run(promptDeviceId, branchId, 'SSH prompt-on-enter switch', 'switch', '127.0.0.1');
+    await call(`/api/v1/switch-manager/switches/${promptDeviceId}/credentials`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        username: 'admin',
+        password: 'ssh-prompt-pass',
+        protocol: 'ssh',
+        sshPort: promptOnEnter.port,
+        vendor: 'cisco_iosxe',
+      },
+    });
+    const session = await call('/api/v1/terminal/sessions', {
+      method: 'POST',
+      cookie: authCookie,
+      body: { kind: 'ssh', deviceId: promptDeviceId, columns: 120, rows: 32, watch: true },
+    });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const terminal = app.get(require('../backend-dist/switch-manager/terminal.service.js').TerminalService);
+    const actor = database.prepare('SELECT id FROM app_users LIMIT 1').get();
+    const replay = terminal.attach(session.body.id, actor.id, () => undefined);
+    replay.detach();
+    assert.match(replay.replay.trimEnd(), /BareSwitch#$/, 'SSH prompt is visible without typing Enter');
+    assert.ok(promptOnEnter.state.shellInput.includes('\r'), 'the SSH session sends an empty-line prompt nudge');
+    await call(`/api/v1/terminal/sessions/${session.body.id}`, { method: 'DELETE', cookie: authCookie });
+  }
   /* ------------------- telnet: username, password, en, enable password */
 
   /**

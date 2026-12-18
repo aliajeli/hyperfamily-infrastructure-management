@@ -384,6 +384,7 @@ type InterfaceRow = {
 const ACTION_CAPABILITY: Record<string, Capability> = {
   enable: 'portEnable',
   disable: 'portDisable',
+  restart: 'portDisable',
   description: 'description',
   vlan: 'vlans',
   speed: 'speed',
@@ -681,7 +682,9 @@ export class SwitchManagerService {
         /** The text the detection ran on, so "generic" can be explained. */
         detectionBanner: capability?.detection_banner ?? '',
         supportedActions: Object.entries(ACTION_CAPABILITY)
-          .filter(([, capabilityName]) => detected[capabilityName])
+          .filter(([action, capabilityName]) =>
+            Boolean(detected[capabilityName]) && (action !== 'restart' || Boolean(detected.portEnable)),
+          )
           .map(([action]) => action),
       },
       portCounts:
@@ -2627,6 +2630,8 @@ export class SwitchManagerService {
         return { kind: 'enable' };
       case 'disable':
         return { kind: 'disable' };
+      case 'restart':
+        return { kind: 'restart' };
       case 'description': {
         const text = String(value ?? '').trim();
         if (text.length > 200) throw new BadRequestException('A description is limited to 200 characters.');
@@ -2692,9 +2697,16 @@ export class SwitchManagerService {
     if (!detected[required]) {
       throw new BadRequestException(`The ${capability.adapter} adapter does not support "${action}" on this device.`);
     }
+    if (action === 'restart' && !detected.portEnable) {
+      throw new BadRequestException(`The ${capability.adapter} adapter cannot re-enable this port after a restart.`);
+    }
 
     const adapter = adapterFor(capability.adapter);
-    if (!adapter.buildPortCommands || !adapter.capabilities.has(required)) {
+    if (
+      !adapter.buildPortCommands ||
+      !adapter.capabilities.has(required) ||
+      (action === 'restart' && !adapter.capabilities.has('portEnable'))
+    ) {
       throw new BadRequestException('This adapter cannot build that command.');
     }
 
@@ -2708,6 +2720,9 @@ export class SwitchManagerService {
     const warnings: string[] = [];
     const commands: string[] = [];
     const previous: Record<string, string> = {};
+    if (setting.kind === 'restart') {
+      warnings.push('Restart disables each selected port, waits 5 seconds, then enables it again.');
+    }
 
     for (const name of interfaces) {
       const row = this.db.connection
@@ -2724,8 +2739,18 @@ export class SwitchManagerService {
       if (action === 'disable' && row.admin_status === 'down') {
         warnings.push(`${name} is already disabled.`);
       }
-      const built = adapter.buildPortCommands(name, setting);
-      if (!built.length) blocked.push(`No command template exists for ${action} on ${adapter.label}.`);
+      let built: string[];
+      if (setting.kind === 'restart') {
+        const disable = adapter.buildPortCommands(name, { kind: 'disable' });
+        const enable = adapter.buildPortCommands(name, { kind: 'enable' });
+        built = [...disable, ...enable];
+        if (!disable.length || !enable.length) {
+          blocked.push(`No complete restart command template exists for ${name} on ${adapter.label}.`);
+        }
+      } else {
+        built = adapter.buildPortCommands(name, setting);
+        if (!built.length) blocked.push(`No command template exists for ${action} on ${adapter.label}.`);
+      }
       commands.push(...built);
     }
 
@@ -2777,6 +2802,7 @@ export class SwitchManagerService {
     switch (action) {
       case 'enable':
       case 'disable':
+      case 'restart':
         return row.admin_status;
       case 'description':
         return row.description;
@@ -2984,7 +3010,15 @@ export class SwitchManagerService {
 
         for (const interfaceName of entry.interfaces) {
           const setting = entry.setting;
-          const commandsForPort = adapter.buildPortCommands ? adapter.buildPortCommands(interfaceName, setting) : [];
+          const restartDisableCommands = setting.kind === 'restart' && adapter.buildPortCommands
+            ? adapter.buildPortCommands(interfaceName, { kind: 'disable' })
+            : [];
+          const commandsForPort = !adapter.buildPortCommands
+            ? []
+            : setting.kind === 'restart'
+              ? [...restartDisableCommands, ...adapter.buildPortCommands(interfaceName, { kind: 'enable' })]
+              : adapter.buildPortCommands(interfaceName, setting);
+          const restartDelayAt = setting.kind === 'restart' ? restartDisableCommands.length : -1;
           if (!commandsForPort.length) {
             details.push({ interfaceName, status: 'skipped', message: 'No command template for this action.', output: '', verified: '' });
             continue;
@@ -3000,7 +3034,8 @@ export class SwitchManagerService {
           // IOS prompts change at each config level; run those lines one at a time so each
           // prompt is matched and a rejected command stops the sequence before any `exit`.
           const ciscoIos = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe';
-          const shellBlock = borrowed && runner.mode === 'shell' && commandsForPort.length > 1 && !ciscoIos;
+          const shellBlock =
+            borrowed && runner.mode === 'shell' && commandsForPort.length > 1 && !ciscoIos && setting.kind !== 'restart';
           try {
             if (shellBlock && borrowed) {
               for (const command of commandsForPort) entry.note?.(command);
@@ -3017,7 +3052,14 @@ export class SwitchManagerService {
                 .find((line) => line && commandFailed(line, adapter));
               if (failing) rejected = failing || 'The device rejected the command.';
             } else {
-              for (const command of commandsForPort) {
+              for (let commandIndex = 0; commandIndex < commandsForPort.length; commandIndex += 1) {
+                if (commandIndex === restartDelayAt) {
+                  const waiting = '[Waiting 5 seconds before re-enabling ' + interfaceName + ']';
+                  entry.note?.(waiting);
+                  transcript.push(waiting);
+                  await new Promise((resolve) => setTimeout(resolve, 5_000));
+                }
+                const command = commandsForPort[commandIndex];
                 const { output } = await session.exec(command, 20_000);
                 transcript.push(output);
                 if (commandFailed(output, adapter)) {
@@ -3130,7 +3172,7 @@ export class SwitchManagerService {
   /** What the change aimed for, recorded next to what the device then reported. */
   private describeEntryValue(setting: PortSetting, details: OperationDetail[]): string {
     const target =
-      setting.kind === 'enable' ? 'enabled'
+      setting.kind === 'enable' || setting.kind === 'restart' ? 'enabled'
       : setting.kind === 'disable' ? 'disabled'
       : String(setting.value);
     return `target=${target}; ` + details.map((detail) => `${detail.interfaceName}=${detail.verified}`).join('; ');
@@ -3139,6 +3181,7 @@ export class SwitchManagerService {
   private matches(action: string, verified: string, setting: PortSetting): boolean {
     switch (setting.kind) {
       case 'enable':
+      case 'restart':
         return verified === 'up';
       case 'disable':
         return verified === 'down';

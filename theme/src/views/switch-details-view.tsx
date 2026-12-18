@@ -92,6 +92,7 @@ const TAB_LABELS: Record<TabId, string> = {
 const ACTION_TITLES: Record<string, string> = {
   enable: 'Enable port',
   disable: 'Disable port',
+  restart: 'Restart port',
   vlan: 'Change VLAN',
   description: 'Change description',
   speed: 'Set speed',
@@ -189,7 +190,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
    * own — *both* routes now land in the side terminal, so every port operation is on the one
    * screen, with every port the selection carries.
    */
-  const [commandFor, setCommandFor] = useState<{ ports: string[]; action: 'enable' | 'disable' | 'description' | 'vlan' } | null>(null);
+  const [commandFor, setCommandFor] = useState<{ ports: string[]; action: 'enable' | 'disable' | 'restart' | 'description' | 'vlan' } | null>(null);
   /**
    * The switch's own terminal: a sidebar on the right, **closed by default**.
    *
@@ -521,7 +522,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
      * the pop-up is opened on the port that was right-clicked and the button inside it is the last
      * step; the write still runs over that session, never a new connection.
      */
-    if (action === 'enable' || action === 'disable' || action === 'description' || action === 'vlan') {
+    if (action === 'enable' || action === 'disable' || action === 'restart' || action === 'description' || action === 'vlan') {
       /**
        * The right-clicked port when there is one, otherwise the whole selection — the
        * selection bar's Enable/Disable/VLAN arrives here too, and every port it carries
@@ -786,6 +787,15 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                   </Button>
                   <Button size="xs" variant="outline" onClick={() => handleAction('disable')} disabled={!capabilities.portDisable}>
                     Disable
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => handleAction('restart')}
+                    disabled={!capabilities.portDisable || !capabilities.portEnable}
+                    title="Disable the port, wait 5 seconds, then enable it again"
+                  >
+                    Restart
                   </Button>
                   <Button size="xs" variant="outline" onClick={() => handleAction('vlan')} disabled={!capabilities.vlans}>
                     VLAN
