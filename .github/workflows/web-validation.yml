@@ -26,5 +26,7 @@ jobs:
         run: npm run test:unit
       - name: Test HTTP integration (isolated process)
         run: npm run test:integration
+      - name: Install frontend dependencies
+        run: npm ci --prefix theme
       - name: Validate frontend TypeScript and production build
         run: npm run build

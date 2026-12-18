@@ -1,3 +1,5 @@
+> Historical handoff: references below to the previous `/legacy` interface and its build are obsolete; it has been removed. The current frontend is `theme/`.
+
 # Project Handoff — HyperFamily Infrastructure Management
 
 > **Purpose:** This is the durable handoff document for the next coding agent. Read it together with [the master specification](MASTER_SPECIFICATION.md), [the authoritative implementation prompt](IMPLEMENTATION_PROMPT.md), [architecture](ARCHITECTURE.md), [engineering rules](RULES.md), and [roadmap](ROADMAP.md). Update this file whenever implementation status, release state, decisions, or blockers change.

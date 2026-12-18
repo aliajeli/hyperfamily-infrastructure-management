@@ -1,32 +1,21 @@
 # HyperFamily console (theme)
 
-This directory builds the application that now runs at `/`. The previous
-interface is built by the repository root and shipped at `/legacy`.
-
-Independent React 19 + Vite 7 + Tailwind CSS 4 shell built from the
+This directory builds the production application served at `/`. It is an
+independent React 19 + Vite 7 + Tailwind CSS 4 application based on the
 [Tailwind Admin free dashboard template](https://github.com/Tailwind-Admin/free-tailwind-admin-dashboard-template)
-(MIT), re-styled for HyperFamily. It is **not** part of the production build.
-
-## Why it is isolated
-
-- Own `package.json`, `tsconfig.json`, `vite.config.ts` and `node_modules`.
-  Installing here never touches the root dependencies, and the root
-  `npm run build` / `npm test` keep building the shipping app unchanged.
-- The production app (React 18, Vite 6, hand-written CSS) stays byte-identical
-  until the theme is approved and merged on purpose.
+(MIT), re-styled for HyperFamily. Install its dependencies separately with
+`npm ci --prefix theme` before building or running it from the repository root.
 
 ## Where it runs
 
 | Situation | URL | Data |
 | --- | --- | --- |
 | Installed app on Windows | `http://127.0.0.1:4317/` | live, same origin, sign in as usual |
-| Previous interface | `http://127.0.0.1:4317/legacy/` | live, unchanged |
 | Developer machine with the repo | `npm run theme:dev` → `http://localhost:5273` | live through the dev proxy |
 | No Node, no service | open `preview/theme-preview.html` | clearly labelled demo data |
 
 The release workflow builds this directory into one self-contained `index.html`
-and stages it as `wwwroot/index.html`; the old build is staged as
-`wwwroot/legacy/`. Both are served by the existing static handler.
+and stages it as `wwwroot/index.html`.
 
 ## Run it
 

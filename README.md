@@ -2,6 +2,13 @@
 
 The target product is a browser-only web application hosted by a local Windows Service. Electron is not a supported runtime or delivery format.
 
+## Frontend development
+
+The current browser application lives in `theme/`. Run `npm ci --prefix theme`
+then `npm run dev` or `npm run build` from the repository root. Windows releases
+ship its single-file build. The former `/legacy` interface is no longer shipped.
+Legacy database import tools remain available to preserve existing user data.
+
 ## Current implementation
 
 Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
