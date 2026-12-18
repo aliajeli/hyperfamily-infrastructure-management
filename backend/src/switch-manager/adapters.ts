@@ -68,6 +68,13 @@ export type ParsedInterface = {
   neighborPlatform?: string;
   neighborAddress?: string;
   neighborProtocol?: string;
+  portSecurityEnabled?: boolean;
+  portSecurityViolation?: string;
+  etherChannelAvailable?: boolean;
+  spanningTreeAvailable?: boolean;
+  powerInlineAvailable?: boolean;
+  portSecurityAvailable?: boolean;
+  neighborReadAvailable?: boolean;
 };
 
 export type ParsedVlan = { vlanId: number; name: string; status: 'active' | 'suspended' | 'unknown' };
@@ -554,6 +561,22 @@ export function parseCiscoPowerInline(output: string): Record<string, {
       device,
       deviceClass,
     };
+  }
+  return result;
+}
+
+/** Parses the IOS-XE show port-security summary (only secured interfaces are listed). */
+export function parseCiscoPortSecurity(output: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of output.split(/\r?\n/)) {
+    const cells = line.trim().split(/\s+/);
+    if (cells.length < 5 || !/^(?:TwentyFiveGigE|HundredGigE|FortyGigabitEthernet|TenGigabitEthernet|GigabitEthernet|FastEthernet|Twe|Hu|Fo|Te|Gi|Fa)\S*/i.test(cells[0])) continue;
+    const violations = Number(cells[3]);
+    const action = cells[4] ?? '';
+    result[canonicalCiscoInterfaceName(cells[0])] =
+      Number.isFinite(violations) && violations > 0
+        ? \`violations: \${violations}; action: \${action}\`.slice(0, 160)
+        : \`enabled; action: \${action}\`.slice(0, 160);
   }
   return result;
 }
