@@ -264,6 +264,11 @@ test.describe('switch SNMP credentials', () => {
       snmpPrivacyPassword: 'also-short',
     };
     assert.throws(() => service.saveServices(switchId, weak, ''), /at least 8 characters/i);
+    // Previous test cases deliberately saved authPriv credentials on this shared test device.
+    // Clear only the privacy credential so this assertion verifies a genuinely missing secret.
+    db.connection.prepare(
+      'UPDATE device_services SET snmp_privacy_ciphertext = ?, snmp_privacy_iv = ?, snmp_privacy_tag = ? WHERE device_id = ?',
+    ).run('', '', '', switchId);
     assert.throws(() => service.saveServices(switchId, {
       ...weak,
       snmpAuthPassword: 'strong-authentication',

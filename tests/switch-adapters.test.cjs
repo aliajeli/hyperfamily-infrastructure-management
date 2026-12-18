@@ -80,7 +80,7 @@ test.describe('Cisco IOS-XE-only adapter', () => {
       'Port      Name               Status       Reason',
       'Gi1/0/3   Loop prevention    err-disabled bpduguard',
       'Gi1/0/4                      err-disabled psecure-violation',
-    ].join('\\n'));
+    ].join(String.fromCharCode(10)));
     assert.deepEqual(parsed, {
       'Gi1/0/3': 'bpduguard',
       'Gi1/0/4': 'psecure-violation',
