@@ -294,11 +294,11 @@ test.describe('switch SNMP credentials', () => {
     assert.equal(JSON.stringify(saved).includes(community), false);
   });
 
-  test.it('does not accept unrelated FTP credential fields', () => {
+  test.it('does not persist unrelated FTP credential fields', () => {
     assert.throws(() => service.saveServices(switchId, {
       ftpUsername: 'buict',
       ftpPassword: 'not-used',
-    }, ''), /SNMP version/i);
+    }, ''), /SNMPv3 username/i);
     const row = db.connection.prepare('SELECT * FROM device_services WHERE device_id = ?').get(switchId);
     assert.equal(JSON.stringify(row ?? {}).includes('buict'), false);
   });
