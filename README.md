@@ -11,7 +11,7 @@ Legacy database import tools remain available to preserve existing user data.
 
 ## Current implementation
 
-Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; typed browser API client and authentication gate; browser inventory integration; backend unit/service and HTTP integration tests; frontend type-check and production build.
+Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; Cisco IOS-XE Switch Manager with SSH host-key pinning, structured port changes and a persistent terminal; opt-in, read-only SNMPv3 authPriv (SNMPv2c compatibility) for IF-MIB/IF-X-MIB interface reads and counter snapshots; typed browser API client and authentication gate; backend unit/service and HTTP integration tests; frontend type-check and production build.
 
 ## Device status is measured, never typed
 
@@ -58,7 +58,7 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance and real-workstation backup/restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP, Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Hikvision NVR camera discovery is implemented (0.7.5) and the Cameras page reads channels and per-channel status live from each recorder. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP interface reads are available on demand for registered Cisco IOS-XE switches; periodic SNMP scheduling and real-switch acceptance are not yet claimed. Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Hikvision NVR camera discovery is implemented (0.7.5) and the Cameras page reads channels and per-channel status live from each recorder. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
@@ -124,23 +124,21 @@ The installer configures the local Windows Service and opens the browser workspa
 The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
 
 
-## Switch ports: by hand or over SNMP
+## Switch ports and SNMP monitoring
 
-A device of type **Switch** has a **Ports** page with two ways to fill it, and both write the same table.
+A device of type **Switch** is managed through Switch Manager after it is registered in the inventory. The supported switch family for this deployment is **Cisco IOS-XE only**. Legacy vendor values are normalized to the Cisco IOS-XE adapter; an unrecognized device banner is not given a write-capable fallback adapter.
 
-**By hand** — port number, label, VLAN, link status and a free-text note. Nothing is guessed and nothing is overwritten later.
+The operator-maintained device_ports inventory remains separate from the observed switch_interfaces table. A refresh updates the live view of the switch and does not replace the operator's manual patch-panel notes.
 
-**From the switch** — one SNMPv2c query reads the interface table: name from `ifAlias` (falling back to `ifDescr`), link state from `ifOperStatus`, access VLAN from `dot1qPvid`, and speed from `ifHighSpeed`. Only physical Ethernet interfaces are listed (`ifType` 6); loopback, VLAN and tunnel pseudo-interfaces are excluded. Pseudo-interfaces such as `Vlan1` are not ports on a patch panel.
+The Switch details **Statistics** tab includes an SNMP workspace:
 
-The two sources coexist safely, which is the part that needed designing:
+- **Preferred:** SNMPv3 authPriv with SHA authentication and AES privacy. Authentication and privacy secrets are encrypted at rest and are never returned by the API.
+- **Compatibility:** SNMPv2c read community is supported for older switch configurations. The UI warns that its community is unencrypted on the network; use SNMPv3 where available.
+- **Read-only data:** system identity and IF-MIB / IF-X-MIB interface tables, including interface names, admin/oper state, speed, byte/packet counters, errors and discards. IF-X-MIB 64-bit counters are preferred where available, with IF-MIB counters as fallback.
+- **Persistence:** each successful operator-triggered read updates interface measurements and writes a timestamped counter snapshot to interface history. This is currently an on-demand read, not an automatically scheduled SNMP poller.
+- SNMP SET, discovery and configuration changes over SNMP are not implemented. Port configuration remains an explicit Cisco CLI operation over the registered switch connection.
 
-- a port entered by hand keeps its label and note for ever; an SNMP query only refreshes its measured status and VLAN, because the manual row is where the patch-panel note lives and no switch knows it;
-- a port the switch stops reporting is removed only when an earlier query recorded it — a manual row is never deleted by a probe;
-- a failed query writes nothing at all, so a flaky network cannot empty the inventory. The failure says which of timeout, unreachable, rejected community string or missing OID actually happened.
-
-The SNMP community string is used for that request only. It is not stored in the database, not written to the log, and not kept in browser storage. The SNMP port defaults to 161 and is configurable per query.
-
-SNMP is implemented in `backend/src/snmp/` against Node's built-in `dgram`, with a hand-written BER codec — no extra dependency in the installer. The client is tested against real encoded packets and a real UDP agent, not only mocks.
+The SNMP port defaults to UDP 161 and can be set per switch. A failed read does not delete the manual port inventory.
 
 ## Browser-based update workflow
 
@@ -216,28 +214,14 @@ This is an on-demand, read-only probe. It does not discover hosts, scan ports, p
 
 ## Switch Manager and the integrated terminal
 
-Switch Manager manages switches that are **already registered** in the device
-inventory. It does not scan a network and it never invents a device.
+Switch Manager manages **registered Cisco IOS-XE switches**. It does not scan a network and it never invents a device.
 
-1. Register the switch under Devices with type `Switch` and its management
-   address, then open **Switch Manager**.
-2. In **Settings**, enter the SSH username and password, the SSH port and,
-   optionally, the vendor. Leaving the vendor on *detect automatically* reads the
-   device's own banner. Leaving the password blank keeps the stored one.
-3. **Refresh** reads the device: model and version, capabilities, interfaces,
-   VLANs, and (on request) interface counters.
-4. Select ports on the map or in the list — click, Ctrl-click, Shift-click, or
-   right-click for the action menu. Every change shows its exact command list
-   before it runs, and the result is verified by reading the device again.
+1. Register the switch under Devices with type Switch and its management address, then open **Switch Manager**.
+2. In connection settings, enter the SSH username and password, management port and (when needed) enable secret. The vendor is fixed to Cisco IOS-XE; old vendor labels cannot select another command set.
+3. **Refresh / Read device** collects the device identity, capabilities, port state, switchport mode, access/native/allowed/voice VLAN data, VLANs and MAC table. Interface counters can be read separately.
+4. Select ports on the map or in the list — click, Ctrl-click, Shift-click or right-click for the action menu. Structured changes are validated and generated server-side, run on the connected switch session when available, and verified by reading the device again. The operator does not have to step through a separate Preview screen; the selected action is initiated from the switch workflow and its outcome is shown.
 
-The adapter decides what is possible. `cisco_ios`, `cisco_iosxe`, `hp_comware`,
-`hp_procurve`, `aruba_os` and `mikrotik_routeros` each implement their own command
-syntax; anything else gets a read-only adapter, so an unsupported action is never
-offered. A capability is reported as supported only after the device was read.
-
-`device_ports` (the operator's own port rows from the Switch ports page) is a
-separate record from `switch_interfaces` (what the device reported). A probe never
-overwrites the operator's data, and a manual note stays attached to its port.
+The production adapter registry exposes Cisco IOS-XE only. Other or unknown banners are not assigned another vendor's command syntax and remain read-only. Operator-maintained port rows remain separate from switch_interfaces, the latest observed switch state.
 
 ### Credentials
 

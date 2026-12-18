@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.9 — Cisco IOS-XE operations, terminal reliability and SNMP
+
+### Cisco IOS-XE-only Switch Manager
+- The production adapter registry now exposes Cisco IOS-XE only. Legacy vendor values are normalized to Cisco IOS-XE, while unknown banners do not receive another vendor's write-capable command set.
+- Structured port actions are initiated from the switch workflow without a separate Preview screen; the backend still validates the request, builds the CLI commands, executes and verifies the result.
+- Switch-port records now carry switchport mode, access/native/allowed/voice VLAN data and err-disabled state/reason when available from IOS-XE.
+
+### Terminal reliability
+- Ordered WebSocket input queues prevent snippets and keystrokes from being sent while a socket is still connecting.
+- Reconnect uses bounded exponential backoff with jitter.
+- A structured operation locks the borrowed terminal session against interleaved manual input.
+- Enforced a 24-active-session per-user limit and removed raw one-line input from audit JSON. SSH host-key pinning remains in place.
+
+### SNMP monitoring
+- Added encrypted per-switch SNMPv3 authentication/privacy credential storage (SHA/AES) and legacy SNMPv2c read-community compatibility.
+- Added read-only sysDescr/system, IF-MIB and IF-X-MIB reads for registered Cisco IOS-XE switches.
+- Successful manual reads update observed interfaces and append counter snapshots to interface history. SNMP SET and automatic periodic polling are not part of this increment.
+
+### User interface
+- Added seven persistent global themes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone.
+- Port operations now use a single Apply action and display verified per-port results rather than requiring a separate Preview step.
+
 ## 1.1.8 — The port map looks like the switch, and the VLAN list is editable
 
 Thirteen changes reported from use, all about the screen standing between the

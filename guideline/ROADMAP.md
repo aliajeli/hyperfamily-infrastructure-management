@@ -14,7 +14,7 @@
 | 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, independent 1–60 second router/non-router schedules and 1–30 day history retention added; visual and Windows acceptance pending |
 | 2D | Dashboard request consolidation and shared probe queue | IMPLEMENTED FOUNDATION; single batched dashboard endpoint, incremental history, 429 backoff, bounded shared probe queue with per-device de-duplication, probe metrics and live system status added; automated regression tests pass, Windows load acceptance pending |
 | 2E | Dashboard layout, branch pages and full-page editors | IMPLEMENTED FOUNDATION; fixed three-row dashboard (4x25% statistics, probe+policy side by side, branch panel fitting eight cards without page scroll), dedicated branch page with ping-latency charts and tabs, full-page branch/device editors; automated chart tests pass, visual and Windows acceptance pending |
-| 2C | SNMP metrics and approved device integrations | TODO |
+| 2C | SNMP metrics and approved device integrations | IMPLEMENTED FOUNDATION for on-demand Cisco IOS-XE SNMPv3 authPriv / SNMPv2c reads; IF-MIB/IF-X-MIB interface snapshots and encrypted per-switch credentials added; scheduled polling, trend UI and real-switch acceptance remain |
 | 3 | Windows Agent and deployment | TODO |
 
 ## Browser UI and interaction design
@@ -147,3 +147,12 @@ Implemented in this increment:
 
 Status: IMPLEMENTED IN SOURCE AND AUTOMATED-TESTED on Linux CI (84 unit tests with 1 intentional skip, 2 HTTP integration tests, frontend type-check/build). Real Windows workstation acceptance for 100–500 device probe load, multi-branch dashboard load and installer/upgrade/rollback remains required.
 
+
+ 
+## Switch Manager and Terminal reliability increment
+
+The active switch-management scope is Cisco IOS-XE only. Legacy vendor strings are normalized to this adapter; the production adapter registry exposes no HPE, Aruba or MikroTik command set, and unknown banners remain read-only. Structured port operations validate and build commands server-side, are initiated from the switch workflow without a separate user-facing Preview screen, and verify the resulting device state.
+
+Terminal input is queued while a WebSocket is connecting, multi-line snippet sends preserve order, reconnect uses bounded exponential backoff with jitter, and interactive input is paused while a structured operation owns the borrowed switch session. A per-user active-session cap is enforced. One-line terminal input values are not copied into Audit JSON. SSH host-key TOFU pinning and mismatch rejection are retained.
+
+Port snapshots include IOS-XE access/trunk mode, access/native/allowed/voice VLAN fields and err-disabled state/reason when the switch supplies it. Remaining physical acceptance includes live IOS-XE models/firmware, SNMP credentials, counter wrap behavior, stack/port-channel variants and visual review on a real workstation.

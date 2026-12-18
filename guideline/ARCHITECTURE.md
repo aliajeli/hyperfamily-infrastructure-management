@@ -31,7 +31,7 @@ active-release.json is an informational manifest written through a temporary fil
 - Backend listener remains bound to 127.0.0.1:4317.
 - SQLite database remains under ProgramData and is never placed inside a version directory.
 - No Electron runtime or installer is supported.
-- No network discovery, SNMP, MikroTik API, Winbox, Hikvision API, endpoint agent, RDP or remote command is enabled.
+- No network discovery, MikroTik API, Winbox, Hikvision API, endpoint agent or RDP is enabled. Cisco IOS-XE SSH/Telnet CLI operations are operator-initiated structured actions; SNMPv3 authPriv (with explicit SNMPv2c compatibility) is an operator-triggered, read-only IF-MIB/IF-X-MIB poll. SNMP SET and periodic SNMP scheduling are not enabled.
 - LAN binding remains disabled until HTTPS/TLS, durable API-wide rate limiting, origin/CSRF controls, secure cookies and restrictive Windows Firewall behavior are implemented and tested. The generic API-wide NestJS throttle is currently process-local; the bootstrap/login limits are persisted in SQLite.
 
 ## Remaining production gates
