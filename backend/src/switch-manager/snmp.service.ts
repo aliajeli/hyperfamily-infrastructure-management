@@ -1,0 +1,283 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { DatabaseService } from '../database/database.service';
+import { openSecret } from '../cameras/camera-crypto';
+
+const snmp: any = require('net-snmp');
+
+type StoredServices = {
+  snmp_version: string;
+  snmp_port: number;
+  snmp_community_ciphertext: string;
+  snmp_community_iv: string;
+  snmp_community_tag: string;
+  snmp_username: string;
+  snmp_security_level: string;
+  snmp_auth_ciphertext: string;
+  snmp_auth_iv: string;
+  snmp_auth_tag: string;
+  snmp_privacy_ciphertext: string;
+  snmp_privacy_iv: string;
+  snmp_privacy_tag: string;
+  snmp_context: string;
+  snmp_timeout_ms: number;
+};
+
+type SnmpTableRow = Record<number, unknown>;
+
+export type SnmpInterfaceSnapshot = {
+  ifIndex: number;
+  interfaceName: string;
+  description: string;
+  speedMbps: number | null;
+  adminStatus: 'up' | 'down' | 'unknown';
+  operStatus: string;
+  rxBytes: number | null;
+  txBytes: number | null;
+  rxPackets: number | null;
+  txPackets: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDiscards: number | null;
+  txDiscards: number | null;
+};
+
+function valueText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (Buffer.isBuffer(value)) return value.toString('utf8').replace(/\0/g, '').trim();
+  if (typeof value === 'bigint') return value.toString();
+  return String(value);
+}
+
+function valueNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const number = Number(valueText(value));
+  return Number.isFinite(number) ? number : null;
+}
+
+function statusName(value: unknown): string {
+  const status = valueNumber(value);
+  if (status === 1) return 'up';
+  if (status === 2) return 'down';
+  if (status === 3) return 'testing';
+  if (status === 5) return 'dormant';
+  if (status === 6) return 'notPresent';
+  if (status === 7) return 'lowerLayerDown';
+  return 'unknown';
+}
+
+export function parseSnmpInterfaceTables(
+  ifTable: Record<string, SnmpTableRow>,
+  ifXTable: Record<string, SnmpTableRow>,
+): SnmpInterfaceSnapshot[] {
+  return Object.entries(ifTable).map(([indexText, row]) => {
+    const ifIndex = Number(indexText);
+    const extended = ifXTable[indexText] ?? {};
+    const interfaceName = valueText(extended[1]) || valueText(row[2]) || 'ifIndex-' + indexText;
+    const highSpeed = valueNumber(extended[15]);
+    const speedBits = valueNumber(row[5]);
+    const speedMbps = highSpeed !== null && highSpeed > 0
+      ? highSpeed
+      : speedBits !== null && speedBits > 0 ? Math.round(speedBits / 1_000_000) : null;
+    const rxUnicast = valueNumber(row[11]);
+    const rxNonUnicast = valueNumber(row[12]);
+    const txUnicast = valueNumber(row[17]);
+    const txNonUnicast = valueNumber(row[18]);
+    const admin = valueNumber(row[7]);
+    return {
+      ifIndex,
+      interfaceName,
+      description: valueText(row[2]),
+      speedMbps,
+      adminStatus: admin === 1 ? 'up' : admin === 2 ? 'down' : 'unknown',
+      operStatus: statusName(row[8]),
+      rxBytes: valueNumber(extended[6]) ?? valueNumber(row[10]),
+      txBytes: valueNumber(extended[10]) ?? valueNumber(row[16]),
+      rxPackets: rxUnicast === null && rxNonUnicast === null ? null : (rxUnicast ?? 0) + (rxNonUnicast ?? 0),
+      txPackets: txUnicast === null && txNonUnicast === null ? null : (txUnicast ?? 0) + (txNonUnicast ?? 0),
+      rxErrors: valueNumber(row[14]),
+      txErrors: valueNumber(row[20]),
+      rxDiscards: valueNumber(row[13]),
+      txDiscards: valueNumber(row[19]),
+    };
+  }).sort((left, right) => left.ifIndex - right.ifIndex);
+}
+
+function getValues(session: any, oids: string[]): Promise<any[]> {
+  return new Promise((resolve, reject) => {
+    session.get(oids, (error: Error | null, varbinds: any[]) => {
+      if (error) return reject(error);
+      const invalid = (varbinds ?? []).find((binding) => snmp.isVarbindError(binding));
+      if (invalid) return reject(new Error(snmp.varbindError(invalid)));
+      resolve(varbinds ?? []);
+    });
+  });
+}
+
+function getTable(session: any, oid: string): Promise<Record<string, SnmpTableRow>> {
+  return new Promise((resolve, reject) => {
+    session.table(oid, 25, (error: Error | null, table: Record<string, SnmpTableRow>) => {
+      if (error) return reject(error);
+      resolve(table ?? {});
+    });
+  });
+}
+
+function sqliteCounter(value: number | null): number | null {
+  if (value === null) return null;
+  return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(value)));
+}
+
+@Injectable()
+export class SwitchSnmpService {
+  constructor(private readonly db: DatabaseService) {}
+
+  async readDevice(deviceId: string, actorId = '') {
+    const device = this.db.connection
+      .prepare("SELECT id, name, management_ip FROM devices WHERE id = ? AND device_type = 'switch'")
+      .get(deviceId) as { id: string; name: string; management_ip: string } | undefined;
+    if (!device) throw new NotFoundException('The switch was not found.');
+    const config = this.db.connection
+      .prepare('SELECT * FROM device_services WHERE device_id = ?')
+      .get(deviceId) as StoredServices | undefined;
+    if (!config) throw new BadRequestException('Configure SNMP settings for this switch first.');
+
+    const version = config.snmp_version || '3';
+    const port = Number(config.snmp_port || 161);
+    const timeout = Math.min(15_000, Math.max(500, Number(config.snmp_timeout_ms || 3000)));
+    let session: any;
+
+    if (version === '3') {
+      const username = String(config.snmp_username || '').trim();
+      if (!username || !config.snmp_auth_ciphertext) {
+        throw new BadRequestException('SNMPv3 is not configured. Set its username and authentication password.');
+      }
+      const authPassword = openSecret({
+        ciphertext: config.snmp_auth_ciphertext,
+        iv: config.snmp_auth_iv,
+        tag: config.snmp_auth_tag,
+      });
+      const securityLevel = config.snmp_security_level || 'authPriv';
+      if (securityLevel === 'authPriv' && !config.snmp_privacy_ciphertext) {
+        throw new BadRequestException('SNMPv3 authPriv requires a privacy password.');
+      }
+      const user: Record<string, unknown> = {
+        name: username,
+        level: securityLevel === 'authNoPriv' ? snmp.SecurityLevel.authNoPriv : snmp.SecurityLevel.authPriv,
+        authProtocol: snmp.AuthProtocols.sha,
+        authKey: authPassword,
+      };
+      if (securityLevel === 'authPriv') {
+        user.privProtocol = snmp.PrivProtocols.aes;
+        user.privKey = openSecret({
+          ciphertext: config.snmp_privacy_ciphertext,
+          iv: config.snmp_privacy_iv,
+          tag: config.snmp_privacy_tag,
+        });
+      }
+      session = snmp.createV3Session(device.management_ip, user, {
+        port,
+        retries: 1,
+        timeout,
+        version: snmp.Version3,
+        context: config.snmp_context || '',
+      });
+    } else if (version === '2c') {
+      if (!config.snmp_community_ciphertext) {
+        throw new BadRequestException('SNMPv2c read community is not configured.');
+      }
+      const community = openSecret({
+        ciphertext: config.snmp_community_ciphertext,
+        iv: config.snmp_community_iv,
+        tag: config.snmp_community_tag,
+      });
+      session = snmp.createSession(device.management_ip, community, {
+        port,
+        retries: 1,
+        timeout,
+        version: snmp.Version2c,
+      });
+    } else {
+      throw new BadRequestException('Only SNMPv3 and SNMPv2c are supported.');
+    }
+
+    const capturedAt = new Date().toISOString();
+    try {
+      const system = await getValues(session, [
+        '1.3.6.1.2.1.1.1.0',
+        '1.3.6.1.2.1.1.2.0',
+        '1.3.6.1.2.1.1.3.0',
+        '1.3.6.1.2.1.1.5.0',
+        '1.3.6.1.2.1.1.6.0',
+      ]);
+      const ifTable = await getTable(session, '1.3.6.1.2.1.2.2');
+      let ifXTable: Record<string, SnmpTableRow> = {};
+      try {
+        ifXTable = await getTable(session, '1.3.6.1.2.1.31.1.1.1');
+      } catch {
+        // IF-MIB remains available when the device restricts IF-X-MIB.
+      }
+      const interfaces = parseSnmpInterfaceTables(ifTable, ifXTable);
+      if (!interfaces.length) throw new Error('The SNMP agent returned no IF-MIB interfaces.');
+
+      const upsert = this.db.connection.prepare(
+        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,speed_mbps,updated_at) ' +
+        "VALUES (?,?,?,?,?,'ethernet',?,?,?,?) " +
+        'ON CONFLICT(device_id,interface_name) DO UPDATE SET ' +
+        "description=CASE WHEN excluded.description<>'' THEN excluded.description ELSE switch_interfaces.description END, " +
+        'admin_status=excluded.admin_status, oper_status=excluded.oper_status, ' +
+        'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), updated_at=excluded.updated_at',
+      );
+      const snapshot = this.db.connection.prepare(
+        'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +
+        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      );
+      const persist = this.db.connection.transaction(() => {
+        for (const entry of interfaces) {
+          const digits = entry.interfaceName.match(/(\d+)\s*$/);
+          const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
+          upsert.run(
+            randomUUID(), deviceId, entry.interfaceName.slice(0, 120), portIndex,
+            entry.description.slice(0, 240), entry.adminStatus, entry.operStatus, entry.speedMbps, capturedAt,
+          );
+          snapshot.run(
+            randomUUID(), deviceId, entry.interfaceName, capturedAt,
+            sqliteCounter(entry.rxBytes), sqliteCounter(entry.txBytes),
+            sqliteCounter(entry.rxPackets), sqliteCounter(entry.txPackets),
+            sqliteCounter(entry.rxErrors), sqliteCounter(entry.txErrors),
+            sqliteCounter(entry.rxDiscards), sqliteCounter(entry.txDiscards),
+            entry.operStatus,
+          );
+        }
+      });
+      persist();
+
+      if (actorId) {
+        this.db.connection
+          .prepare('INSERT INTO audit_events (id, actor_user_id, action, entity_type, entity_id, details_json) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(randomUUID(), actorId, 'switch.snmp.read', 'device', deviceId, JSON.stringify({
+            protocol: version,
+            interfaces: interfaces.length,
+            capturedAt,
+          }));
+      }
+
+      return {
+        deviceId,
+        deviceName: device.name,
+        protocol: version,
+        capturedAt,
+        system: {
+          description: valueText(system[0]?.value),
+          objectId: valueText(system[1]?.value),
+          uptime: valueText(system[2]?.value),
+          name: valueText(system[3]?.value),
+          location: valueText(system[4]?.value),
+        },
+        interfaces,
+      };
+    } finally {
+      session.close();
+    }
+  }
+}
