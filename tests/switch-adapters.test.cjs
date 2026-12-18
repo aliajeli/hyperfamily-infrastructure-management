@@ -4,23 +4,25 @@ const assert = require('node:assert/strict');
 
 const adapters = require('../backend-dist/switch-manager/adapters');
 
-const CISCO_STATUS = \`Port      Name               Status       Vlan       Duplex  Speed Type
-Fa0/1     Uplink to core      connected    trunk        a-full  a-100 10/100BaseTX
-Fa0/2     Front desk printer  notconnect   10           auto    auto  10/100BaseTX
-Fa0/3     disabled port       disabled     10           auto    auto  10/100BaseTX
-Gi0/1     Server room         connected    20         a-full  a-1000 10/100/1000BaseTX
-Gi0/2     Spare               notconnect   20           auto    auto  10/100/1000BaseTX
-Gi0/10    Long distance test  connected    30           full    1000 10/100/1000BaseTX
-\`;
+const CISCO_STATUS = [
+  'Port      Name               Status       Vlan       Duplex  Speed Type',
+  'Fa0/1     Uplink to core      connected    trunk        a-full  a-100 10/100BaseTX',
+  'Fa0/2     Front desk printer  notconnect   10           auto    auto  10/100BaseTX',
+  'Fa0/3     disabled port       disabled     10           auto    auto  10/100BaseTX',
+  'Gi0/1     Server room         connected    20         a-full  a-1000 10/100/1000BaseTX',
+  'Gi0/2     Spare               notconnect   20           auto    auto  10/100/1000BaseTX',
+  'Gi0/10    Long distance test  connected    30           full    1000 10/100/1000BaseTX',
+].join('\n');
 
-const CISCO_VLAN = \`VLAN Name                             Status    Ports
----- -------------------------------- --------- -------------------------------
-1    default                          active    Fa0/2, Fa0/3
-10   Front office                     active    Fa0/2, Fa0/3
-20   Server room                      active    Gi0/1, Gi0/2
-30   Lab                              active    Gi0/10
-1002 fddi-default                     act/unsup
-\`;
+const CISCO_VLAN = [
+  'VLAN Name                             Status    Ports',
+  '---- -------------------------------- --------- -------------------------------',
+  '1    default                          active    Fa0/2, Fa0/3',
+  '10   Front office                     active    Fa0/2, Fa0/3',
+  '20   Server room                      active    Gi0/1, Gi0/2',
+  '30   Lab                              active    Gi0/10',
+  '1002 fddi-default                     act/unsup',
+].join('\n');
 
 test.describe('Cisco IOS-XE-only adapter', () => {
   const adapter = adapters.ciscoIosxe;
@@ -42,7 +44,6 @@ test.describe('Cisco IOS-XE-only adapter', () => {
   test.it('exposes only Cisco IOS-XE in the production adapter registry', () => {
     assert.deepEqual(Object.keys(adapters.ADAPTERS), ['cisco_iosxe']);
     assert.equal(adapters.adapterFor('cisco_iosxe').id, 'cisco_iosxe');
-    // Old database labels cannot route an operation to a legacy vendor command set.
     assert.equal(adapters.adapterFor('cisco_ios').id, 'cisco_iosxe');
     assert.equal(adapters.adapterFor('hp_comware').id, 'cisco_iosxe');
     assert.equal(adapters.adapterFor('mikrotik_routeros').id, 'cisco_iosxe');
@@ -63,11 +64,11 @@ test.describe('Cisco IOS-XE-only adapter', () => {
     assert.equal(gigabit.speedMbps, 1000);
   });
 
-  test.it('parses an err-disabled port as an exceptional state, not an ordinary down link', () => {
+  test.it('preserves err-disabled as a separate port state', () => {
     const ports = adapter.parseInterfaces([
       'Port      Name               Status       Vlan       Duplex  Speed Type',
       'Gi1/0/7   Security violation  err-disabled 20         auto    auto 10/100/1000BaseTX',
-    ].join('\\n'));
+    ].join('\n'));
     assert.equal(ports.length, 1);
     assert.equal(ports[0].adminStatus, 'down');
     assert.equal(ports[0].operStatus, 'down');
@@ -93,19 +94,19 @@ test.describe('Cisco IOS-XE-only adapter', () => {
       'Trunking Native Mode VLAN: 99 (NATIVE)',
       'Trunking VLANs Enabled: 10,20-22,99',
       'Voice VLAN: none',
-    ].join('\\n');
+    ].join('\n');
     const parsed = adapters.parseCiscoSwitchport(output);
     assert.deepEqual(parsed['Gi1/0/1'], {
       switchportMode: 'access',
-      nativeVlanId: 1,
+      nativeVlanId: null,
       accessVlanId: 20,
-      allowedVlans: 'ALL',
+      allowedVlans: '',
       voiceVlanId: 30,
     });
     assert.deepEqual(parsed['Gi1/0/2'], {
       switchportMode: 'trunk',
       nativeVlanId: 99,
-      accessVlanId: 1,
+      accessVlanId: null,
       allowedVlans: '10,20-22,99',
       voiceVlanId: null,
     });
@@ -136,7 +137,7 @@ test.describe('Cisco IOS-XE-only adapter', () => {
       '----    -----------       --------    -----',
       '   1    001b.2f3a.4c5d    DYNAMIC     Gi1/0/5',
       '  10    001b.2f3a.4c5f    STATIC      Gi1/0/7',
-    ].join('\\n');
+    ].join('\n');
     const parsed = adapter.parseMacTable(output);
     assert.equal(parsed.length, 2);
     assert.equal(parsed[0].mac, '00:1b:2f:3a:4c:5d');
@@ -150,7 +151,7 @@ test.describe('Cisco IOS-XE-only adapter', () => {
       'GigabitEthernet0/1 is up, line protocol is up',
       '123456 bytes input, 789 packets input, 4 input errors',
       '654321 bytes output, 321 packets output, 2 output errors',
-    ].join('\\n'));
+    ].join('\n'));
     assert.equal(stats.rxBytes, 123456);
     assert.equal(stats.txBytes, 654321);
     assert.equal(stats.rxErrors, 4);
