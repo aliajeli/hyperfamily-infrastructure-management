@@ -21,6 +21,7 @@ import type { ContextAction } from './port-context-menu';
 const ACTION_TITLES: Partial<Record<ContextAction, string>> = {
   enable: 'Enable ports',
   disable: 'Disable ports',
+  restart: 'Restart ports (5-second downtime)',
   vlan: 'Configure VLAN',
   description: 'Change description',
   speed: 'Set port speed',

@@ -681,15 +681,25 @@ export class TerminalService implements OnModuleInit {
             '\u001b[33m[privilege 15 was not confirmed; type en and the enable password on this screen]\u001b[0m\r\n',
           );
         }
-      } else if (target.protocol !== 'telnet' && target.enableSecret) {
-        const outcome = await enterEnableMode(runtime.channel, target.enableSecret, /#\s*$/, 12_000);
-        if (outcome.entered) {
-          this.append(runtime, '\u001b[90m[in enable mode]\u001b[0m\r\n');
+      } else if (target.protocol !== 'telnet') {
+        if (target.enableSecret) {
+          const outcome = await enterEnableMode(runtime.channel, target.enableSecret, /#\s*$/, 12_000);
+          if (outcome.entered) {
+            this.append(runtime, '\u001b[90m[in enable mode]\u001b[0m\r\n');
+            // Some SSH CLIs open the shell without painting the privileged prompt until one empty
+            // line is submitted. enterEnableMode only nudges while it is negotiating; redraw after
+            // it has confirmed the prompt so the sidebar can see it immediately on first open.
+            runtime.channel.write('\r');
+          } else {
+            this.append(
+              runtime,
+              '\u001b[33m[the enable password was not accepted — the session is not privileged; type en and the password on this screen]\u001b[0m\r\n',
+            );
+          }
         } else {
-          this.append(
-            runtime,
-            '\u001b[33m[the enable password was not accepted — the session is not privileged; type en and the password on this screen]\u001b[0m\r\n',
-          );
+          // SSH authentication is complete, but some switches wait for an empty line before
+          // displaying their first prompt. Nudge only SSH; TELNET's login flow is unchanged.
+          runtime.channel.write('\r');
         }
       } else if (!manual && telnetLoginReady && target.protocol === 'telnet') {
         // The login output and the transcript notes were produced at different times. Redraw the

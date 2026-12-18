@@ -85,6 +85,7 @@ export type VlanChange =
 export type PortSetting =
   | { kind: 'enable' }
   | { kind: 'disable' }
+  | { kind: 'restart' }
   | { kind: 'description'; value: string }
   | { kind: 'speed'; value: string }
   | { kind: 'duplex'; value: 'full' | 'half' | 'auto' }

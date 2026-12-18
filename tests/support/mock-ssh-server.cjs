@@ -88,7 +88,7 @@ function startMockSwitch(options) {
           const stream = acceptShell();
           stream.write(options.banner ?? '');
           currentPrompt = shellPrompt;
-          stream.write(currentPrompt);
+          if (!options.promptOnNudge) stream.write(currentPrompt);
           /** The privileged-mode handshake, only when the mock was asked to have one. */
           let waitingForEnableSecret = false;
           stream.on('data', (chunk) => {
@@ -96,7 +96,11 @@ function startMockSwitch(options) {
             state.shellInput.push(text);
             // Echo, then answer a line with the configured response.
             stream.write(text);
-            for (const line of text.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean)) {
+            for (const line of text.split(/\r?\n/).map((entry) => entry.trim())) {
+              if (!line) {
+                if (options.promptOnNudge) stream.write('\r\n' + currentPrompt);
+                continue;
+              }
               /**
                * `en` and its secret, exactly as a switch asks for them.
                *
