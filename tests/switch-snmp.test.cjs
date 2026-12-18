@@ -71,8 +71,8 @@ test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
       },
       '9': {
         1: 'Te1/0/9',
-        6: Buffer.from('0080000000000001', 'hex'), // 9-byte payload with BER sign-protection zero
-        10: Buffer.from('0080000000000002', 'hex'),
+        6: Buffer.from('008000000000000001', 'hex'), // 9-byte payload with BER sign-protection zero
+        10: Buffer.from('008000000000000002', 'hex'),
         15: 10000,
       },
     };
