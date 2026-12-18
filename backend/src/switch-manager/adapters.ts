@@ -57,6 +57,17 @@ export type ParsedInterface = {
   voiceVlanId?: number | null;
   errDisabled?: boolean;
   errDisabledReason?: string;
+  portChannel?: string;
+  stpState?: string;
+  stpRole?: string;
+  poeDevice?: string;
+  poeClass?: string;
+  poeMaxPowerMw?: number | null;
+  neighborName?: string;
+  neighborPort?: string;
+  neighborPlatform?: string;
+  neighborAddress?: string;
+  neighborProtocol?: string;
 };
 
 export type ParsedVlan = { vlanId: number; name: string; status: 'active' | 'suspended' | 'unknown' };
@@ -441,6 +452,163 @@ export function parseCiscoErrDisabled(output: string): Record<string, string> {
   return result;
 }
 
+/** Normalize IOS-XE long and abbreviated interface names to the same key. */
+export function canonicalCiscoInterfaceName(value: string): string {
+  const name = String(value ?? '').trim().replace(/\([A-Za-z]+\)$/, '');
+  const aliases: [RegExp, string][] = [
+    [/^TwentyFiveGigE/i, 'Twe'],
+    [/^HundredGigE/i, 'Hu'],
+    [/^FortyGigabitEthernet/i, 'Fo'],
+    [/^TenGigabitEthernet/i, 'Te'],
+    [/^GigabitEthernet/i, 'Gi'],
+    [/^FastEthernet/i, 'Fa'],
+    [/^Port-?channel/i, 'Po'],
+    [/^Ethernet/i, 'Eth'],
+  ];
+  for (const [pattern, prefix] of aliases) {
+    if (pattern.test(name)) return name.replace(pattern, prefix);
+  }
+  return name;
+}
+
+/** Maps physical members in IOS-XE EtherChannel summary output to their Port-channel. */
+export function parseCiscoEtherchannel(output: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of output.split(/\r?\n/)) {
+    const row = line.match(/^\s*\d+\s+(Po\d+)\([^)]+\)\s+\S+\s+(.+)$/i);
+    if (!row) continue;
+    const channel = canonicalCiscoInterfaceName(row[1]);
+    const ports = row[2].match(/\b(?:TwentyFiveGigE|HundredGigE|FortyGigabitEthernet|TenGigabitEthernet|GigabitEthernet|FastEthernet|Twe|Hu|Fo|Te|Gi|Fa|Eth)\w*(?:\/[\w.-]+)*(?:\([A-Za-z]+\))?/gi) ?? [];
+    for (const port of ports) {
+      const key = canonicalCiscoInterfaceName(port);
+      if (key && !key.startsWith('Po')) result[key] = channel;
+    }
+  }
+  return result;
+}
+
+/** Reads each VLAN's role and forwarding state from IOS-XE spanning-tree output. */
+export function parseCiscoSpanningTree(output: string): Record<string, { state: string; role: string }> {
+  const result: Record<string, { state: string; role: string }> = {};
+  let vlan = '';
+  const roleNames: Record<string, string> = {
+    root: 'root', desg: 'designated', altn: 'alternate', back: 'backup', boun: 'boundary', mstr: 'master',
+  };
+  const stateNames: Record<string, string> = {
+    fwd: 'forwarding', blk: 'blocking', lrn: 'learning', lis: 'listening', dis: 'disabled', bkn: 'inconsistent',
+  };
+  for (const line of output.split(/\r?\n/)) {
+    const vlanMatch = line.match(/^\s*VLAN(\d+)\s*$/i);
+    if (vlanMatch) {
+      vlan = vlanMatch[1];
+      continue;
+    }
+    const row = line.match(/^\s*((?:TwentyFiveGigE|HundredGigE|FortyGigabitEthernet|TenGigabitEthernet|GigabitEthernet|FastEthernet|Port-?channel|Twe|Hu|Fo|Te|Gi|Fa|Po)\S*)\s+(Root|Desg|Altn|Back|Boun|Mstr)\s+(FWD|BLK|LRN|LIS|DIS|BKN\*?)/i);
+    if (!row) continue;
+    const key = canonicalCiscoInterfaceName(row[1]);
+    const role = roleNames[row[2].toLowerCase()] ?? row[2].toLowerCase();
+    const stateCode = row[3].replace(/\*$/, '').toLowerCase();
+    const state = stateNames[stateCode] ?? stateCode;
+    const prefix = vlan ? 'VLAN ' + vlan + ' ' : '';
+    const current = result[key] ?? { state: '', role: '' };
+    const states = current.state ? current.state.split(', ') : [];
+    const roles = current.role ? current.role.split(', ') : [];
+    const stateEntry = prefix + state;
+    const roleEntry = prefix + role;
+    if (!states.includes(stateEntry)) states.push(stateEntry);
+    if (!roles.includes(roleEntry)) roles.push(roleEntry);
+    result[key] = { state: states.join(', ').slice(0, 500), role: roles.join(', ').slice(0, 300) };
+  }
+  return result;
+}
+
+/** Parses the tabular show power inline result; watt values are normalized to milliwatts. */
+export function parseCiscoPowerInline(output: string): Record<string, {
+  enabled: boolean;
+  powerMw: number | null;
+  maxPowerMw: number | null;
+  device: string;
+  deviceClass: string;
+}> {
+  const result: Record<string, {
+    enabled: boolean;
+    powerMw: number | null;
+    maxPowerMw: number | null;
+    device: string;
+    deviceClass: string;
+  }> = {};
+  for (const line of output.split(/\r?\n/)) {
+    const cells = line.trim().split(/\s+/);
+    if (cells.length < 7 || !/^(?:TwentyFiveGigE|HundredGigE|FortyGigabitEthernet|TenGigabitEthernet|GigabitEthernet|FastEthernet|Twe|Hu|Fo|Te|Gi|Fa)\S*/i.test(cells[0])) continue;
+    const power = Number(cells[3]);
+    const maxPower = Number(cells[cells.length - 1]);
+    const powerMw = Number.isFinite(power) && power >= 0 ? Math.round(power * 1000) : null;
+    const maxPowerMw = Number.isFinite(maxPower) && maxPower >= 0 ? Math.round(maxPower * 1000) : null;
+    const device = cells.slice(4, -2).join(' ').replace(/^n\/a$/i, '');
+    const deviceClass = /^n\/a$/i.test(cells[cells.length - 2]) ? '' : cells[cells.length - 2];
+    const key = canonicalCiscoInterfaceName(cells[0]);
+    result[key] = {
+      enabled: !/^(off|never)$/i.test(cells[1]) && /^on$/i.test(cells[2]),
+      powerMw,
+      maxPowerMw,
+      device,
+      deviceClass,
+    };
+  }
+  return result;
+}
+
+export type CiscoNeighborInfo = {
+  name: string;
+  port: string;
+  platform: string;
+  address: string;
+};
+
+function neighborField(block: string, pattern: RegExp): string {
+  return block.match(pattern)?.[1]?.trim() ?? '';
+}
+
+/** Parses detailed CDP entries, preserving local and remote interface identities. */
+export function parseCiscoCdpNeighbors(output: string): Record<string, CiscoNeighborInfo> {
+  const result: Record<string, CiscoNeighborInfo> = {};
+  const blocks = output.split(/(?=^Device ID:\s*)/im);
+  for (const block of blocks) {
+    const name = neighborField(block, /^Device ID:\s*(.+)$/im);
+    const local = neighborField(block, /^Interface:\s*([^,]+)/im);
+    if (!name || !local) continue;
+    result[canonicalCiscoInterfaceName(local)] = {
+      name: name.slice(0, 160),
+      port: neighborField(block, /^Interface:\s*[^,]+,\s*Port ID \(outgoing port\):\s*(.+)$/im).slice(0, 120),
+      platform: neighborField(block, /^Platform:\s*([^,\r\n]+)/im).slice(0, 160),
+      address: neighborField(block, /^\s*IP address:\s*([0-9.]+)/im).slice(0, 64),
+    };
+  }
+  return result;
+}
+
+/** Parses LLDP detail records; CDP remains a fallback on older Cisco images. */
+export function parseCiscoLldpNeighbors(output: string): Record<string, CiscoNeighborInfo> {
+  const result: Record<string, CiscoNeighborInfo> = {};
+  const blocks = output.split(/(?=^Local Intf:\s*)/im);
+  for (const block of blocks) {
+    const local = neighborField(block, /^Local Intf:\s*(.+)$/im);
+    if (!local) continue;
+    const name = neighborField(block, /^System Name:\s*(.+)$/im) ||
+      neighborField(block, /^Chassis id:\s*(.+)$/im);
+    const platform = neighborField(block, /^System Description:\s*(.+)$/im);
+    const port = neighborField(block, /^Port id:\s*(.+)$/im);
+    const address = neighborField(block, /^\s*(?:IP|Management Address):\s*([0-9.]+)/im);
+    result[canonicalCiscoInterfaceName(local)] = {
+      name: name.slice(0, 160),
+      port: port.slice(0, 120),
+      platform: platform.slice(0, 160),
+      address: address.slice(0, 64),
+    };
+  }
+  return result;
+}
+
 export function parseCiscoSwitchport(output: string): Record<string, CiscoSwitchportInfo> {
   const result: Record<string, CiscoSwitchportInfo> = {};
   const blocks = output.split(/(?=^Name:\s*)/im);
@@ -471,7 +639,7 @@ export function parseCiscoSwitchport(output: string): Record<string, CiscoSwitch
     const accessText = field('Access Mode VLAN');
     const allowed = field('Trunking VLANs Enabled');
     const voice = field('Voice VLAN');
-    result[name] = {
+    result[canonicalCiscoInterfaceName(name)] = {
       switchportMode,
       nativeVlanId: switchportMode === 'trunk' ? vlanNumber(nativeText) : null,
       accessVlanId: switchportMode === 'access' ? vlanNumber(accessText) : null,
