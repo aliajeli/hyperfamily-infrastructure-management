@@ -4,11 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 
 /**
- * Standalone build for the theme preview.
- *
- * Deliberately independent from the root workspace: its own React 19 and
- * Tailwind 4 toolchain, its own tsconfig and its own dev/build scripts. The
- * production app keeps building with the untouched root configuration.
+ * Production frontend build, with its own React and Tailwind toolchain.
  */
 export default defineConfig({
   plugins: [react(), tailwindcss()],

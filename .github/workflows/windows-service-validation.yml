@@ -58,14 +58,6 @@ jobs:
             }
           }
           Invoke-Build 'backend build' 'npm' @('run','backend:build')
-          # The previous interface at /legacy is built from src/. Its dist output
-          # is git-ignored, so this build is mandatory; without it the payload
-          # staging step fails on a missing dist directory.
-          Invoke-Build 'legacy browser build' 'npm' @('run','build')
-          if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) {
-            Write-Host '::error title=Legacy build output missing::dist/index.html was not produced.'
-            throw 'Legacy build did not produce dist/index.html'
-          }
           Invoke-Build 'theme dependency install' 'npm' @('install','--prefix','theme','--no-audit','--no-fund')
           Invoke-Build 'theme single-file build' 'npm' @('run','theme:build:single')
           if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
@@ -120,16 +112,10 @@ jobs:
             Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse -Force
           }
           Step 'web assets' {
-            # The new console is the application at /; the previous interface stays
-            # available at /legacy for one release so a rollback needs no reinstall.
             if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) { throw 'Theme build is missing' }
-            if (-not (Test-Path -LiteralPath 'dist' -PathType Container)) { throw 'The legacy browser build (dist/) is missing; run npm run build before staging.' }
-            if (-not (Test-Path -LiteralPath 'dist/index.html' -PathType Leaf)) { throw 'The legacy browser build has no index.html.' }
             Copy-Item theme/dist-single/index.html staging/wwwroot/index.html -Force
             New-Item -ItemType Directory -Force staging/wwwroot/theme | Out-Null
             Copy-Item theme/dist-single/index.html staging/wwwroot/theme/index.html -Force
-            New-Item -ItemType Directory -Force staging/wwwroot/legacy | Out-Null
-            Copy-Item dist/* staging/wwwroot/legacy/ -Recurse -Force
           }
           Step 'scripts' {
             New-Item -ItemType Directory -Force staging/scripts | Out-Null
@@ -148,7 +134,7 @@ jobs:
             }
           }
           Step 'verify payload' {
-            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','wwwroot\legacy\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')) {
+            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')) {
               if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Staged payload is missing $file" }
             }
             Write-Host 'Staged payload verified.'
