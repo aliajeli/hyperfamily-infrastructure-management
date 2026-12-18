@@ -233,20 +233,23 @@ Settings.
 
 ### Terminal
 
-The terminal is a real session. An SSH session is opened for a registered switch
-by id, using its stored credentials, and the browser never receives a password. A
-local shell (PowerShell, Command Prompt, or a POSIX shell) runs through a real
-pseudo-terminal and is enabled only when both of these are set:
+The terminal is a real session. An SSH session is opened for a registered Cisco IOS-XE
+switch by id, using its stored credentials, and the browser never receives a password.
+SSH host keys are pinned on first use and a later key mismatch is rejected. Terminal
+snippets are queued in order while the WebSocket connects; a structured operation
+temporarily locks the borrowed terminal against interleaved manual input.
 
-```
-HYPERFAMILY_LOCAL_SHELL=1
-HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob
-```
+On Windows, the local PowerShell / Command Prompt shell is enabled by default for the
+signed-in application operator. Set `HYPERFAMILY_LOCAL_SHELL=0` to disable it, or set
+`HYPERFAMILY_LOCAL_SHELL_ALLOW=alice,bob` to restrict the permitted account names.
+On non-Windows hosts, enable it explicitly with `HYPERFAMILY_LOCAL_SHELL=1` and a
+non-empty allowlist. The local shell runs under the Windows Service process identity;
+it is not a per-user Windows logon and is not a process sandbox.
 
-An empty allowlist denies everyone, and the flag alone does not grant access. Every
-session is written to a server-side log with mode 0600, a session belongs to the
-account that opened it, and the websocket that carries it is authenticated during
-the upgrade (session cookie plus a matching `Origin`).
+A session belongs to the account that opened it, active sessions are capped at 24
+per account, and the WebSocket is authenticated during the upgrade (session cookie
+plus a matching Origin). Terminal output is kept in a bounded server-side session
+log; one-line input values are not copied into audit JSON.
 
 ### Binding
 

@@ -25,8 +25,10 @@ Build a reliable LAN-first infrastructure management web application for Hyper F
 - Initial user model: one administrator; keep schema extensible for future RBAC.
 - Manual branch/device registration. Discovery is out of scope until a separately approved phase.
 - Device families include branches, routers, switches, access points, NVRs, cameras, checkout/POS, clients, servers/VMs, scales, PDAs and printers.
-- Switch-port inventory is manually entered in this phase.
-- Do not activate SNMP, ICMP, SSH/Telnet, RDP, Winbox, MikroTik API, Hikvision ISAPI, endpoint agents, discovery or remote commands without a dedicated implementation, authorization design and integration tests.
+- Operator-maintained switch-port notes remain manual; observed Cisco IOS-XE interface state is collected separately by Switch Manager.
+- Supported network-switch scope is Cisco IOS-XE only. Structured SSH/Telnet CLI operations are operator-initiated; SSH host keys are pinned on first use and changed keys are rejected.
+- Approved device integrations in the current implementation: registered-inventory ICMP reachability checks; operator-triggered read-only SNMPv3 authPriv (legacy SNMPv2c compatibility) for IF-MIB/IF-X-MIB; Cisco IOS-XE structured CLI operations; and Hikvision ISAPI camera reads.
+- Keep network discovery, SNMP SET, MikroTik API/Winbox, RDP and endpoint-agent deployment out of scope until separate approval and implementation.
 - Preserve all application data. Never delete or overwrite the legacy Electron SQLite database automatically.
 - Create consistent online SQLite backups outside immutable release folders; verify integrity, foreign keys and SHA-256; retain a bounded set of recent snapshots. Restore must be an offline, service-stopped operation until fully tested.
 

@@ -842,7 +842,7 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     await call(`/api/v1/terminal/sessions/${opened.body.id}`, { method: 'DELETE', cookie: authCookie });
   }
 
-  /* ------------------- the service settings are gone, and say so */
+  /* ------------------- encrypted SNMP settings and operator-triggered reads */
 
   {
     const services = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
@@ -850,20 +850,43 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
       cookie: authCookie,
     });
     assert.equal(services.status, 200, JSON.stringify(services.body));
-    // Reported: *if SNMP is not needed at all, remove it*, then *the FTP account is not used
-    // either, so remove it*. Nothing is configurable, and the screen is told rather than shown
-    // a form that stores a credential no feature reads.
-    assert.deepEqual(services.body.snmp, { supported: false });
-    assert.deepEqual(services.body.ftp, { supported: false });
+    assert.equal(services.body.snmp.supported, true);
+    assert.equal(services.body.snmp.version, '3');
+    assert.equal(services.body.snmp.configured, false);
+    assert.equal(JSON.stringify(services.body).includes('snmp_auth_ciphertext'), false);
 
-    const refused = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
+    const authPassword = 'integration-authentication-secret';
+    const privacyPassword = 'integration-privacy-secret';
+    const saved = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
+      method: 'PATCH',
+      cookie: authCookie,
+      body: {
+        snmpVersion: '3',
+        snmpPort: 161,
+        snmpUsername: 'integration-monitor',
+        snmpSecurityLevel: 'authPriv',
+        snmpAuthProtocol: 'sha',
+        snmpPrivacyProtocol: 'aes',
+        snmpAuthPassword: authPassword,
+        snmpPrivacyPassword: privacyPassword,
+      },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.snmp.configured, true);
+    assert.equal(saved.body.snmp.hasAuthPassword, true);
+    assert.equal(saved.body.snmp.hasPrivacyPassword, true);
+    assert.equal(JSON.stringify(saved.body).includes(authPassword), false);
+    assert.equal(JSON.stringify(saved.body).includes(privacyPassword), false);
+
+    const invalid = await call(`/api/v1/switch-manager/switches/${switchId}/services`, {
       method: 'PATCH',
       cookie: authCookie,
       body: { ftpUsername: 'backup' },
     });
-    assert.equal(refused.status, 400, JSON.stringify(refused.body));
-    assert.match(refused.body.message, /ftpUsername|no service settings/i);
+    assert.equal(invalid.status, 400, JSON.stringify(invalid.body));
+    assert.match(invalid.body.message, /ftpUsername/i);
   }
+
 
   /* ------------- a login typed in the settings pop-up, used for that one read */
 

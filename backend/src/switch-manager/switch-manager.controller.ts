@@ -15,12 +15,11 @@ import { SwitchSnmpService } from './snmp.service';
 const PROBE_FIELDS = ['refreshStats', 'terminalSessionId'] as const;
 const COMMAND_FIELDS = ['command', 'confirmed'] as const;
 /**
- * Nothing is configurable here any more.
+ * Per-switch SNMP monitoring settings.
  *
- * SNMP was removed first (*if it is not needed at all, remove it*), then the FTP account (*the
- * FTP account is not used either, so remove it*). Both were credentials with no reader, and
- * accepting them kept a form alive that did nothing. Any field is now an unknown field, so a
- * client is told plainly instead of storing something nothing uses.
+ * SNMPv3 authPriv is preferred; SHA authentication and AES privacy secrets are encrypted
+ * before persistence. SNMPv2c remains an explicit legacy read-only option and is never
+ * represented as an encrypted transport. FTP credential fields are intentionally not accepted.
  */
 const SERVICE_FIELDS = [
   'snmpVersion', 'snmpPort', 'snmpCommunity', 'snmpUsername', 'snmpSecurityLevel',

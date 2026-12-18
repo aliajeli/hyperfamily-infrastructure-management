@@ -38,9 +38,9 @@ Branches, routers, switches, access points, NVRs, cameras, checkouts, clients, P
 
 ## Current implementation baseline
 
-Implemented: NestJS runtime, SQLite schema/provider and migration bootstrap, health endpoint, initial admin bootstrap/login/logout/session API, baseline origin/security headers and throttling, authenticated branch/device/manual-port CRUD with audit events, typed browser API client and authentication gate, browser inventory integration, authenticated daily/manual SQLite backup creation and checksum-verified download, backend tests and frontend production build.
+Implemented: NestJS runtime, SQLite schema/provider and migration bootstrap, health endpoint, administrator bootstrap/login/logout/session API, authenticated branch/device/manual-port CRUD with audit events, typed browser API client and authentication gate, authenticated SQLite backups, Cisco IOS-XE Switch Manager (SSH host-key pinning, structured port changes, port-map and integrated terminal), on-demand read-only SNMPv3 authPriv / SNMPv2c IF-MIB and IF-X-MIB polling with encrypted credentials and counter snapshots, seven persistent application themes, backend tests and frontend production build.
 
-Not complete: real-workstation legacy DB import/reconciliation and backup restore acceptance, durable API-wide abuse controls, HTTPS/LAN/firewall acceptance, remaining demonstrative pages, service identity/ACL and reboot acceptance.
+Not complete: live IOS-XE model/firmware and SNMP credential acceptance, periodic SNMP scheduling and counter trend visualizations, real-workstation legacy DB import/reconciliation and backup restore acceptance, durable API-wide abuse controls, HTTPS/LAN/firewall acceptance, remaining demonstrative pages, service identity/ACL and reboot acceptance.
 
 ## Production acceptance
 
