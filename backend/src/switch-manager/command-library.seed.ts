@@ -43,8 +43,8 @@ export class CommandLibrarySeeder implements OnModuleInit {
     if (existing.count === LIBRARY.length && Number(existing.legacy_count ?? 0) === 0) return;
 
     const insert = this.db.connection.prepare(
-      \`INSERT INTO command_library (id, vendor, category, title, command, description, mutating, source)
-       VALUES (?,?,?,?,?,?,?,'builtin')\`,
+      `INSERT INTO command_library (id, vendor, category, title, command, description, mutating, source)
+       VALUES (?,?,?,?,?,?,?,'builtin')`,
     );
     this.db.connection.transaction(() => {
       // Only shipped entries are reconciled. Operator-created snippets are preserved.
@@ -61,6 +61,6 @@ export class CommandLibrarySeeder implements OnModuleInit {
         );
       }
     })();
-    this.logger.log(\`Reconciled \${LIBRARY.length} built-in Cisco IOS-XE commands.\`);
+    this.logger.log(`Reconciled ${LIBRARY.length} built-in Cisco IOS-XE commands.`);
   }
 }
