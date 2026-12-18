@@ -21,6 +21,13 @@ import {
   type PortSetting,
   parseCiscoSwitchport,
   parseCiscoErrDisabled,
+  canonicalCiscoInterfaceName,
+  parseCiscoEtherchannel,
+  parseCiscoSpanningTree,
+  parseCiscoPowerInline,
+  parseCiscoPortSecurity,
+  parseCiscoCdpNeighbors,
+  parseCiscoLldpNeighbors,
   adapterFor,
   capabilitiesOf,
   commandFailed,
@@ -382,6 +389,15 @@ type InterfaceRow = {
   stp_state: string;
   port_security_enabled: number;
   port_security_violation: string;
+  stp_role: string;
+  poe_device: string;
+  poe_class: string;
+  poe_max_power_mw: number | null;
+  neighbor_name: string;
+  neighbor_port: string;
+  neighbor_platform: string;
+  neighbor_address: string;
+  neighbor_protocol: string;
   updated_at: string;
 };
 
@@ -1831,7 +1847,7 @@ export class SwitchManagerService {
       if (!commandFailed(disabled.output, adapter)) {
         const reasons = parseCiscoErrDisabled(disabled.output);
         for (const port of interfaces) {
-          const reason = reasons[port.name];
+          const reason = reasons[canonicalCiscoInterfaceName(port.name)];
           if (reason) {
             port.errDisabled = true;
             port.errDisabledReason = reason;
@@ -1850,7 +1866,7 @@ export class SwitchManagerService {
       if (!commandFailed(switchport.output, adapter)) {
         const details = parseCiscoSwitchport(switchport.output);
         for (const port of interfaces) {
-          const info = details[port.name];
+          const info = details[canonicalCiscoInterfaceName(port.name)];
           if (!info) continue;
           port.switchportMode = info.switchportMode;
           port.nativeVlanId = info.nativeVlanId;
@@ -1861,6 +1877,112 @@ export class SwitchManagerService {
       }
     } catch (error) {
       this.logger.debug('IOS-XE switchport detail read was unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+
+    // Optional operational enrichment. Each command is independent: unsupported output
+    // must not discard the primary interface table or prevent the remaining reads.
+    let etherChannelAvailable = false;
+    let spanningTreeAvailable = false;
+    let powerInlineAvailable = false;
+    let portSecurityAvailable = false;
+    let neighborReadAvailable = false;
+    try {
+      const output = await session.exec('show etherchannel summary', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        etherChannelAvailable = true;
+        const channels = parseCiscoEtherchannel(output.output);
+        for (const port of interfaces) port.portChannel = channels[canonicalCiscoInterfaceName(port.name)] ?? '';
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE EtherChannel details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+    try {
+      const output = await session.exec('show spanning-tree', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        spanningTreeAvailable = true;
+        const states = parseCiscoSpanningTree(output.output);
+        for (const port of interfaces) {
+          const info = states[canonicalCiscoInterfaceName(port.name)];
+          port.stpState = info?.state ?? '';
+          port.stpRole = info?.role ?? '';
+        }
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE spanning-tree details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+    try {
+      const output = await session.exec('show power inline', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        powerInlineAvailable = true;
+        const supplies = parseCiscoPowerInline(output.output);
+        for (const port of interfaces) {
+          const info = supplies[canonicalCiscoInterfaceName(port.name)];
+          port.poeSupported = Boolean(info);
+          port.poeEnabled = info?.enabled ?? false;
+          port.poePowerMw = info?.powerMw ?? null;
+          port.poeMaxPowerMw = info?.maxPowerMw ?? null;
+          port.poeDevice = info?.device ?? '';
+          port.poeClass = info?.deviceClass ?? '';
+        }
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE PoE details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+    try {
+      const output = await session.exec('show port-security', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        portSecurityAvailable = true;
+        const security = parseCiscoPortSecurity(output.output);
+        for (const port of interfaces) {
+          const finding = security[canonicalCiscoInterfaceName(port.name)];
+          port.portSecurityEnabled = Boolean(finding);
+          port.portSecurityViolation = finding ?? '';
+        }
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE port-security details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+
+    let cdpNeighbors: ReturnType<typeof parseCiscoCdpNeighbors> = {};
+    let lldpNeighbors: ReturnType<typeof parseCiscoLldpNeighbors> = {};
+    try {
+      const output = await session.exec('show cdp neighbors detail', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        neighborReadAvailable = true;
+        cdpNeighbors = parseCiscoCdpNeighbors(output.output);
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE CDP neighbor details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+    try {
+      const output = await session.exec('show lldp neighbors detail', PROBE_TIMEOUT_MS);
+      if (!commandFailed(output.output, adapter)) {
+        neighborReadAvailable = true;
+        lldpNeighbors = parseCiscoLldpNeighbors(output.output);
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE LLDP neighbor details were unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+    if (neighborReadAvailable) {
+      for (const port of interfaces) {
+        const key = canonicalCiscoInterfaceName(port.name);
+        const cdp = cdpNeighbors[key];
+        const lldp = lldpNeighbors[key];
+        const preferred = lldp?.name ? lldp : cdp;
+        const fallback = preferred === lldp ? cdp : lldp;
+        port.neighborName = preferred?.name || fallback?.name || '';
+        port.neighborPort = preferred?.port || fallback?.port || '';
+        port.neighborPlatform = preferred?.platform || fallback?.platform || '';
+        port.neighborAddress = preferred?.address || fallback?.address || '';
+        port.neighborProtocol = cdp && lldp ? 'CDP + LLDP' : lldp ? 'LLDP' : cdp ? 'CDP' : '';
+      }
+    }
+    for (const port of interfaces) {
+      port.etherChannelAvailable = etherChannelAvailable;
+      port.spanningTreeAvailable = spanningTreeAvailable;
+      port.powerInlineAvailable = powerInlineAvailable;
+      port.portSecurityAvailable = portSecurityAvailable;
+      port.neighborReadAvailable = neighborReadAvailable;
     }
   }
 
@@ -2017,10 +2139,13 @@ export class SwitchManagerService {
            (id, device_id, interface_name, port_index, description, interface_type, admin_status, oper_status,
             vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change,
             switchport_mode, native_vlan_id, allowed_vlans, voice_vlan_id, err_disabled, err_disabled_reason,
-            port_channel, stp_state, port_security_enabled, port_security_violation, updated_at)
+            port_channel, stp_state, port_security_enabled, port_security_violation,
+            stp_role, poe_device, poe_class, poe_max_power_mw,
+            neighbor_name, neighbor_port, neighbor_platform, neighbor_address, neighbor_protocol, updated_at)
          VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,
            @switchportMode,@nativeVlan,@allowedVlans,@voiceVlan,@errDisabled,@errDisabledReason,
-           @portChannel,@stpState,@portSecurityEnabled,@portSecurityViolation,${now})
+           @portChannel,@stpState,@portSecurityEnabled,@portSecurityViolation,
+           @stpRole,@poeDevice,@poeClass,@poeMaxPower,@neighborName,@neighborPort,@neighborPlatform,@neighborAddress,@neighborProtocol,${now})
          ON CONFLICT(device_id, interface_name) DO UPDATE SET
            port_index=excluded.port_index,
            description=excluded.description,
@@ -2040,6 +2165,22 @@ export class SwitchManagerService {
            voice_vlan_id=excluded.voice_vlan_id,
            err_disabled=excluded.err_disabled,
            err_disabled_reason=excluded.err_disabled_reason,
+           port_channel=CASE WHEN @etherChannelAvailable=1 THEN excluded.port_channel ELSE switch_interfaces.port_channel END,
+           stp_state=CASE WHEN @spanningTreeAvailable=1 THEN excluded.stp_state ELSE switch_interfaces.stp_state END,
+           stp_role=CASE WHEN @spanningTreeAvailable=1 THEN excluded.stp_role ELSE switch_interfaces.stp_role END,
+           poe_supported=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_supported ELSE switch_interfaces.poe_supported END,
+           poe_enabled=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_enabled ELSE switch_interfaces.poe_enabled END,
+           poe_power_mw=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_power_mw ELSE switch_interfaces.poe_power_mw END,
+           poe_device=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_device ELSE switch_interfaces.poe_device END,
+           poe_class=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_class ELSE switch_interfaces.poe_class END,
+           poe_max_power_mw=CASE WHEN @powerInlineAvailable=1 THEN excluded.poe_max_power_mw ELSE switch_interfaces.poe_max_power_mw END,
+           port_security_enabled=CASE WHEN @portSecurityAvailable=1 THEN excluded.port_security_enabled ELSE switch_interfaces.port_security_enabled END,
+           port_security_violation=CASE WHEN @portSecurityAvailable=1 THEN excluded.port_security_violation ELSE switch_interfaces.port_security_violation END,
+           neighbor_name=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_name ELSE switch_interfaces.neighbor_name END,
+           neighbor_port=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_port ELSE switch_interfaces.neighbor_port END,
+           neighbor_platform=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_platform ELSE switch_interfaces.neighbor_platform END,
+           neighbor_address=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_address ELSE switch_interfaces.neighbor_address END,
+           neighbor_protocol=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_protocol ELSE switch_interfaces.neighbor_protocol END,
            updated_at=${now}`,
       );
       const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
@@ -2051,8 +2192,8 @@ export class SwitchManagerService {
           name: entry.name,
           portIndex: Number.isFinite(entry.portIndex) ? entry.portIndex : 0,
           description: entry.description.slice(0, 240),
-          type: entry.name.replace(/[\d/.:]+$/g, '').toLowerCase().includes('po') || /po\d/i.test(entry.name)
-            ? 'poe'
+          type: /^(?:Po|Port-?channel)\d+/i.test(entry.name)
+            ? 'port-channel'
             : /sfp|te|uplink/i.test(entry.name)
               ? 'uplink'
               : 'ethernet',
@@ -2071,10 +2212,24 @@ export class SwitchManagerService {
           voiceVlan: entry.voiceVlanId ?? null,
           errDisabled: entry.errDisabled ? 1 : 0,
           errDisabledReason: entry.errDisabledReason ?? '',
-          portChannel: '',
-          stpState: '',
-          portSecurityEnabled: 0,
-          portSecurityViolation: '',
+          portChannel: entry.portChannel ?? '',
+          stpState: entry.stpState ?? '',
+          portSecurityEnabled: entry.portSecurityEnabled ? 1 : 0,
+          portSecurityViolation: entry.portSecurityViolation ?? '',
+          stpRole: entry.stpRole ?? '',
+          poeDevice: entry.poeDevice ?? '',
+          poeClass: entry.poeClass ?? '',
+          poeMaxPower: entry.poeMaxPowerMw ?? null,
+          neighborName: entry.neighborName ?? '',
+          neighborPort: entry.neighborPort ?? '',
+          neighborPlatform: entry.neighborPlatform ?? '',
+          neighborAddress: entry.neighborAddress ?? '',
+          neighborProtocol: entry.neighborProtocol ?? '',
+          etherChannelAvailable: entry.etherChannelAvailable ? 1 : 0,
+          spanningTreeAvailable: entry.spanningTreeAvailable ? 1 : 0,
+          powerInlineAvailable: entry.powerInlineAvailable ? 1 : 0,
+          portSecurityAvailable: entry.portSecurityAvailable ? 1 : 0,
+          neighborReadAvailable: entry.neighborReadAvailable ? 1 : 0,
         });
       }
     }
@@ -2374,6 +2529,15 @@ export class SwitchManagerService {
       stpState: row.stp_state,
       portSecurityEnabled: row.port_security_enabled === 1,
       portSecurityViolation: row.port_security_violation,
+      stpRole: row.stp_role,
+      poeDevice: row.poe_device,
+      poeClass: row.poe_class,
+      poeMaxPowerMw: row.poe_max_power_mw,
+      neighborName: row.neighbor_name,
+      neighborPort: row.neighbor_port,
+      neighborPlatform: row.neighbor_platform,
+      neighborAddress: row.neighbor_address,
+      neighborProtocol: row.neighbor_protocol,
       updatedAt: row.updated_at,
       /** Operator-entered metadata for the matching port number, when present. */
       manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,

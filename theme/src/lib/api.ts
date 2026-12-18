@@ -493,6 +493,15 @@ export type ManagedInterface = {
   stpState: string;
   portSecurityEnabled: boolean;
   portSecurityViolation: string;
+  stpRole: string;
+  poeDevice: string;
+  poeClass: string;
+  poeMaxPowerMw: number | null;
+  neighborName: string;
+  neighborPort: string;
+  neighborPlatform: string;
+  neighborAddress: string;
+  neighborProtocol: string;
   updatedAt: string;
   manual: { port_number: number; name: string; ip_address: string; details: string } | null;
   /**

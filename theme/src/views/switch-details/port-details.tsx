@@ -231,14 +231,23 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         {row('Voice VLAN', entry.voiceVlanId ?? '—')}
         {row('Err-disabled reason', entry.errDisabled ? entry.errDisabledReason || 'not reported' : '—')}
         {row('Port-channel', entry.portChannel || '—')}
+        {row('STP role', entry.stpRole || '—')}
         {row('STP state', entry.stpState || '—')}
         {row('Port security', entry.portSecurityEnabled ? entry.portSecurityViolation || 'enabled' : '—')}
+        {row('Neighbor', entry.neighborName || '—')}
+        {row('Neighbor port', entry.neighborPort || '—')}
+        {row('Neighbor platform', entry.neighborPlatform || '—')}
+        {row('Neighbor address', entry.neighborAddress || '—')}
+        {row('Neighbor protocol', entry.neighborName ? entry.neighborProtocol || '—' : '—')}
         {/* The one fact about a port the port table cannot carry: what is behind it. */}
         {row('Devices (MAC)', macCount === 0 ? 'none learned' : String(macCount))}
         {row('Speed', entry.speedMbps === null ? 'unknown' : `${entry.speedMbps} Mbps`)}
         {row('Duplex', entry.duplex || 'unknown')}
         {row('Type', entry.interfaceType)}
         {row('PoE power', entry.poePowerMw === null ? '—' : `${(entry.poePowerMw / 1000).toFixed(1)} W`)}
+        {row('PoE device', entry.poeDevice || '—')}
+        {row('PoE class', entry.poeClass || '—')}
+        {row('PoE max power', entry.poeMaxPowerMw === null ? '—' : `${(entry.poeMaxPowerMw / 1000).toFixed(1)} W`)}
         {row('Last change', entry.lastStatusChange || '—')}
         {row('Manual note', entry.manual ? [entry.manual.name, entry.manual.details].filter(Boolean).join(' · ') : '—')}
         {/*
