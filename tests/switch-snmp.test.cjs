@@ -47,31 +47,42 @@ test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
     assert.equal(interfaces[0].txErrors, 5);
   });
 
-  test.it('decodes node-net-snmp raw Counter64 buffers without losing precision', () => {
-    const rx = Buffer.from('0020000000000001', 'hex'); // 2^53 + 1
-    const tx = Buffer.from('0020000000000002', 'hex'); // 2^53 + 2
-    const interfaces = parseSnmpInterfaceTables(
-      {
-        '7': {
-          2: 'TenGigabitEthernet1/0/7',
-          5: 10000000000,
-          7: 1,
-          8: 1,
-          10: 12,
-          16: 34,
-        },
+  test.it('decodes raw Counter64 buffers of BER lengths 7, 8 and 9 without losing precision', () => {
+    const rows = Object.fromEntries([7, 8, 9].map((ifIndex) => [String(ifIndex), {
+      2: 'TenGigabitEthernet1/0/' + ifIndex,
+      5: 10000000000,
+      7: 1,
+      8: 1,
+      10: 12,
+      16: 34,
+    }]));
+    const extended = {
+      '7': {
+        1: 'Te1/0/7',
+        6: Buffer.from('20000000000001', 'hex'), // 7-byte BER payload: 2^53 + 1
+        10: Buffer.from('20000000000002', 'hex'),
+        15: 10000,
       },
-      {
-        '7': {
-          1: 'Te1/0/7',
-          6: rx,
-          10: tx,
-          15: 10000,
-        },
+      '8': {
+        1: 'Te1/0/8',
+        6: Buffer.from('0020000000000001', 'hex'), // 8-byte payload
+        10: Buffer.from('0020000000000002', 'hex'),
+        15: 10000,
       },
-    );
+      '9': {
+        1: 'Te1/0/9',
+        6: Buffer.from('0080000000000001', 'hex'), // 9-byte payload with BER sign-protection zero
+        10: Buffer.from('0080000000000002', 'hex'),
+        15: 10000,
+      },
+    };
+    const interfaces = parseSnmpInterfaceTables(rows, extended);
     assert.equal(interfaces[0].rxBytes, '9007199254740993');
     assert.equal(interfaces[0].txBytes, '9007199254740994');
+    assert.equal(interfaces[1].rxBytes, '9007199254740993');
+    assert.equal(interfaces[1].txBytes, '9007199254740994');
+    assert.equal(interfaces[2].rxBytes, '9223372036854775809');
+    assert.equal(interfaces[2].txBytes, '9223372036854775810');
   });
 
   test.it('falls back to IF-MIB 32-bit counters and keeps unknown statuses explicit', () => {

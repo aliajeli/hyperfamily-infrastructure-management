@@ -71,8 +71,11 @@ function counterValue(value: unknown): number | string | null {
   if (value === null || value === undefined) return null;
   let integer: bigint;
   if (Buffer.isBuffer(value)) {
-    if (value.length !== 8) return null;
-    integer = value.readBigUInt64BE(0);
+    // BER may omit leading zero octets; a positive 64-bit value with its high
+    // bit set may also carry one sign-protection zero octet.
+    const bytes = value.length === 9 && value[0] === 0 ? value.subarray(1) : value;
+    if (bytes.length < 1 || bytes.length > 8) return null;
+    integer = BigInt('0x' + bytes.toString('hex'));
   } else if (typeof value === 'bigint') {
     integer = value;
   } else if (typeof value === 'string') {
