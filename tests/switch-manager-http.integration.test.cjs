@@ -854,6 +854,8 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
     assert.equal(services.body.snmp.supported, true);
     assert.equal(services.body.snmp.version, '3');
     assert.equal(services.body.snmp.configured, false);
+    assert.equal(services.body.snmp.pollEnabled, false);
+    assert.equal(services.body.snmp.pollIntervalSeconds, 60);
     assert.equal(JSON.stringify(services.body).includes('snmp_auth_ciphertext'), false);
 
     const authPassword = 'integration-authentication-secret';
@@ -870,12 +872,16 @@ test('Switch Manager HTTP surface and terminal websocket authorization', async (
         snmpPrivacyProtocol: 'aes',
         snmpAuthPassword: authPassword,
         snmpPrivacyPassword: privacyPassword,
+        snmpPollEnabled: false,
+        snmpPollIntervalSeconds: 120,
       },
     });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal(saved.body.snmp.configured, true);
     assert.equal(saved.body.snmp.hasAuthPassword, true);
     assert.equal(saved.body.snmp.hasPrivacyPassword, true);
+    assert.equal(saved.body.snmp.pollEnabled, false);
+    assert.equal(saved.body.snmp.pollIntervalSeconds, 120);
     assert.equal(JSON.stringify(saved.body).includes(authPassword), false);
     assert.equal(JSON.stringify(saved.body).includes(privacyPassword), false);
 

@@ -14,7 +14,7 @@
 | 2C | Branch connectivity dashboard and router history | IMPLEMENTED FOUNDATION; collapsed-card router sparklines, expanded branch timeline, router-only continuous scheduler, independent 1–60 second router/non-router schedules and 1–30 day history retention added; visual and Windows acceptance pending |
 | 2D | Dashboard request consolidation and shared probe queue | IMPLEMENTED FOUNDATION; single batched dashboard endpoint, incremental history, 429 backoff, bounded shared probe queue with per-device de-duplication, probe metrics and live system status added; automated regression tests pass, Windows load acceptance pending |
 | 2E | Dashboard layout, branch pages and full-page editors | IMPLEMENTED FOUNDATION; fixed three-row dashboard (4x25% statistics, probe+policy side by side, branch panel fitting eight cards without page scroll), dedicated branch page with ping-latency charts and tabs, full-page branch/device editors; automated chart tests pass, visual and Windows acceptance pending |
-| 2C | SNMP metrics and approved device integrations | IMPLEMENTED FOUNDATION for on-demand Cisco IOS-XE SNMPv3 authPriv / SNMPv2c reads; IF-MIB/IF-X-MIB interface snapshots and encrypted per-switch credentials added; scheduled polling, trend UI and real-switch acceptance remain |
+| 2C | SNMP metrics and approved device integrations | IMPLEMENTED FOUNDATION for Cisco IOS-XE SNMPv3 authPriv / SNMPv2c; IF-MIB/IF-X-MIB interface snapshots, encrypted per-switch credentials and opt-in per-switch scheduled polling (30–3600 seconds) added; trend UI and physical-switch acceptance remain |
 | 3 | Windows Agent and deployment | TODO |
 
 ## Browser UI and interaction design

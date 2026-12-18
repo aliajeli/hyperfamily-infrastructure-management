@@ -11,64 +11,22 @@ type SeedCommand = {
   mutating?: boolean;
 };
 
-/**
- * Shipped command library.
- *
- * Every entry is a command the adapters in this build know how to read or have a
- * template for; nothing is included "because a switch might accept it". Entries
- * whose output this build cannot parse are still listed, because an operator can
- * read raw output, but they are marked read-only and are never used to change
- * state.
- */
+/** Built-in commands for the only supported switch platform: Cisco IOS-XE. */
 const LIBRARY: SeedCommand[] = [
-  // ---------------------------------------------------------- every vendor
-  { vendor: 'generic', category: 'Session', title: 'Terminal length off', command: 'terminal length 0', description: 'Stop the CLI paging output.' },
-  { vendor: 'generic', category: 'Diagnostics', title: 'Ping', command: 'ping 8.8.8.8', description: 'Check reachability from the device.' },
-
-  // ------------------------------------------------------------ Cisco IOS
-  { vendor: 'cisco_ios', category: 'Inventory', title: 'Version', command: 'show version', description: 'Model, IOS version and uptime.' },
-  { vendor: 'cisco_ios', category: 'Inventory', title: 'Interface status', command: 'show interfaces status', description: 'Per-port link, VLAN, speed and duplex.' },
-  { vendor: 'cisco_ios', category: 'Inventory', title: 'VLANs', command: 'show vlan brief', description: 'VLAN ids, names and member ports.' },
-  { vendor: 'cisco_ios', category: 'Inventory', title: 'MAC address table', command: 'show mac address-table', description: 'Learned MACs per port.' },
-  { vendor: 'cisco_ios', category: 'Diagnostics', title: 'Interface counters', command: 'show interfaces counters errors', description: 'Error counters per port.' },
-  { vendor: 'cisco_ios', category: 'Power', title: 'Power over Ethernet', command: 'show power inline', description: 'PoE budget and per-port draw.' },
-  { vendor: 'cisco_ios', category: 'Configuration', title: 'Running configuration', command: 'show running-config', description: 'The active configuration.' },
-  { vendor: 'cisco_ios', category: 'Configuration', title: 'Save configuration', command: 'write memory', description: 'Persist the running configuration.', mutating: true },
-  { vendor: 'cisco_ios', category: 'Logs', title: 'Recent log', command: 'show logging | last 50', description: 'The most recent syslog lines.' },
-
-  // ------------------------------------------------------- Cisco IOS-XE
-  { vendor: 'cisco_iosxe', category: 'Inventory', title: 'Version', command: 'show version', description: 'Model, IOS-XE version and uptime.' },
+  { vendor: 'cisco_iosxe', category: 'Session', title: 'Disable CLI paging', command: 'terminal length 0', description: 'Stop paginated CLI output.' },
+  { vendor: 'cisco_iosxe', category: 'Inventory', title: 'Version and platform', command: 'show version', description: 'IOS-XE version, hardware model and uptime.' },
   { vendor: 'cisco_iosxe', category: 'Inventory', title: 'Interface status', command: 'show interfaces status', description: 'Per-port link, VLAN, speed and duplex.' },
+  { vendor: 'cisco_iosxe', category: 'Inventory', title: 'Switchport details', command: 'show interfaces switchport', description: 'Access/trunk mode, native, allowed and voice VLANs.' },
+  { vendor: 'cisco_iosxe', category: 'Inventory', title: 'Err-disabled ports', command: 'show interfaces status err-disabled', description: 'Ports disabled by a protection or policy mechanism and their reasons.' },
   { vendor: 'cisco_iosxe', category: 'Inventory', title: 'VLANs', command: 'show vlan brief', description: 'VLAN ids, names and member ports.' },
-  { vendor: 'cisco_iosxe', category: 'Power', title: 'Power over Ethernet', command: 'show power inline', description: 'PoE budget and per-port draw.' },
-  { vendor: 'cisco_iosxe', category: 'Configuration', title: 'Running configuration', command: 'show running-config', description: 'The active configuration.' },
-
-  // ----------------------------------------------------------- Comware
-  { vendor: 'hp_comware', category: 'Inventory', title: 'Version', command: 'display version', description: 'Model and Comware version.' },
-  { vendor: 'hp_comware', category: 'Inventory', title: 'Interface brief', command: 'display interface brief', description: 'Per-port link, speed, duplex and PVID.' },
-  { vendor: 'hp_comware', category: 'Inventory', title: 'VLANs', command: 'display vlan brief', description: 'VLAN ids, names and members.' },
-  { vendor: 'hp_comware', category: 'Configuration', title: 'Current configuration', command: 'display current-configuration', description: 'The active configuration.' },
-  { vendor: 'hp_comware', category: 'Diagnostics', title: 'MAC address table', command: 'display mac-address', description: 'Learned MACs per port.' },
-
-  // ---------------------------------------------------------- ProCurve
-  { vendor: 'hp_procurve', category: 'Inventory', title: 'Version', command: 'show version', description: 'Model and firmware revision.' },
-  { vendor: 'hp_procurve', category: 'Inventory', title: 'Interface brief', command: 'show interfaces brief', description: 'Per-port link and mode.' },
-  { vendor: 'hp_procurve', category: 'Inventory', title: 'VLANs', command: 'show vlans', description: 'VLAN ids, names and ports.' },
-  { vendor: 'hp_procurve', category: 'Configuration', title: 'Running configuration', command: 'show running-config', description: 'The active configuration.' },
-  { vendor: 'hp_procurve', category: 'Diagnostics', title: 'MAC address table', command: 'show mac-address', description: 'Learned MACs per port.' },
-
-  // ------------------------------------------------------------- ArubaOS
-  { vendor: 'aruba_os', category: 'Inventory', title: 'Version', command: 'show version', description: 'Model and ArubaOS version.' },
-  { vendor: 'aruba_os', category: 'Inventory', title: 'Interface brief', command: 'show interfaces brief', description: 'Per-port link and mode.' },
-  { vendor: 'aruba_os', category: 'Inventory', title: 'VLANs', command: 'show vlans', description: 'VLAN ids, names and ports.' },
-  { vendor: 'aruba_os', category: 'Power', title: 'Power over Ethernet', command: 'show power-over-ethernet brief', description: 'PoE budget and per-port draw.' },
-
-  // ------------------------------------------------------------ RouterOS
-  { vendor: 'mikrotik_routeros', category: 'Inventory', title: 'Resources', command: '/system resource print', description: 'Board, version and uptime.' },
-  { vendor: 'mikrotik_routeros', category: 'Inventory', title: 'Ethernet ports', command: '/interface ethernet print detail', description: 'Per-port state and speed.' },
-  { vendor: 'mikrotik_routeros', category: 'Inventory', title: 'VLANs', command: '/interface vlan print', description: 'VLAN interfaces.' },
-  { vendor: 'mikrotik_routeros', category: 'Configuration', title: 'Export', command: '/export', description: 'The full configuration export.' },
-  { vendor: 'mikrotik_routeros', category: 'Diagnostics', title: 'Neighbours', command: '/ip neighbor print', description: 'Devices seen by discovery protocols.' },
+  { vendor: 'cisco_iosxe', category: 'Inventory', title: 'MAC address table', command: 'show mac address-table', description: 'Learned MAC addresses per VLAN and port.' },
+  { vendor: 'cisco_iosxe', category: 'Diagnostics', title: 'Interface error counters', command: 'show interfaces counters errors', description: 'Receive and transmit errors by interface.' },
+  { vendor: 'cisco_iosxe', category: 'Diagnostics', title: 'CDP neighbours', command: 'show cdp neighbors detail', description: 'Cisco neighbour identity and connected local/remote ports.' },
+  { vendor: 'cisco_iosxe', category: 'Diagnostics', title: 'LLDP neighbours', command: 'show lldp neighbors detail', description: 'LLDP neighbour identity and connected local/remote ports.' },
+  { vendor: 'cisco_iosxe', category: 'Power', title: 'Power over Ethernet', command: 'show power inline', description: 'PoE budget and per-port power status.' },
+  { vendor: 'cisco_iosxe', category: 'Configuration', title: 'Running configuration', command: 'show running-config', description: 'The active configuration; read-only.' },
+  { vendor: 'cisco_iosxe', category: 'Configuration', title: 'Save configuration', command: 'write memory', description: 'Persist the running configuration.', mutating: true },
+  { vendor: 'cisco_iosxe', category: 'Logs', title: 'Recent log', command: 'show logging | last 50', description: 'The latest 50 syslog lines.' },
 ];
 
 @Injectable()
@@ -77,21 +35,32 @@ export class CommandLibrarySeeder implements OnModuleInit {
   constructor(private readonly db: DatabaseService) {}
 
   onModuleInit(): void {
-    const existing = this.db.connection.prepare("SELECT COUNT(*) AS count FROM command_library WHERE source = 'builtin'").get() as {
-      count: number;
-    };
-    if (existing.count >= LIBRARY.length) return;
+    const existing = this.db.connection.prepare(
+      "SELECT COUNT(*) AS count, " +
+      "SUM(CASE WHEN vendor <> 'cisco_iosxe' THEN 1 ELSE 0 END) AS legacy_count " +
+      "FROM command_library WHERE source = 'builtin'",
+    ).get() as { count: number; legacy_count: number | null };
+    if (existing.count === LIBRARY.length && Number(existing.legacy_count ?? 0) === 0) return;
+
     const insert = this.db.connection.prepare(
-      `INSERT INTO command_library (id, vendor, category, title, command, description, mutating, source)
-       VALUES (?,?,?,?,?,?,?,'builtin')`,
+      \`INSERT INTO command_library (id, vendor, category, title, command, description, mutating, source)
+       VALUES (?,?,?,?,?,?,?,'builtin')\`,
     );
     this.db.connection.transaction(() => {
-      // Only the shipped set is rewritten; operator entries are untouched.
+      // Only shipped entries are reconciled. Operator-created snippets are preserved.
       this.db.connection.prepare("DELETE FROM command_library WHERE source = 'builtin'").run();
       for (const entry of LIBRARY) {
-        insert.run(randomUUID(), entry.vendor, entry.category, entry.title, entry.command, entry.description, entry.mutating ? 1 : 0);
+        insert.run(
+          randomUUID(),
+          entry.vendor,
+          entry.category,
+          entry.title,
+          entry.command,
+          entry.description,
+          entry.mutating ? 1 : 0,
+        );
       }
     })();
-    this.logger.log(`Seeded ${LIBRARY.length} built-in commands.`);
+    this.logger.log(\`Reconciled \${LIBRARY.length} built-in Cisco IOS-XE commands.\`);
   }
 }

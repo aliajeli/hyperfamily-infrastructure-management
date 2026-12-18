@@ -35,6 +35,7 @@ process.env.HYPERFAMILY_CONFIG_BACKUP_DIR = join(directory, 'config-backups');
 const { startMockSwitch } = require('./support/mock-ssh-server.cjs');
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
 const { SwitchManagerService } = require('../backend-dist/switch-manager/switch-manager.service.js');
+const { CommandLibrarySeeder } = require('../backend-dist/switch-manager/command-library.seed.js');
 const { SwitchIpBindingsService } = require(join(__dirname, '..', 'backend-dist', 'switch-tables', 'switch-ip-bindings.service'));
 const { TerminalService, mayOpenLocalShell, localShellPolicy } = require('../backend-dist/switch-manager/terminal.service.js');
 const { authorizeUpgrade, readCookie, TerminalGateway } = require('../backend-dist/switch-manager/terminal.gateway.js');
@@ -204,6 +205,9 @@ test.describe('switch SNMP credentials', () => {
     assert.equal(settings.snmp.version, '3');
     assert.equal(settings.snmp.configured, false);
     assert.equal(settings.snmp.port, 161);
+    assert.equal(settings.snmp.pollEnabled, false);
+    assert.equal(settings.snmp.pollIntervalSeconds, 60);
+    assert.equal(settings.snmp.lastPollAt, '');
     const payload = JSON.stringify(settings);
     assert.equal(payload.includes('snmp_auth_ciphertext'), false);
     assert.equal(payload.includes('snmp_privacy_ciphertext'), false);
@@ -299,6 +303,36 @@ test.describe('switch SNMP credentials', () => {
     assert.equal(JSON.stringify(saved).includes(community), false);
   });
 
+  test.it('enables opt-in scheduled polling with a bounded per-switch interval', () => {
+    const enabled = service.saveServices(switchId, {
+      snmpPollEnabled: true,
+      snmpPollIntervalSeconds: 300,
+    }, '');
+    assert.equal(enabled.snmp.pollEnabled, true);
+    assert.equal(enabled.snmp.pollIntervalSeconds, 300);
+
+    const row = db.connection.prepare(
+      'SELECT snmp_poll_enabled, snmp_poll_interval_seconds FROM device_services WHERE device_id = ?',
+    ).get(switchId);
+    assert.equal(row.snmp_poll_enabled, 1);
+    assert.equal(row.snmp_poll_interval_seconds, 300);
+
+    assert.throws(() => service.saveServices(switchId, {
+      snmpPollEnabled: true,
+      snmpPollIntervalSeconds: 15,
+    }, ''), /between 30 and 3600 seconds/i);
+    assert.throws(() => service.saveServices(switchId, {
+      snmpPollEnabled: 'yes',
+      snmpPollIntervalSeconds: 60,
+    }, ''), /must be a boolean/i);
+
+    const disabled = service.saveServices(switchId, {
+      snmpPollEnabled: false,
+      snmpPollIntervalSeconds: 60,
+    }, '');
+    assert.equal(disabled.snmp.pollEnabled, false);
+  });
+
   test.it('does not persist or expose unrelated FTP credential fields', () => {
     const before = db.connection.prepare('SELECT ftp_username, ftp_password_ciphertext FROM device_services WHERE device_id = ?').get(switchId);
     const settings = service.saveServices(switchId, {
@@ -309,6 +343,58 @@ test.describe('switch SNMP credentials', () => {
     assert.deepEqual(after, before);
     assert.equal('ftp' in settings, false);
     assert.equal(JSON.stringify(settings).includes('buict'), false);
+  });
+});
+
+test.describe('Cisco IOS-XE command library', () => {
+  test.it('removes legacy built-in vendors while preserving user-created entries', () => {
+    db.connection.prepare(
+      "INSERT INTO command_library (id,vendor,category,title,command,description,mutating,source) VALUES (?,?,?,?,?,?,?,?)",
+    ).run(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'hp_comware',
+      'Legacy',
+      'Old Comware command',
+      'display version',
+      'legacy fixture',
+      0,
+      'builtin',
+    );
+    db.connection.prepare(
+      "INSERT INTO command_library (id,vendor,category,title,command,description,mutating,source) VALUES (?,?,?,?,?,?,?,?)",
+    ).run(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'operator',
+      'Custom',
+      'My saved command',
+      'show interfaces description',
+      'operator entry',
+      0,
+      'user',
+    );
+
+    const seeder = new CommandLibrarySeeder(db);
+    seeder.onModuleInit();
+    const builtins = db.connection.prepare(
+      "SELECT vendor,title,command FROM command_library WHERE source = 'builtin' ORDER BY title",
+    ).all();
+    assert.ok(builtins.length > 0);
+    assert.deepEqual([...new Set(builtins.map((row) => row.vendor))], ['cisco_iosxe']);
+    assert.ok(builtins.some((row) => row.command === 'show interfaces switchport'));
+    assert.ok(builtins.some((row) => row.command === 'show interfaces status err-disabled'));
+    assert.equal(builtins.some((row) => row.command === 'display version'), false);
+
+    const userEntry = db.connection.prepare(
+      "SELECT command FROM command_library WHERE id = ? AND source = 'user'",
+    ).get('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    assert.equal(userEntry.command, 'show interfaces description');
+
+    const firstCount = builtins.length;
+    seeder.onModuleInit();
+    const secondCount = db.connection.prepare(
+      "SELECT COUNT(*) AS count FROM command_library WHERE source = 'builtin'",
+    ).get().count;
+    assert.equal(secondCount, firstCount);
   });
 });
 

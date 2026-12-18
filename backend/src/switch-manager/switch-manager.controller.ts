@@ -24,7 +24,7 @@ const COMMAND_FIELDS = ['command', 'confirmed'] as const;
 const SERVICE_FIELDS = [
   'snmpVersion', 'snmpPort', 'snmpCommunity', 'snmpUsername', 'snmpSecurityLevel',
   'snmpAuthProtocol', 'snmpAuthPassword', 'snmpPrivacyProtocol', 'snmpPrivacyPassword',
-  'snmpContext', 'snmpTimeoutMs',
+  'snmpContext', 'snmpTimeoutMs', 'snmpPollEnabled', 'snmpPollIntervalSeconds',
 ] as const;
 
 const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;

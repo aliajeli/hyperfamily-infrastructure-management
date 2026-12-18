@@ -759,6 +759,10 @@ export class SwitchManagerService {
         hasCommunity,
         context: String(row?.snmp_context ?? ''),
         timeoutMs: Number(row?.snmp_timeout_ms ?? 3000),
+        pollEnabled: Number(row?.snmp_poll_enabled ?? 0) === 1,
+        pollIntervalSeconds: Number(row?.snmp_poll_interval_seconds ?? 60),
+        lastPollAt: String(row?.snmp_poll_last_at ?? ''),
+        lastPollError: String(row?.snmp_poll_last_error ?? ''),
       },
       updatedAt: String(row?.updated_at ?? row?.ip_last_run_at ?? ''),
     };
@@ -781,6 +785,17 @@ export class SwitchManagerService {
     const authProtocol = String(input.snmpAuthProtocol ?? existing?.snmp_auth_protocol ?? 'sha');
     const privacyProtocol = String(input.snmpPrivacyProtocol ?? existing?.snmp_privacy_protocol ?? 'aes');
     const context = String(input.snmpContext ?? existing?.snmp_context ?? '').trim().slice(0, 128);
+    const pollEnabledInput = input.snmpPollEnabled ?? existing?.snmp_poll_enabled ?? 0;
+    let pollEnabled: number;
+    if (pollEnabledInput === true || pollEnabledInput === 1) pollEnabled = 1;
+    else if (pollEnabledInput === false || pollEnabledInput === 0) pollEnabled = 0;
+    else throw new BadRequestException('SNMP polling enabled must be a boolean.');
+    const pollIntervalSeconds = Number(
+      input.snmpPollIntervalSeconds ?? existing?.snmp_poll_interval_seconds ?? 60,
+    );
+    if (!Number.isInteger(pollIntervalSeconds) || pollIntervalSeconds < 30 || pollIntervalSeconds > 3600) {
+      throw new BadRequestException('SNMP polling interval must be between 30 and 3600 seconds.');
+    }
     if (version === '3') {
       if (!username || username.length > 32) throw new BadRequestException('SNMPv3 username must contain 1–32 characters.');
       if (securityLevel !== 'authPriv' && securityLevel !== 'authNoPriv') throw new BadRequestException('SNMPv3 security level must be authPriv or authNoPriv.');
@@ -806,10 +821,11 @@ export class SwitchManagerService {
       'INSERT INTO device_services (device_id,snmp_port,snmp_version,snmp_username,snmp_security_level,' +
       'snmp_auth_protocol,snmp_auth_ciphertext,snmp_auth_iv,snmp_auth_tag,snmp_privacy_protocol,' +
       'snmp_privacy_ciphertext,snmp_privacy_iv,snmp_privacy_tag,snmp_community_ciphertext,' +
-      'snmp_community_iv,snmp_community_tag,snmp_context,snmp_timeout_ms,updated_at) ' +
+      'snmp_community_iv,snmp_community_tag,snmp_context,snmp_timeout_ms,snmp_poll_enabled,' +
+      'snmp_poll_interval_seconds,snmp_poll_last_at,snmp_poll_last_error,updated_at) ' +
       "VALUES (@deviceId,@port,@version,@username,@securityLevel,@authProtocol,@authCiphertext,@authIv,@authTag," +
       "@privacyProtocol,@privacyCiphertext,@privacyIv,@privacyTag,@communityCiphertext,@communityIv,@communityTag," +
-      "@context,@timeoutMs,strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
+      "@context,@timeoutMs,@pollEnabled,@pollIntervalSeconds,'','',strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
       'ON CONFLICT(device_id) DO UPDATE SET snmp_port=excluded.snmp_port,snmp_version=excluded.snmp_version,' +
       'snmp_username=excluded.snmp_username,snmp_security_level=excluded.snmp_security_level,' +
       'snmp_auth_protocol=excluded.snmp_auth_protocol,' +
@@ -823,12 +839,15 @@ export class SwitchManagerService {
       'snmp_community_ciphertext=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_ciphertext ELSE device_services.snmp_community_ciphertext END,' +
       'snmp_community_iv=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_iv ELSE device_services.snmp_community_iv END,' +
       'snmp_community_tag=CASE WHEN @communityProvided=1 THEN excluded.snmp_community_tag ELSE device_services.snmp_community_tag END,' +
-      'snmp_context=excluded.snmp_context,snmp_timeout_ms=excluded.snmp_timeout_ms,updated_at=excluded.updated_at',
+      'snmp_context=excluded.snmp_context,snmp_timeout_ms=excluded.snmp_timeout_ms,' +
+      'snmp_poll_enabled=excluded.snmp_poll_enabled,' +
+      'snmp_poll_interval_seconds=excluded.snmp_poll_interval_seconds,updated_at=excluded.updated_at',
     ).run({
       deviceId, port, version, username, securityLevel, authProtocol, privacyProtocol, context, timeoutMs,
       authCiphertext: auth?.ciphertext ?? '', authIv: auth?.iv ?? '', authTag: auth?.tag ?? '',
       privacyCiphertext: privacy?.ciphertext ?? '', privacyIv: privacy?.iv ?? '', privacyTag: privacy?.tag ?? '',
       communityCiphertext: community?.ciphertext ?? '', communityIv: community?.iv ?? '', communityTag: community?.tag ?? '',
+      pollEnabled, pollIntervalSeconds,
       authProvided: auth ? 1 : 0, privacyProvided: privacy ? 1 : 0, communityProvided: community ? 1 : 0,
     });
     this.audit(actorId, 'switch.snmp.settings.updated', deviceId, { version, port, securityLevel });
@@ -1603,7 +1622,7 @@ export class SwitchManagerService {
      * (an unprivileged session refuses it) — so it is the first command, and the port table
      * is the second. Both are read with the chosen vendor's own command names.
      */
-    const vendor = credentials.vendor === 'auto' ? 'cisco_ios' : credentials.vendor;
+    const vendor = credentials.vendor === 'auto' ? SWITCH_VENDOR_ID : credentials.vendor;
     const adapter = adapterFor(vendor);
     const commands: { step: string; command: string }[] = [
       { step: 'Identify the device', command: adapter.commands.identify },
@@ -3054,7 +3073,7 @@ export class SwitchManagerService {
         : await this.openStoredSession(entry.deviceId, credentials, !credentials.host_key_base64);
       const ciscoSshPrivilege15 =
         normaliseProtocol(credentials.protocol) === 'ssh' &&
-        (entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe');
+        entry.adapter === 'cisco_iosxe';
       const runner: DeviceRunner = borrowed
         ? await (async () => {
             /**
@@ -3070,7 +3089,7 @@ export class SwitchManagerService {
              * when necessary, explicitly run `enable` from `#` and verify the resulting level.
              */
             const prompt = promptFromScreen(borrowed.recent());
-            const ciscoAdapter = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe';
+            const ciscoAdapter = entry.adapter === 'cisco_iosxe';
             const verifyCiscoSshPrivilege = ciscoAdapter && normaliseProtocol(credentials.protocol) === 'ssh';
             const entered = entry.adapter === 'cisco_iosxe' || verifyCiscoSshPrivilege
               ? await ensureCiscoPrivilege15(borrowed, secret, prompt, 12_000)
@@ -3084,7 +3103,7 @@ export class SwitchManagerService {
               verification: 'prompt' as const,
               exec: async (command: string, timeoutMs?: number) => {
                 entry.note?.(command);
-                const commandPrompt = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe'
+                const commandPrompt = entry.adapter === 'cisco_iosxe'
                   ? /(?:^|\r?\n)[^\r\n]{0,80}[#>]\s*$/
                   : prompt;
                 const result = await runInShell(borrowed, command, commandPrompt, timeoutMs ?? PROBE_TIMEOUT_MS);
@@ -3174,7 +3193,7 @@ export class SwitchManagerService {
            */
           // IOS prompts change at each config level; run those lines one at a time so each
           // prompt is matched and a rejected command stops the sequence before any `exit`.
-          const ciscoIos = entry.adapter === 'cisco_ios' || entry.adapter === 'cisco_iosxe';
+          const ciscoIos = entry.adapter === 'cisco_iosxe';
           const shellBlock =
             borrowed && runner.mode === 'shell' && commandsForPort.length > 1 && !ciscoIos && setting.kind !== 'restart';
           try {

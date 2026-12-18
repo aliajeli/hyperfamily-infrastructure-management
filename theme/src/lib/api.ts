@@ -567,6 +567,10 @@ export type SwitchServices = {
     hasCommunity: boolean;
     context: string;
     timeoutMs: number;
+    pollEnabled: boolean;
+    pollIntervalSeconds: number;
+    lastPollAt: string;
+    lastPollError: string;
   };
   updatedAt: string;
 };

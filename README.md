@@ -135,7 +135,7 @@ The Switch details **Statistics** tab includes an SNMP workspace:
 - **Preferred:** SNMPv3 authPriv with SHA authentication and AES privacy. Authentication and privacy secrets are encrypted at rest and are never returned by the API.
 - **Compatibility:** SNMPv2c read community is supported for older switch configurations. The UI warns that its community is unencrypted on the network; use SNMPv3 where available.
 - **Read-only data:** system identity and IF-MIB / IF-X-MIB interface tables, including interface names, admin/oper state, speed, byte/packet counters, errors and discards. IF-X-MIB 64-bit counters are preferred where available, with IF-MIB counters as fallback.
-- **Persistence:** each successful operator-triggered read updates interface measurements and writes a timestamped counter snapshot to interface history. This is currently an on-demand read, not an automatically scheduled SNMP poller.
+- **Persistence:** successful reads update interface measurements and write timestamped counter snapshots to interface history. Per-switch automatic polling is optional, disabled by default, configurable from 30 seconds to 60 minutes and limited to three concurrent switch sessions; the most recent poll time and a sanitized failure reason are shown in the UI.
 - SNMP SET, discovery and configuration changes over SNMP are not implemented. Port configuration remains an explicit Cisco CLI operation over the registered switch connection.
 
 The SNMP port defaults to UDP 161 and can be set per switch. A failed read does not delete the manual port inventory.

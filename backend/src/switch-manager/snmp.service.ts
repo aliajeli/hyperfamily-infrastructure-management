@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
@@ -130,11 +137,100 @@ function sqliteCounter(value: number | null): number | null {
   return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(value)));
 }
 
+export function isSnmpPollDue(lastPollAt: string, intervalSeconds: number, nowMs = Date.now()): boolean {
+  const interval = Math.max(30, Math.min(3600, Math.floor(intervalSeconds || 60)));
+  if (!lastPollAt) return true;
+  const last = Date.parse(lastPollAt);
+  return !Number.isFinite(last) || nowMs - last >= interval * 1000;
+}
+
 @Injectable()
-export class SwitchSnmpService {
+export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(SwitchSnmpService.name);
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollRunning = false;
+  private readonly activeReads = new Set<string>();
+
   constructor(private readonly db: DatabaseService) {}
 
+  onModuleInit(): void {
+    if (this.pollTimer) return;
+    // Polling is explicitly opt-in per switch; no scheduled network traffic occurs
+    // for devices until an operator enables it in that switch's SNMP settings.
+    this.pollTimer = setInterval(() => void this.pollDueDevices(), 5000);
+    this.pollTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private async pollDueDevices(): Promise<void> {
+    if (this.pollRunning) return;
+    this.pollRunning = true;
+    try {
+      const rows = this.db.connection.prepare(
+        `SELECT s.device_id AS deviceId,
+                s.snmp_poll_interval_seconds AS intervalSeconds,
+                s.snmp_poll_last_at AS lastPollAt
+           FROM device_services s
+           JOIN devices d ON d.id = s.device_id
+          WHERE d.device_type = 'switch' AND s.snmp_poll_enabled = 1`,
+      ).all() as { deviceId: string; intervalSeconds: number; lastPollAt: string }[];
+      const now = Date.now();
+      const due = rows.filter((row) => isSnmpPollDue(row.lastPollAt, row.intervalSeconds, now));
+      if (!due.length) return;
+
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < due.length) {
+          const row = due[cursor++];
+          // A manual read and an automatic poll must never overlap on one switch.
+          if (this.activeReads.has(row.deviceId)) continue;
+          this.activeReads.add(row.deviceId);
+          try {
+            await this.readDeviceCore(row.deviceId);
+          } catch (cause) {
+            const message = cause instanceof Error ? cause.message.toLowerCase() : '';
+            const safeError = /timeout|timed out|no response/.test(message)
+              ? 'SNMP agent timed out. Check UDP reachability and the switch SNMP ACL.'
+              : /auth|digest|privacy|unknown user/.test(message)
+                ? 'SNMP authentication failed. Verify the configured username and SHA/AES credentials.'
+                : 'SNMP polling failed. Verify switch reachability and SNMP settings.';
+            const failedAt = new Date().toISOString();
+            this.db.connection.prepare(
+              'UPDATE device_services SET snmp_poll_last_at = ?, snmp_poll_last_error = ? WHERE device_id = ?',
+            ).run(failedAt, safeError, row.deviceId);
+            this.logger.warn(`Scheduled SNMP poll failed for ${row.deviceId}: ${safeError}`);
+          } finally {
+            this.activeReads.delete(row.deviceId);
+          }
+        }
+      };
+      // Keep switch and service CPU/network usage bounded for a fleet of 100–500 devices.
+      await Promise.all(Array.from({ length: Math.min(3, due.length) }, () => worker()));
+    } catch (cause) {
+      this.logger.error('The SNMP polling cycle could not be completed.', cause instanceof Error ? cause.stack : undefined);
+    } finally {
+      this.pollRunning = false;
+    }
+  }
+
   async readDevice(deviceId: string, actorId = '') {
+    const key = String(deviceId);
+    if (this.activeReads.has(key)) {
+      throw new BadRequestException('An SNMP read is already running for this switch.');
+    }
+    this.activeReads.add(key);
+    try {
+      return await this.readDeviceCore(key, actorId);
+    } finally {
+      this.activeReads.delete(key);
+    }
+  }
+
+  private async readDeviceCore(deviceId: string, actorId = '') {
     const device = this.db.connection
       .prepare("SELECT id, name, management_ip FROM devices WHERE id = ? AND device_type = 'switch'")
       .get(deviceId) as { id: string; name: string; management_ip: string } | undefined;
@@ -254,6 +350,10 @@ export class SwitchSnmpService {
         }
       });
       persist();
+      // A successful manual read also satisfies the next scheduled interval.
+      this.db.connection.prepare(
+        "UPDATE device_services SET snmp_poll_last_at = ?, snmp_poll_last_error = '' WHERE device_id = ?",
+      ).run(capturedAt, deviceId);
 
       if (actorId) {
         this.db.connection

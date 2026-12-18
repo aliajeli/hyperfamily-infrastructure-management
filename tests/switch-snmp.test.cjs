@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseSnmpInterfaceTables } = require('../backend-dist/switch-manager/snmp.service.js');
+const { parseSnmpInterfaceTables, isSnmpPollDue } = require('../backend-dist/switch-manager/snmp.service.js');
 
 test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
   test.it('uses IF-X-MIB 64-bit counters and interface names when present', () => {
@@ -88,5 +88,21 @@ test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
       {},
     );
     assert.deepEqual(interfaces.map((row) => row.ifIndex), [2, 10]);
+  });
+});
+
+test.describe('SNMP polling schedule', () => {
+  test.it('runs immediately for a never-polled device and only again when its interval elapses', () => {
+    const now = Date.parse('2026-12-18T12:00:00.000Z');
+    assert.equal(isSnmpPollDue('', 60, now), true);
+    assert.equal(isSnmpPollDue('2026-12-18T11:59:30.000Z', 60, now), false);
+    assert.equal(isSnmpPollDue('2026-12-18T11:59:00.000Z', 60, now), true);
+    assert.equal(isSnmpPollDue('not-a-timestamp', 60, now), true);
+  });
+
+  test.it('clamps a legacy interval to the supported minimum for due-time evaluation', () => {
+    const now = Date.parse('2026-12-18T12:00:00.000Z');
+    assert.equal(isSnmpPollDue('2026-12-18T11:59:45.000Z', 10, now), false);
+    assert.equal(isSnmpPollDue('2026-12-18T11:59:29.000Z', 10, now), true);
   });
 });

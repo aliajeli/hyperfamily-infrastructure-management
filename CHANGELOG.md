@@ -16,7 +16,7 @@
 ### SNMP monitoring
 - Added encrypted per-switch SNMPv3 authentication/privacy credential storage (SHA/AES) and legacy SNMPv2c read-community compatibility.
 - Added read-only sysDescr/system, IF-MIB and IF-X-MIB reads for registered Cisco IOS-XE switches.
-- Successful manual reads update observed interfaces and append counter snapshots to interface history. SNMP SET and automatic periodic polling are not part of this increment.
+- Successful manual reads and opt-in scheduled reads update observed interfaces and append counter snapshots to interface history. Polling is disabled by default, configurable per switch from 30 seconds to 60 minutes, and bounded to three concurrent sessions. SNMP SET is not implemented.
 
 ### User interface
 - Added seven persistent global themes: HyperFamily Light, HyperFamily Dark, Midnight Blue, Graphite, Ocean, Emerald and Sandstone.

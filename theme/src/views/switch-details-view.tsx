@@ -1131,6 +1131,8 @@ function SwitchSnmpCard({
   const [version, setVersion] = useState<'3' | '2c'>('3');
   const [port, setPort] = useState('161');
   const [username, setUsername] = useState('');
+  const [pollEnabled, setPollEnabled] = useState(false);
+  const [pollIntervalSeconds, setPollIntervalSeconds] = useState('60');
   const [community, setCommunity] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [privacyPassword, setPrivacyPassword] = useState('');
@@ -1146,10 +1148,26 @@ function SwitchSnmpCard({
       setVersion(response.snmp.version);
       setPort(String(response.snmp.port));
       setUsername(response.snmp.username);
+      setPollEnabled(response.snmp.pollEnabled);
+      setPollIntervalSeconds(String(response.snmp.pollIntervalSeconds));
     }).catch((cause) => {
       if (active) setError(cause instanceof Error ? cause.message : 'SNMP settings could not be loaded.');
     });
-    return () => { active = false; };
+    // Refresh only last-result metadata; do not overwrite unsaved form edits.
+    const pollStatusTimer = window.setInterval(() => {
+      void api.switchManager.services(deviceId).then((response) => {
+        if (!active) return;
+        setConfig((current) => current ? {
+          ...current,
+          lastPollAt: response.snmp.lastPollAt,
+          lastPollError: response.snmp.lastPollError,
+        } : current);
+      }).catch(() => undefined);
+    }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(pollStatusTimer);
+    };
   }, [deviceId]);
 
   const save = async () => {
@@ -1159,6 +1177,8 @@ function SwitchSnmpCard({
       const saved = await api.switchManager.saveServices(deviceId, {
         snmpVersion: version,
         snmpPort: Number(port),
+        snmpPollEnabled: pollEnabled,
+        snmpPollIntervalSeconds: Number(pollIntervalSeconds),
         ...(version === '3'
           ? {
               snmpUsername: username,
@@ -1171,6 +1191,8 @@ function SwitchSnmpCard({
           : { snmpCommunity: community }),
       });
       setConfig(saved.snmp);
+      setPollEnabled(saved.snmp.pollEnabled);
+      setPollIntervalSeconds(String(saved.snmp.pollIntervalSeconds));
       setAuthPassword('');
       setPrivacyPassword('');
       setCommunity('');
@@ -1254,6 +1276,42 @@ function SwitchSnmpCard({
             </>
           )}
         </div>
+        <div className="flex flex-wrap items-end gap-3 rounded border border-border bg-secondary/20 p-2">
+          <label className="flex items-center gap-2 text-[11px] text-foreground">
+            <input
+              type="checkbox"
+              checked={pollEnabled}
+              onChange={(event) => setPollEnabled(event.target.checked)}
+              disabled={busy !== '' || !config?.configured}
+              className="size-3.5 accent-primary"
+            />
+            Enable automatic SNMP polling
+          </label>
+          <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+            Poll interval
+            <select
+              className="h-8 min-w-32 rounded border border-border bg-background px-2 text-[11px] text-foreground"
+              value={pollIntervalSeconds}
+              onChange={(event) => setPollIntervalSeconds(event.target.value)}
+              disabled={busy !== '' || !pollEnabled || !config?.configured}
+            >
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute</option>
+              <option value="120">2 minutes</option>
+              <option value="300">5 minutes</option>
+              <option value="600">10 minutes</option>
+              <option value="900">15 minutes</option>
+              <option value="1800">30 minutes</option>
+              <option value="3600">60 minutes</option>
+            </select>
+          </label>
+          <div className="min-w-0 flex-1 text-[10px] text-muted-foreground">
+            <p>{config?.pollEnabled ? `Automatic polling enabled every ${config.pollIntervalSeconds}s.` : 'Automatic polling is off until explicitly enabled and saved.'}</p>
+            <p>Last poll: {config?.lastPollAt ? new Date(config.lastPollAt).toLocaleString() : 'Never'}</p>
+            {config?.lastPollError && <p className="mt-1 text-error">{config.lastPollError}</p>}
+          </div>
+        </div>
+
         {version === '2c' && (
           <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">
             SNMPv2c Community is transmitted without encryption. Prefer SNMPv3 authPriv.
