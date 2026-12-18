@@ -110,6 +110,8 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
   const fit = useRef<FitAddon | null>(null);
   const search = useRef<SearchAddon | null>(null);
   const socket = useRef<WebSocket | null>(null);
+  const pendingInput = useRef<string[]>([]);
+  const retryCount = useRef(0);
   const [state, setState] = useState<'connecting' | 'open' | 'closed' | 'failed'>(
     session.status === 'open' ? 'connecting' : 'failed',
   );
@@ -204,6 +206,10 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
       const current = socket.current;
       if (current && current.readyState === WebSocket.OPEN) {
         current.send(JSON.stringify({ type: 'input', data }));
+      } else if (current && current.readyState === WebSocket.CONNECTING) {
+        const queuedBytes = pendingInput.current.reduce((total, item) => total + item.length, 0);
+        if (queuedBytes + data.length <= 64 * 1024) pendingInput.current.push(data);
+        else write('\r\n\x1b[33m[input queue full; wait for the connection]\x1b[0m\r\n');
       }
     });
 
@@ -256,6 +262,7 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
 
       ws.onopen = () => {
         if (cancelled) return;
+        retryCount.current = 0;
         setState('open');
         const term = terminal.current;
         if (term) {
@@ -263,6 +270,10 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
           /** A pane that was hidden while the replay arrived has a buffer and no picture. */
           paintNow(term);
           term.focus();
+        }
+        // Flush input typed while CONNECTING, preserving keystroke order.
+        while (pendingInput.current.length && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'input', data: pendingInput.current.shift() }));
         }
       };
       ws.onmessage = (event) => {
@@ -288,8 +299,11 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
       ws.onclose = () => {
         if (cancelled) return;
         setState((current) => (current === 'closed' ? current : 'connecting'));
-        // The session may still exist; retry a few times with backoff.
-        retry = window.setTimeout(() => setAttempt((value) => value + 1), 1500);
+        // Back off during switch reboot or a transient network outage.
+        const baseDelay = Math.min(30_000, 750 * 2 ** Math.min(retryCount.current, 5));
+        const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
+        retryCount.current += 1;
+        retry = window.setTimeout(() => setAttempt((value) => value + 1), delay);
       };
       ws.onerror = () => {
         setState((current) => (current === 'closed' ? current : 'failed'));

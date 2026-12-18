@@ -21,7 +21,22 @@ import { TerminalView } from '@/views/terminal-view';
 import { TerminalLauncher } from '@/components/terminal/terminal-panel';
 import { cn } from '@/lib/utils';
 
-type Theme = 'dark' | 'light';
+type Theme =
+  | 'hyperfamily-dark'
+  | 'hyperfamily-light'
+  | 'midnight-blue'
+  | 'graphite'
+  | 'ocean'
+  | 'emerald'
+  | 'sandstone';
+
+const THEMES: Theme[] = ['hyperfamily-dark', 'hyperfamily-light', 'midnight-blue', 'graphite', 'ocean', 'emerald', 'sandstone'];
+const storedTheme = (): Theme => {
+  const saved = localStorage.getItem('hf-theme-mode') as Theme | null;
+  if (saved && THEMES.includes(saved)) return saved;
+  // Migrate the previous two-value preference without losing the operator's choice.
+  return saved === 'light' ? 'hyperfamily-light' : 'hyperfamily-dark';
+};
 
 /** Page title shown in the header and browser tab. */
 function pageTitle(page: string): string {
@@ -39,12 +54,13 @@ function Shell() {
   const console = useConsole();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('hf-theme-mode') === 'light' ? 'light' : 'dark'));
+  const [theme, setTheme] = useState<Theme>(storedTheme);
   const { route, navigate } = console;
 
   useEffect(() => {
-    document.documentElement.classList.toggle('light', theme === 'light');
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.classList.toggle('light', theme === 'hyperfamily-light');
+    document.documentElement.classList.toggle('dark', theme !== 'hyperfamily-light');
+    document.documentElement.dataset.theme = theme;
     localStorage.setItem('hf-theme-mode', theme);
   }, [theme]);
 
@@ -98,7 +114,7 @@ function Shell() {
           page={pageTitle(route.page)}
           onOpenMobile={() => setMobileOpen(true)}
           theme={theme}
-          onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
+          onThemeChange={setTheme}
           user={console.user}
           onSignOut={console.signOut}
         />

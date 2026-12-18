@@ -1,4 +1,4 @@
-import { IconBell, IconMenu2, IconMoon, IconSearch, IconSun, IconUserCircle } from '@tabler/icons-react';
+import { IconBell, IconMenu2, IconSearch, IconUserCircle } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -16,14 +16,14 @@ export function Header({
   page,
   onOpenMobile,
   theme,
-  onToggleTheme,
+  onThemeChange,
   user,
   onSignOut,
 }: {
   page: string;
   onOpenMobile: () => void;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
+  theme: 'hyperfamily-dark' | 'hyperfamily-light' | 'midnight-blue' | 'graphite' | 'ocean' | 'emerald' | 'sandstone';
+  onThemeChange: (theme: 'hyperfamily-dark' | 'hyperfamily-light' | 'midnight-blue' | 'graphite' | 'ocean' | 'emerald' | 'sandstone') => void;
   user: string;
   onSignOut: () => void;
 }) {
@@ -49,9 +49,23 @@ export function Header({
           Service online
         </Badge>
 
-        <Button variant="ghost" size="iconSm" onClick={onToggleTheme} aria-label="Toggle theme">
-          {theme === 'dark' ? <IconSun className="size-4" /> : <IconMoon className="size-4" />}
-        </Button>
+        <label className="hidden items-center gap-1.5 sm:flex">
+          <span className="sr-only">Application theme</span>
+          <select
+            value={theme}
+            onChange={(event) => onThemeChange(event.target.value as typeof theme)}
+            aria-label="Application theme"
+            className="h-8 max-w-36 rounded-md border border-border bg-card px-2 text-[10px] text-foreground outline-none focus:ring-2 focus:ring-ring"
+          >
+            <option value="hyperfamily-dark">HyperFamily Dark</option>
+            <option value="hyperfamily-light">HyperFamily Light</option>
+            <option value="midnight-blue">Midnight Blue</option>
+            <option value="graphite">Graphite</option>
+            <option value="ocean">Ocean</option>
+            <option value="emerald">Emerald</option>
+            <option value="sandstone">Sandstone</option>
+          </select>
+        </label>
 
         <Button variant="ghost" size="iconSm" className="relative" aria-label="Notifications">
           <IconBell className="size-4" />

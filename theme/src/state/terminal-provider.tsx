@@ -178,20 +178,39 @@ export function TerminalProvider({ children }: { children: React.ReactNode }) {
    * channel per session here and posts on it. `input` is the same message the pane sends, which is
    * what makes a pasted snippet indistinguishable from typing it.
    */
-  const channels = useRef(new Map<string, WebSocket>());
+  type PendingChannel = { socket: WebSocket; queue: string[] };
+  const channels = useRef(new Map<string, PendingChannel>());
   const send = useCallback((sessionId: string, text: string) => {
-    const url = api.terminal.socketUrl(sessionId);
-    let socket = channels.current.get(sessionId);
-    if (!socket || socket.readyState > WebSocket.OPEN) {
-      socket = new WebSocket(url);
-      socket.onopen = () => {
-        if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', data: text }));
+    if (!text) return;
+    const flush = (channel: PendingChannel) => {
+      if (channel.socket.readyState !== WebSocket.OPEN) return;
+      while (channel.queue.length && channel.socket.readyState === WebSocket.OPEN) {
+        const next = channel.queue[0];
+        try {
+          channel.socket.send(JSON.stringify({ type: 'input', data: next }));
+          channel.queue.shift();
+        } catch {
+          // Keep the remaining data in order; never send a later line ahead of it.
+          break;
+        }
+      }
+    };
+    let channel = channels.current.get(sessionId);
+    if (!channel || channel.socket.readyState === WebSocket.CLOSING || channel.socket.readyState === WebSocket.CLOSED) {
+      const socket = new WebSocket(api.terminal.socketUrl(sessionId));
+      channel = { socket, queue: [] };
+      channels.current.set(sessionId, channel);
+      socket.onopen = () => flush(channel!);
+      socket.onclose = () => {
+        if (channels.current.get(sessionId) === channel) channels.current.delete(sessionId);
+        if (channel!.queue.length) {
+          setError('The terminal connection closed before all queued input was sent. Re-send the pending snippet.');
+        }
       };
-      socket.onclose = () => channels.current.delete(sessionId);
-      channels.current.set(sessionId, socket);
-      return;
+      socket.onerror = () => setError('The terminal input channel could not be opened.');
     }
-    socket.send(JSON.stringify({ type: 'input', data: text }));
+    channel.queue.push(text);
+    flush(channel);
   }, []);
 
   const reconnect = useCallback((sessionId: string) => {
