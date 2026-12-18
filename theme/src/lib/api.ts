@@ -483,6 +483,16 @@ export type ManagedInterface = {
   poeEnabled: boolean;
   poePowerMw: number | null;
   lastStatusChange: string;
+  switchportMode: 'access' | 'trunk' | 'dynamic' | 'routed' | 'unknown';
+  nativeVlanId: number | null;
+  allowedVlans: string;
+  voiceVlanId: number | null;
+  errDisabled: boolean;
+  errDisabledReason: string;
+  portChannel: string;
+  stpState: string;
+  portSecurityEnabled: boolean;
+  portSecurityViolation: string;
   updatedAt: string;
   manual: { port_number: number; name: string; ip_address: string; details: string } | null;
   /**

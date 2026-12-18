@@ -70,6 +70,43 @@ const ROUTEROS_ETH = `Flags: R - running, X - disabled, A - auto-negotiation
  2 X ether3   1500  4C:5E:0C:11:22:35 enabled
 `;
 
+test.it('parses IOS-XE switchport access, trunk, native, allowed and voice VLAN data', () => {
+  const output = [
+    'Name: Gi1/0/1',
+    'Switchport: Enabled',
+    'Administrative Mode: static access',
+    'Operational Mode: static access',
+    'Access Mode VLAN: 20 (SERVERS)',
+    'Trunking Native Mode VLAN: 1 (default)',
+    'Trunking VLANs Enabled: ALL',
+    'Voice VLAN: 30 (VOICE)',
+    '',
+    'Name: Gi1/0/2',
+    'Switchport: Enabled',
+    'Administrative Mode: trunk',
+    'Operational Mode: trunk',
+    'Access Mode VLAN: 1 (default)',
+    'Trunking Native Mode VLAN: 99 (NATIVE)',
+    'Trunking VLANs Enabled: 10,20-22,99',
+    'Voice VLAN: none',
+  ].join('\\n');
+  const parsed = adapters.parseCiscoSwitchport(output);
+  assert.deepEqual(parsed['Gi1/0/1'], {
+    switchportMode: 'access',
+    nativeVlanId: 1,
+    accessVlanId: 20,
+    allowedVlans: 'ALL',
+    voiceVlanId: 30,
+  });
+  assert.deepEqual(parsed['Gi1/0/2'], {
+    switchportMode: 'trunk',
+    nativeVlanId: 99,
+    accessVlanId: 1,
+    allowedVlans: '10,20-22,99',
+    voiceVlanId: null,
+  });
+});
+
 test.describe('vendor detection', () => {
   test.it('identifies Cisco IOS-XE and does not assign another vendor adapter', () => {
     assert.equal(adapters.detectAdapter('Cisco IOS XE Software, Version 17.09.04a').id, 'cisco_iosxe');

@@ -213,6 +213,9 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
         <Badge variant="outline" className={cn('text-[10px]', entry.adminStatus === 'down' ? 'text-warning' : 'text-muted-foreground')}>
           {entry.adminStatus === 'down' ? 'disabled' : 'enabled'}
         </Badge>
+        {entry.errDisabled && (
+          <Badge variant="outline" className="text-[10px] text-error">err-disabled</Badge>
+        )}
         {entry.poeSupported && (
           <Badge variant="outline" className="text-[10px] text-info">
             PoE {entry.poeEnabled ? 'on' : 'off'}
@@ -221,7 +224,15 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
       </div>
 
       <div>
-        {row('VLAN', entry.vlanId ?? '—')}
+        {row('Switchport mode', entry.switchportMode === 'unknown' ? 'unknown' : entry.switchportMode)}
+        {row('Access VLAN', entry.vlanId ?? '—')}
+        {row('Native VLAN', entry.nativeVlanId ?? '—')}
+        {row('Allowed VLANs', entry.allowedVlans || '—')}
+        {row('Voice VLAN', entry.voiceVlanId ?? '—')}
+        {row('Err-disabled reason', entry.errDisabled ? entry.errDisabledReason || 'not reported' : '—')}
+        {row('Port-channel', entry.portChannel || '—')}
+        {row('STP state', entry.stpState || '—')}
+        {row('Port security', entry.portSecurityEnabled ? entry.portSecurityViolation || 'enabled' : '—')}
         {/* The one fact about a port the port table cannot carry: what is behind it. */}
         {row('Devices (MAC)', macCount === 0 ? 'none learned' : String(macCount))}
         {row('Speed', entry.speedMbps === null ? 'unknown' : `${entry.speedMbps} Mbps`)}

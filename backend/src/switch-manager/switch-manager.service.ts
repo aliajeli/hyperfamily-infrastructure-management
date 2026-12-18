@@ -19,6 +19,7 @@ import {
   type InterfaceStats,
   type ParsedInterface,
   type PortSetting,
+  parseCiscoSwitchport,
   adapterFor,
   capabilitiesOf,
   commandFailed,
@@ -370,6 +371,16 @@ type InterfaceRow = {
   poe_enabled: number;
   poe_power_mw: number | null;
   last_status_change: string;
+  switchport_mode: string;
+  native_vlan_id: number | null;
+  allowed_vlans: string;
+  voice_vlan_id: number | null;
+  err_disabled: number;
+  err_disabled_reason: string;
+  port_channel: string;
+  stp_state: string;
+  port_security_enabled: number;
+  port_security_violation: string;
   updated_at: string;
 };
 
@@ -1727,6 +1738,29 @@ export class SwitchManagerService {
     }
   }
 
+  if (interfaces?.length) {
+    // The full IOS-XE switchport stanza is the authoritative source for access/trunk,
+    // native/allowed/voice VLAN information. A failed optional command must not
+    // discard the successfully parsed status table.
+    try {
+      const switchport = await session.exec('show interfaces switchport', PROBE_TIMEOUT_MS);
+      if (!commandFailed(switchport.output, adapter)) {
+        const details = parseCiscoSwitchport(switchport.output);
+        for (const port of interfaces) {
+          const info = details[port.name];
+          if (!info) continue;
+          port.switchportMode = info.switchportMode;
+          port.nativeVlanId = info.nativeVlanId;
+          port.allowedVlans = info.allowedVlans;
+          port.voiceVlanId = info.voiceVlanId;
+          if (info.accessVlanId !== null && info.switchportMode === 'access') port.vlanId = info.accessVlanId;
+        }
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE switchport detail read was unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+  }
+
   /**
    * The forwarding table, read in the same session as the ports.
    *
@@ -1878,8 +1912,12 @@ export class SwitchManagerService {
       const upsert = this.db.connection.prepare(
         `INSERT INTO switch_interfaces
            (id, device_id, interface_name, port_index, description, interface_type, admin_status, oper_status,
-            vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change, updated_at)
-         VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,${now})
+            vlan_id, speed_mbps, duplex, poe_supported, poe_enabled, poe_power_mw, last_status_change,
+            switchport_mode, native_vlan_id, allowed_vlans, voice_vlan_id, err_disabled, err_disabled_reason,
+            port_channel, stp_state, port_security_enabled, port_security_violation, updated_at)
+         VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,
+           @switchportMode,@nativeVlan,@allowedVlans,@voiceVlan,@errDisabled,@errDisabledReason,
+           @portChannel,@stpState,@portSecurityEnabled,@portSecurityViolation,${now})
          ON CONFLICT(device_id, interface_name) DO UPDATE SET
            port_index=excluded.port_index,
            description=excluded.description,
@@ -1893,6 +1931,12 @@ export class SwitchManagerService {
            poe_enabled=excluded.poe_enabled,
            poe_power_mw=excluded.poe_power_mw,
            last_status_change=excluded.last_status_change,
+           switchport_mode=excluded.switchport_mode,
+           native_vlan_id=excluded.native_vlan_id,
+           allowed_vlans=excluded.allowed_vlans,
+           voice_vlan_id=excluded.voice_vlan_id,
+           err_disabled=excluded.err_disabled,
+           err_disabled_reason=excluded.err_disabled_reason,
            updated_at=${now}`,
       );
       const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
@@ -1918,6 +1962,16 @@ export class SwitchManagerService {
           poeEnabled: entry.poeEnabled ? 1 : 0,
           poePower: entry.poePowerMw,
           lastChange: entry.lastStatusChange.slice(0, 64),
+          switchportMode: entry.switchportMode ?? 'unknown',
+          nativeVlan: entry.nativeVlanId ?? null,
+          allowedVlans: entry.allowedVlans ?? '',
+          voiceVlan: entry.voiceVlanId ?? null,
+          errDisabled: entry.errDisabled ? 1 : 0,
+          errDisabledReason: entry.errDisabledReason ?? '',
+          portChannel: '',
+          stpState: '',
+          portSecurityEnabled: 0,
+          portSecurityViolation: '',
         });
       }
     }
@@ -2207,6 +2261,16 @@ export class SwitchManagerService {
       poeEnabled: row.poe_enabled === 1,
       poePowerMw: row.poe_power_mw,
       lastStatusChange: row.last_status_change,
+      switchportMode: row.switchport_mode,
+      nativeVlanId: row.native_vlan_id,
+      allowedVlans: row.allowed_vlans,
+      voiceVlanId: row.voice_vlan_id,
+      errDisabled: row.err_disabled === 1,
+      errDisabledReason: row.err_disabled_reason,
+      portChannel: row.port_channel,
+      stpState: row.stp_state,
+      portSecurityEnabled: row.port_security_enabled === 1,
+      portSecurityViolation: row.port_security_violation,
       updatedAt: row.updated_at,
       /** Operator-entered metadata for the matching port number, when present. */
       manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,
@@ -3216,7 +3280,7 @@ export class SwitchManagerService {
     this.db.connection
       .prepare(
         `UPDATE switch_interfaces SET admin_status=?, oper_status=?, description=?, vlan_id=?, speed_mbps=?, duplex=?,
-           last_status_change=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+           err_disabled=?, err_disabled_reason=?, last_status_change=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
          WHERE device_id=? AND interface_name=?`,
       )
       .run(
@@ -3226,6 +3290,8 @@ export class SwitchManagerService {
         parsed.vlanId,
         parsed.speedMbps,
         parsed.duplex,
+        parsed.errDisabled ? 1 : 0,
+        parsed.errDisabledReason ?? '',
         parsed.lastStatusChange.slice(0, 64),
         deviceId,
         parsed.name,
