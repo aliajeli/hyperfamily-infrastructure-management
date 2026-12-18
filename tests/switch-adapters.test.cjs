@@ -75,6 +75,18 @@ test.describe('Cisco IOS-XE-only adapter', () => {
     assert.equal(ports[0].errDisabled, true);
   });
 
+  test.it('parses err-disabled interface reasons from IOS-XE status output', () => {
+    const parsed = adapters.parseCiscoErrDisabled([
+      'Port      Name               Status       Reason',
+      'Gi1/0/3   Loop prevention    err-disabled bpduguard',
+      'Gi1/0/4                      err-disabled psecure-violation',
+    ].join('\\n'));
+    assert.deepEqual(parsed, {
+      'Gi1/0/3': 'bpduguard',
+      'Gi1/0/4': 'psecure-violation',
+    });
+  });
+
   test.it('parses access, trunk, native, allowed and voice VLAN details', () => {
     const output = [
       'Name: Gi1/0/1',

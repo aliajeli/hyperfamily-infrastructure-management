@@ -429,6 +429,18 @@ export type CiscoSwitchportInfo = {
   voiceVlanId: number | null;
 };
 
+export function parseCiscoErrDisabled(output: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^(port|interface)\b/i.test(trimmed) || /^[-=]+$/.test(trimmed)) continue;
+    const match = trimmed.match(/^(\S+)\s+(?:(.*?)\s+)?err-disabled\s+(\S+)/i);
+    if (!match) continue;
+    result[match[1]] = match[3].slice(0, 120);
+  }
+  return result;
+}
+
 export function parseCiscoSwitchport(output: string): Record<string, CiscoSwitchportInfo> {
   const result: Record<string, CiscoSwitchportInfo> = {};
   const blocks = output.split(/(?=^Name:\s*)/im);

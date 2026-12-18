@@ -20,6 +20,7 @@ import {
   type ParsedInterface,
   type PortSetting,
   parseCiscoSwitchport,
+  parseCiscoErrDisabled,
   adapterFor,
   capabilitiesOf,
   commandFailed,
@@ -1804,6 +1805,24 @@ export class SwitchManagerService {
   }
 
   if (interfaces?.length) {
+    // Cisco exposes the actual err-disabled cause in a separate read-only table.
+    // Keep the port state separate from ordinary administratively-down interfaces.
+    try {
+      const disabled = await session.exec('show interfaces status err-disabled', PROBE_TIMEOUT_MS);
+      if (!commandFailed(disabled.output, adapter)) {
+        const reasons = parseCiscoErrDisabled(disabled.output);
+        for (const port of interfaces) {
+          const reason = reasons[port.name];
+          if (reason) {
+            port.errDisabled = true;
+            port.errDisabledReason = reason;
+          }
+        }
+      }
+    } catch (error) {
+      this.logger.debug('IOS-XE err-disabled detail read was unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+
     // The full IOS-XE switchport stanza is the authoritative source for access/trunk,
     // native/allowed/voice VLAN information. A failed optional command must not
     // discard the successfully parsed status table.
