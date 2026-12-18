@@ -575,8 +575,8 @@ export function parseCiscoPortSecurity(output: string): Record<string, string> {
     const action = cells[4] ?? '';
     result[canonicalCiscoInterfaceName(cells[0])] =
       Number.isFinite(violations) && violations > 0
-        ? \`violations: \${violations}; action: \${action}\`.slice(0, 160)
-        : \`enabled; action: \${action}\`.slice(0, 160);
+        ? ('violations: ' + violations + '; action: ' + action).slice(0, 160)
+        : ('enabled; action: ' + action).slice(0, 160);
   }
   return result;
 }
