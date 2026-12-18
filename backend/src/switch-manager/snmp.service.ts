@@ -238,9 +238,10 @@ export class SwitchSnmpService {
         for (const entry of interfaces) {
           const digits = entry.interfaceName.match(/(\d+)\s*$/);
           const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
+          const databaseOperStatus = entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
           upsert.run(
             randomUUID(), deviceId, entry.interfaceName.slice(0, 120), portIndex,
-            entry.description.slice(0, 240), entry.adminStatus, entry.operStatus, entry.speedMbps, capturedAt,
+            entry.description.slice(0, 240), entry.adminStatus, databaseOperStatus, entry.speedMbps, capturedAt,
           );
           snapshot.run(
             randomUUID(), deviceId, entry.interfaceName, capturedAt,
