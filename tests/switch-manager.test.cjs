@@ -504,10 +504,15 @@ test.describe('operations', () => {
     );
   });
 
-  test.it('refuses an action the adapter does not support', () => {
+  test.it('refuses an action disabled by the detected device capability record', () => {
+    const row = db.connection.prepare('SELECT capabilities_json FROM device_capabilities WHERE device_id = ?').get(switchId);
+    const capabilities = JSON.parse(row.capabilities_json);
+    capabilities.description = false;
+    db.connection.prepare('UPDATE device_capabilities SET capabilities_json = ? WHERE device_id = ?')
+      .run(JSON.stringify(capabilities), switchId);
     assert.throws(
-      () => service.previewOperation(switchId, { action: 'poe', interfaces: ['Gi0/2'], value: 'enable' }),
-      /does not support "poe"/,
+      () => service.previewOperation(switchId, { action: 'description', interfaces: ['Gi0/2'], value: 'blocked' }),
+      /does not support "description"/,
     );
   });
 

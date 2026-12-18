@@ -32,8 +32,8 @@ type Theme =
 
 const THEMES: Theme[] = ['hyperfamily-dark', 'hyperfamily-light', 'midnight-blue', 'graphite', 'ocean', 'emerald', 'sandstone'];
 const storedTheme = (): Theme => {
-  const saved = localStorage.getItem('hf-theme-mode') as Theme | null;
-  if (saved && THEMES.includes(saved)) return saved;
+  const saved = localStorage.getItem('hf-theme-mode');
+  if (saved && THEMES.includes(saved as Theme)) return saved as Theme;
   // Migrate the previous two-value preference without losing the operator's choice.
   return saved === 'light' ? 'hyperfamily-light' : 'hyperfamily-dark';
 };
