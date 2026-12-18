@@ -244,6 +244,7 @@ export class SwitchManagerController {
              * operator approves a preview, and then watches the same lines go out.
              */
             note: (line: string) => this.terminals.echo(sessionId, actor.id, line),
+            lockInput: () => this.terminals.lockInput(sessionId, actor.id),
           }
         : undefined,
     );

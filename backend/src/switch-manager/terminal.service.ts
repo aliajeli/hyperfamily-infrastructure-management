@@ -42,6 +42,8 @@ type Runtime = {
   channel: SshShellChannel | null;
   pty: IPty | null;
   listeners: Set<(message: unknown) => void>;
+  /** Prevents operator keystrokes from interleaving with a structured switch operation. */
+  inputLocked?: boolean;
   lastActivityMs: number;
   /** Close this session after a read over it that reported no problem (see `create`). */
   closeAfterRead?: boolean;
@@ -1168,6 +1170,12 @@ export class TerminalService implements OnModuleInit {
       watch?: boolean;
     },
   ): Promise<TerminalSessionInfo> {
+    const active = this.db.connection
+      .prepare("SELECT COUNT(*) AS count FROM terminal_sessions WHERE actor_user_id = ? AND status IN ('starting', 'open')")
+      .get(actor.id) as { count: number };
+    if (active.count >= 24) {
+      throw new BadRequestException('This account already has 24 active terminal sessions. Close an existing session before opening another.');
+    }
     const columns = Number(input.columns ?? 120);
     const rows = Number(input.rows ?? 32);
     const safeColumns = Number.isInteger(columns) && columns >= 20 && columns <= 500 ? columns : 120;
@@ -1266,9 +1274,27 @@ export class TerminalService implements OnModuleInit {
     };
   }
 
+  /** Pause interactive input while a structured operation owns this terminal channel. */
+  lockInput(sessionId: string, actorId: string): () => void {
+    const runtime = this.requireOwned(sessionId, actorId);
+    if (runtime.info.kind !== 'ssh' || runtime.info.status !== 'open') {
+      throw new BadRequestException('Only an open switch terminal can be locked for a configuration operation.');
+    }
+    if (runtime.inputLocked) throw new BadRequestException('A structured operation is already using this terminal.');
+    runtime.inputLocked = true;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      runtime.inputLocked = false;
+      runtime.lastActivityMs = Date.now();
+    };
+  }
+
   input(sessionId: string, actorId: string, data: string): void {
     const runtime = this.requireOwned(sessionId, actorId);
     if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
+    if (runtime.inputLocked) throw new BadRequestException('Terminal input is paused while a structured switch operation is running.');
     const bounded = String(data ?? '').slice(0, 8192);
     /**
      * A terminal is a terminal: what is typed goes to the device.
@@ -1414,6 +1440,7 @@ export class TerminalService implements OnModuleInit {
     if (runtime.info.status !== 'open') throw new BadRequestException('This session is closed.');
     if (!runtime.channel) throw new BadRequestException('This session has no open channel.');
     if (runtime.info.kind === 'local') throw new BadRequestException('This is a local shell, not a switch session.');
+    if (runtime.inputLocked) throw new BadRequestException('Terminal input is paused while a structured switch operation is running.');
     const text = String(line ?? '').replace(/[\r\n]+/g, ' ').trim();
     if (!text) throw new BadRequestException('There is no command to send.');
     if (text.length > 200) throw new BadRequestException('That command is too long to send this way.');
@@ -1429,9 +1456,9 @@ export class TerminalService implements OnModuleInit {
       }
     }
     this.deliver(runtime, `${text}\r`);
-    this.echo(sessionId, actorId, text);
-    this.audit(actorId, 'terminal.line', sessionId, { line: text });
-    return { sent: text };
+    // Never persist the input value: a password or enable secret must not enter audit JSON.
+    this.audit(actorId, 'terminal.line', sessionId, { inputLength: text.length });
+    return { sent: '[input sent]' };
   }
 
   /**

@@ -1218,27 +1218,18 @@ export const genericAdapter: Adapter = {
   errorPatterns: [...genericErrorPatterns],
 };
 
-export const ADAPTERS: Record<Exclude<VendorId, never>, Adapter> = {
-  cisco_ios: ciscoIos,
+export const ADAPTERS: Partial<Record<VendorId, Adapter>> = {
   cisco_iosxe: ciscoIosxe,
-  hp_comware: hpComware,
-  hp_procurve: hpProcurve,
-  aruba_os: arubaOs,
-  mikrotik_routeros: mikrotikRouterOs,
-  generic: genericAdapter,
 };
 
-/** Adapter for a stored vendor choice; `auto` falls through to detection. */
-export function adapterFor(vendor: string): Adapter {
-  return (ADAPTERS as Record<string, Adapter>)[vendor] ?? genericAdapter;
+/** This deployment uses Cisco IOS-XE only. Old inventory values cannot select another command set. */
+export function adapterFor(_vendor: string): Adapter {
+  return ciscoIosxe;
 }
 
-/** Detect a vendor from a device banner. The generic adapter matches everything last. */
+/** A non-IOS-XE banner is never assigned another vendor's command set. */
 export function detectAdapter(banner: string): Adapter {
-  for (const adapter of [ciscoIosxe, ciscoIos, hpComware, arubaOs, hpProcurve, mikrotikRouterOs]) {
-    if (adapter.identifyPatterns.some((pattern) => pattern.test(banner))) return adapter;
-  }
-  return genericAdapter;
+  return ciscoIosxe.identifyPatterns.some((pattern) => pattern.test(banner)) ? ciscoIosxe : genericAdapter;
 }
 
 /** True when the CLI output contains a rejection for the vendor. */

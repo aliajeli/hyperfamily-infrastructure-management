@@ -237,17 +237,8 @@ export const PREVIEW_FIELDS = ['action', 'interfaces', 'value', 'terminalSession
  * unrecognised value stays empty and the adapter falls back to `generic` rather
  * than guessing a command set for a device nobody has read.
  */
-export function vendorFromInventory(vendor: string): string {
-  const text = String(vendor ?? '').trim().toLowerCase();
-  if (!text) return '';
-  if (/^(cisco_ios|cisco ios)$/.test(text)) return 'cisco_ios';
-  if (/^(cisco_iosxe|cisco ios-?xe)$/.test(text)) return 'cisco_iosxe';
-  if (/comware|h3c|hpe/.test(text)) return 'hp_comware';
-  if (/procurve|provision/.test(text)) return 'hp_procurve';
-  if (/aruba/.test(text)) return 'aruba_os';
-  if (/mikrotik|routeros/.test(text)) return 'mikrotik_routeros';
-  if (/^cisco$/.test(text)) return 'cisco_ios';
-  return '';
+export function vendorFromInventory(_vendor: string): string {
+  return SWITCH_VENDOR_ID;
 }
 
 export type SwitchSummary = {
@@ -321,6 +312,8 @@ type PreviewEntry = OperationPreview & {
    * a change made from the port map, which opens its own session.
    */
   overTerminal?: SshShellChannel;
+  /** Lock keyboard input for the duration of a structured operation on the borrowed terminal. */
+  lockInput?: () => () => void;
   /** Put each command on that terminal's screen before it is sent. */
   note?: (line: string) => void;
 };
@@ -2682,7 +2675,7 @@ export class SwitchManagerService {
      * screen that is already logged in and privileged, and the change has to happen there rather
      * than over a second connection nobody can see.
      */
-    overTerminal?: { channel: SshShellChannel; note?: (line: string) => void },
+    overTerminal?: { channel: SshShellChannel; note?: (line: string) => void; lockInput?: () => () => void },
   ): OperationPreview {
     this.requireSwitch(deviceId);
     const action = String(input.action ?? '');
@@ -2790,7 +2783,7 @@ export class SwitchManagerService {
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
       setting,
-      ...(overTerminal ? { overTerminal: overTerminal.channel, note: overTerminal.note } : {}),
+      ...(overTerminal ? { overTerminal: overTerminal.channel, note: overTerminal.note, lockInput: overTerminal.lockInput } : {}),
     };
     this.previews.set(previewId, entry);
     // Drop anything already expired so the map cannot grow without bound.
@@ -3113,7 +3106,10 @@ export class SwitchManagerService {
     };
 
     let throwable: unknown = null;
+    let releaseInput: (() => void) | undefined;
     try {
+      // The lock spans queue wait, configuration commands and read-back verification.
+      releaseInput = entry.overTerminal ? entry.lockInput?.() : undefined;
       await this.serialize(entry.deviceId, run);
     } catch (error) {
       throwable = error;
@@ -3124,6 +3120,8 @@ export class SwitchManagerService {
         output: '',
         verified: '',
       });
+    } finally {
+      releaseInput?.();
     }
 
     const failed = details.filter((detail) => detail.status === 'failed').length;

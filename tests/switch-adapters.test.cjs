@@ -71,13 +71,17 @@ const ROUTEROS_ETH = `Flags: R - running, X - disabled, A - auto-negotiation
 `;
 
 test.describe('vendor detection', () => {
-  test.it('identifies each vendor from its own banner', () => {
-    assert.equal(adapters.detectAdapter('Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M)').id, 'cisco_ios');
+  test.it('identifies Cisco IOS-XE and does not assign another vendor adapter', () => {
     assert.equal(adapters.detectAdapter('Cisco IOS XE Software, Version 17.09.04a').id, 'cisco_iosxe');
-    assert.equal(adapters.detectAdapter('HPE Comware Software, Version 7.1.070').id, 'hp_comware');
-    assert.equal(adapters.detectAdapter('HP ProCurve Switch 2810-24G').id, 'hp_procurve');
-    assert.equal(adapters.detectAdapter('ArubaOS-Switch 16.10.0010').id, 'aruba_os');
-    assert.equal(adapters.detectAdapter('MikroTik RouterOS 7.14 (stable)').id, 'mikrotik_routeros');
+    for (const banner of [
+      'Cisco IOS Software, C2960 Software',
+      'HPE Comware Software, Version 7.1.070',
+      'HP ProCurve Switch 2810-24G',
+      'ArubaOS-Switch 16.10.0010',
+      'MikroTik RouterOS 7.14 (stable)',
+    ]) {
+      assert.equal(adapters.detectAdapter(banner).id, 'generic');
+    }
   });
 
   test.it('claims no write capability for an unrecognised banner, but still reads', () => {
@@ -141,8 +145,10 @@ test.describe('vendor detection', () => {
   test.it('an explicit vendor choice never falls back silently', () => {
     // Choosing Cisco on a device that is not Cisco yields the Cisco adapter; the
     // commands then fail on the device and are reported, not reinterpreted.
-    assert.equal(adapters.adapterFor('cisco_ios').id, 'cisco_ios');
-    assert.equal(adapters.adapterFor('nonsense-vendor').id, 'generic');
+    assert.equal(adapters.adapterFor('cisco_iosxe').id, 'cisco_iosxe');
+    assert.equal(adapters.adapterFor('cisco_ios').id, 'cisco_iosxe');
+    assert.equal(adapters.adapterFor('nonsense-vendor').id, 'cisco_iosxe');
+    assert.deepEqual(Object.keys(adapters.ADAPTERS), ['cisco_iosxe']);
   });
 });
 
