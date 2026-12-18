@@ -135,7 +135,7 @@ The Switch details **Statistics** tab includes an SNMP workspace:
 - **Preferred:** SNMPv3 authPriv with SHA authentication and AES privacy. Authentication and privacy secrets are encrypted at rest and are never returned by the API.
 - **Compatibility:** SNMPv2c read community is supported for older switch configurations. The UI warns that its community is unencrypted on the network; use SNMPv3 where available.
 - **Read-only data:** system identity and IF-MIB / IF-X-MIB interface tables, including interface names, admin/oper state, speed, byte/packet counters, errors and discards. IF-X-MIB 64-bit counters are preferred where available, with IF-MIB counters as fallback.
-- **Persistence:** successful reads update interface measurements and write timestamped counter snapshots to interface history. Per-switch automatic polling is optional, disabled by default, configurable from 30 seconds to 60 minutes and limited to three concurrent switch sessions; the most recent poll time and a sanitized failure reason are shown in the UI.
+- **Persistence:** successful reads update interface measurements and write timestamped counter snapshots to interface history. IF-X-MIB Counter64 values are decoded from their raw eight-byte BER representation without JavaScript precision loss; values beyond the safe integer range are represented as decimal strings in the API and persisted as SQLite integers when representable. Per-switch automatic polling is optional, disabled by default, configurable from 30 seconds to 60 minutes and limited to three concurrent switch sessions; the most recent poll time and a sanitized failure reason are shown in the UI.
 - SNMP SET, discovery and configuration changes over SNMP are not implemented. Port configuration remains an explicit Cisco CLI operation over the registered switch connection.
 
 The SNMP port defaults to UDP 161 and can be set per switch. A failed read does not delete the manual port inventory.
@@ -221,7 +221,7 @@ Switch Manager manages **registered Cisco IOS-XE switches**. It does not scan a 
 3. **Refresh / Read device** collects the device identity, capabilities, port state, switchport mode, access/native/allowed/voice VLAN data, VLANs and MAC table. Interface counters can be read separately.
 4. Select ports on the map or in the list — click, Ctrl-click, Shift-click or right-click for the action menu. Structured changes are validated and generated server-side, run on the connected switch session when available, and verified by reading the device again. The operator does not have to step through a separate Preview screen; the selected action is initiated from the switch workflow and its outcome is shown.
 
-The production adapter registry exposes Cisco IOS-XE only. Other or unknown banners are not assigned another vendor's command syntax and remain read-only. Operator-maintained port rows remain separate from switch_interfaces, the latest observed switch state.
+The production adapter registry and built-in command library expose Cisco IOS-XE only. Legacy client values such as cisco_ios and auto are normalized to Cisco IOS-XE; other vendor labels cannot select another command set. Operator-maintained port rows remain separate from switch_interfaces, the latest observed switch state.
 
 ### Credentials
 

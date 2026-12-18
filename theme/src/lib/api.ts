@@ -588,8 +588,8 @@ export type SwitchSnmpRead = {
     speedMbps: number | null;
     adminStatus: 'up' | 'down' | 'unknown';
     operStatus: string;
-    rxBytes: number | null;
-    txBytes: number | null;
+    rxBytes: number | string | null;
+    txBytes: number | string | null;
     rxPackets: number | null;
     txPackets: number | null;
     rxErrors: number | null;

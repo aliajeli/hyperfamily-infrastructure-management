@@ -47,6 +47,33 @@ test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
     assert.equal(interfaces[0].txErrors, 5);
   });
 
+  test.it('decodes node-net-snmp raw Counter64 buffers without losing precision', () => {
+    const rx = Buffer.from('0020000000000001', 'hex'); // 2^53 + 1
+    const tx = Buffer.from('0020000000000002', 'hex'); // 2^53 + 2
+    const interfaces = parseSnmpInterfaceTables(
+      {
+        '7': {
+          2: 'TenGigabitEthernet1/0/7',
+          5: 10000000000,
+          7: 1,
+          8: 1,
+          10: 12,
+          16: 34,
+        },
+      },
+      {
+        '7': {
+          1: 'Te1/0/7',
+          6: rx,
+          10: tx,
+          15: 10000,
+        },
+      },
+    );
+    assert.equal(interfaces[0].rxBytes, '9007199254740993');
+    assert.equal(interfaces[0].txBytes, '9007199254740994');
+  });
+
   test.it('falls back to IF-MIB 32-bit counters and keeps unknown statuses explicit', () => {
     const interfaces = parseSnmpInterfaceTables(
       {

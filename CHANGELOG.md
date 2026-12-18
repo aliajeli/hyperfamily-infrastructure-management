@@ -16,6 +16,7 @@
 ### SNMP monitoring
 - Added encrypted per-switch SNMPv3 authentication/privacy credential storage (SHA/AES) and legacy SNMPv2c read-community compatibility.
 - Added read-only sysDescr/system, IF-MIB and IF-X-MIB reads for registered Cisco IOS-XE switches.
+- IF-X-MIB Counter64 varbinds are decoded from their raw eight-byte BER payload and retained as exact decimal strings when beyond JavaScript's safe integer range.
 - Successful manual reads and opt-in scheduled reads update observed interfaces and append counter snapshots to interface history. Polling is disabled by default, configurable per switch from 30 seconds to 60 minutes, and bounded to three concurrent sessions. SNMP SET is not implemented.
 
 ### User interface

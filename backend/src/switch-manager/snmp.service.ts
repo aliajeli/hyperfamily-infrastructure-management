@@ -39,8 +39,8 @@ export type SnmpInterfaceSnapshot = {
   speedMbps: number | null;
   adminStatus: 'up' | 'down' | 'unknown';
   operStatus: string;
-  rxBytes: number | null;
-  txBytes: number | null;
+  rxBytes: number | string | null;
+  txBytes: number | string | null;
   rxPackets: number | null;
   txPackets: number | null;
   rxErrors: number | null;
@@ -60,6 +60,31 @@ function valueNumber(value: unknown): number | null {
   if (value === null || value === undefined) return null;
   const number = Number(valueText(value));
   return Number.isFinite(number) ? number : null;
+}
+
+/**
+ * node-net-snmp decodes Counter64 varbinds as the raw eight-byte BER payload.
+ * Do not interpret that binary payload as UTF-8: preserve exact unsigned bits,
+ * returning a decimal string once a value exceeds JavaScript's safe integer range.
+ */
+function counterValue(value: unknown): number | string | null {
+  if (value === null || value === undefined) return null;
+  let integer: bigint;
+  if (Buffer.isBuffer(value)) {
+    if (value.length !== 8) return null;
+    integer = value.readBigUInt64BE(0);
+  } else if (typeof value === 'bigint') {
+    integer = value;
+  } else if (typeof value === 'string') {
+    const normalized = value.trim();
+    if (!/^\d+$/.test(normalized)) return null;
+    integer = BigInt(normalized);
+  } else if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    integer = BigInt(Math.trunc(value));
+  } else {
+    return null;
+  }
+  return integer <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(integer) : integer.toString();
 }
 
 function statusName(value: unknown): string {
@@ -100,8 +125,8 @@ export function parseSnmpInterfaceTables(
       speedMbps,
       adminStatus,
       operStatus: statusName(row[8]),
-      rxBytes: valueNumber(extended[6]) ?? valueNumber(row[10]),
-      txBytes: valueNumber(extended[10]) ?? valueNumber(row[16]),
+      rxBytes: counterValue(extended[6]) ?? valueNumber(row[10]),
+      txBytes: counterValue(extended[10]) ?? valueNumber(row[16]),
       rxPackets: rxUnicast === null && rxNonUnicast === null ? null : (rxUnicast ?? 0) + (rxNonUnicast ?? 0),
       txPackets: txUnicast === null && txNonUnicast === null ? null : (txUnicast ?? 0) + (txNonUnicast ?? 0),
       rxErrors: valueNumber(row[14]),
@@ -132,8 +157,15 @@ function getTable(session: any, oid: string): Promise<Record<string, SnmpTableRo
   });
 }
 
-function sqliteCounter(value: number | null): number | null {
+function sqliteCounter(value: number | string | null): number | bigint | null {
   if (value === null) return null;
+  if (typeof value === 'string') {
+    if (!/^\d+$/.test(value)) return null;
+    const integer = BigInt(value);
+    // SQLite INTEGER is signed 64-bit. Counter64 is unsigned; for the rare upper
+    // half of its range, retain the closest representable signed maximum.
+    return integer > 9_223_372_036_854_775_807n ? 9_223_372_036_854_775_807n : integer;
+  }
   return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(value)));
 }
 

@@ -303,7 +303,7 @@ export class SwitchManagerController {
 
   @Get('command-library/complete')
   complete(@Query('vendor') vendor?: string, @Query('prefix') prefix?: string) {
-    return this.switches.complete(vendor ?? 'generic', prefix ?? '');
+    return this.switches.complete(vendor ?? SWITCH_VENDOR_ID, prefix ?? '');
   }
 
   @Get('snippets')

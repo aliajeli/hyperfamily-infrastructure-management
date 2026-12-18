@@ -3560,18 +3560,21 @@ export class SwitchManagerService {
   /* --------------------------------------------------------- command library */
 
   commandLibrary(vendor?: string) {
+    // Older clients may still send cisco_ios or auto. Both resolve to the one
+    // supported production command set; legacy vendor commands never surface.
+    const selectedVendor = normaliseVendor(vendor ?? SWITCH_VENDOR_ID);
     const rows = this.db.connection
       .prepare(
         `SELECT * FROM command_library WHERE source = 'builtin' OR vendor = ?
           ORDER BY vendor, category, title`,
       )
-      .all(vendor && vendor !== 'auto' ? vendor : 'generic') as {
+      .all(selectedVendor) as {
       id: string; vendor: string; category: string; title: string; command: string;
       description: string; mutating: number; source: string;
     }[];
     const byCategory = new Map<string, { id: string; title: string; command: string; description: string; mutating: boolean; vendor: string; source: string }[]>();
     for (const row of rows) {
-      if (vendor && vendor !== 'auto' && row.vendor !== vendor && row.vendor !== 'generic') continue;
+      if (row.vendor !== selectedVendor) continue;
       const list = byCategory.get(row.category) ?? [];
       list.push({
         id: row.id,
