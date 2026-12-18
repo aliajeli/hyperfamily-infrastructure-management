@@ -87,6 +87,95 @@ test.describe('Cisco IOS-XE-only adapter', () => {
     });
   });
 
+  test.it('maps EtherChannel member ports to their logical Port-channel', () => {
+    const parsed = adapters.parseCiscoEtherchannel([
+      'Group Port-channel Protocol Ports',
+      '----- ------------ --------- -------------------------------------------',
+      '1     Po1(SU)      LACP      Gi1/0/1(P) Gi1/0/2(P)',
+      '2     Po12(SD)     -         Te1/0/1(D)',
+    ].join('\n'));
+    assert.equal(parsed['Gi1/0/1'], 'Po1');
+    assert.equal(parsed['Gi1/0/2'], 'Po1');
+    assert.equal(parsed['Te1/0/1'], 'Po12');
+  });
+
+  test.it('maps STP role and state across multiple VLANs', () => {
+    const parsed = adapters.parseCiscoSpanningTree([
+      'VLAN0010',
+      'Spanning tree enabled protocol rstp',
+      'Interface Role Sts Cost Prio.Nbr Type',
+      'Gi1/0/1 Root FWD 4 128.1 P2p',
+      'Gi1/0/2 Altn BLK 4 128.2 P2p',
+      'VLAN0020',
+      'Interface Role Sts Cost Prio.Nbr Type',
+      'Gi1/0/1 Desg FWD 4 128.1 P2p',
+    ].join('\n'));
+    assert.deepEqual(parsed['Gi1/0/1'], {
+      state: 'VLAN 10 forwarding, VLAN 20 forwarding',
+      role: 'VLAN 10 root, VLAN 20 designated',
+    });
+    assert.deepEqual(parsed['Gi1/0/2'], {
+      state: 'VLAN 10 blocking',
+      role: 'VLAN 10 alternate',
+    });
+  });
+
+  test.it('reads PoE state and wattage from IOS-XE power inline output', () => {
+    const parsed = adapters.parseCiscoPowerInline([
+      'Interface Admin Oper Power Device Class Max',
+      '                 (Watts)',
+      '--------- ------ ---- ------ -------- ----- -----',
+      'Gi0/0/0   auto   on   15.4   Ieee PD 4 30.0',
+      'Gi0/0/1   auto   off  0.0    n/a     n/a 30.0',
+    ].join('\n'));
+    assert.deepEqual(parsed['Gi0/0/0'], {
+      enabled: true, powerMw: 15400, maxPowerMw: 30000, device: 'Ieee PD', deviceClass: '4',
+    });
+    assert.deepEqual(parsed['Gi0/0/1'], {
+      enabled: false, powerMw: 0, maxPowerMw: 30000, device: '', deviceClass: '',
+    });
+  });
+
+  test.it('parses detailed CDP and LLDP neighbors using normalized local interface names', () => {
+    const cdp = adapters.parseCiscoCdpNeighbors([
+      '-------------------------',
+      'Device ID: access-switch.example',
+      'Entry address(es):',
+      '  IP address: 10.20.30.40',
+      'Platform: cisco C9300-48P,  Capabilities: Switch IGMP',
+      'Interface: GigabitEthernet1/0/1,  Port ID (outgoing port): GigabitEthernet1/0/48',
+      'Holdtime : 160 sec',
+    ].join('\n'));
+    assert.deepEqual(cdp['Gi1/0/1'], {
+      name: 'access-switch.example', port: 'GigabitEthernet1/0/48',
+      platform: 'cisco C9300-48P', address: '10.20.30.40',
+    });
+
+    const lldp = adapters.parseCiscoLldpNeighbors([
+      'Local Intf: Gi1/0/2',
+      'Chassis id: 0011.2233.4455',
+      'Port id: Gi0/2',
+      'System Name: access-switch-2',
+      'System Description: Cisco Catalyst 9300',
+      'Management Addresses:',
+      '  IP: 10.20.30.41',
+    ].join('\n'));
+    assert.deepEqual(lldp['Gi1/0/2'], {
+      name: 'access-switch-2', port: 'Gi0/2', platform: 'Cisco Catalyst 9300', address: '10.20.30.41',
+    });
+  });
+
+  test.it('parses per-interface port-security summary rows', () => {
+    const parsed = adapters.parseCiscoPortSecurity([
+      'Secure Port MaxSecureAddr CurrentAddr SecurityViolation Security Action',
+      '---------------------------------------------------------------',
+      'Gi1/0/1 1 1 0 Shutdown',
+      'Gi1/0/2 1 1 3 Shutdown',
+    ].join('\n'));
+    assert.equal(parsed['Gi1/0/1'], 'enabled; action: Shutdown');
+    assert.equal(parsed['Gi1/0/2'], 'violations: 3; action: Shutdown');
+  });
+
   test.it('parses access, trunk, native, allowed and voice VLAN details', () => {
     const output = [
       'Name: Gi1/0/1',

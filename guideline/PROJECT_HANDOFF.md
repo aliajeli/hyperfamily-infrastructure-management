@@ -6,6 +6,13 @@
 >
 > **Status snapshot:** 2026-12-18. Active branch: `develop`. The historical 0.6.15 baseline below is retained for release-history context only; re-check GitHub for the latest Develop commit, CI runs and prerelease before quoting a current version. The current switch-management increment narrows the product to Cisco IOS-XE and adds terminal input queuing, operation input locking, SNMPv3 settings and read-only interface counter snapshots. Automated CI and real IOS-XE workstation acceptance must be checked against the exact final commit before calling this increment complete.
 
+## Latest IOS-XE port telemetry increment (1.1.10)
+
+- Added parsers for EtherChannel membership, per-VLAN STP role/state, PoE power/device/class, port-security summary rows, and CDP/LLDP neighbors.
+- Read-only probes are independent and optional; unsupported commands preserve their previous observation, while accepted empty tables clear stale rows.
+- Values are normalized to abbreviated/long IOS-XE interface names and stored in new additive fields; manually entered port notes are not modified.
+- Parser fixtures are included. Live Catalyst model/firmware and cabling acceptance is still required.
+
 ## Current switch-management implementation increment (2026-12-18)
 
 - Product scope: Cisco IOS-XE only. normaliseVendor pins persisted/incoming vendor values to cisco_iosxe; adapterFor exposes only the IOS-XE adapter; unknown banners use a read-only generic adapter. Legacy adapter implementations are not part of the production registry.

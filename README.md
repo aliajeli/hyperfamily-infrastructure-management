@@ -11,7 +11,7 @@ Legacy database import tools remain available to preserve existing user data.
 
 ## Current implementation
 
-Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; Cisco IOS-XE Switch Manager with SSH host-key pinning, structured port changes and a persistent terminal; opt-in, read-only SNMPv3 authPriv (SNMPv2c compatibility) for IF-MIB/IF-X-MIB interface reads and counter snapshots; typed browser API client and authentication gate; backend unit/service and HTTP integration tests; frontend type-check and production build.
+Implemented: NestJS and SQLite foundation, migrations and health endpoint; administrator bootstrap/login/logout and cookie sessions; authenticated branch/device/manual-switch-port CRUD with audit events; **automatically measured device status**; Hikvision NVR camera discovery with stored credentials and diagnostics; Cisco IOS-XE Switch Manager with SSH host-key pinning, structured port changes and a persistent terminal; opt-in, read-only SNMPv3 authPriv (SNMPv2c compatibility) for IF-MIB/IF-X-MIB interface reads and counter snapshots; per-port EtherChannel, STP, PoE, port-security and CDP/LLDP neighbor observations where supported by the switch; typed browser API client and authentication gate; backend unit/service and HTTP integration tests; frontend type-check and production build.
 
 ## Device status is measured, never typed
 
@@ -58,7 +58,7 @@ Implemented foundation: .NET 8 Windows Service host with supervised Node.js back
 
 The versioned installer stages each candidate into a unique temporary directory, validates required payload files, then promotes it by same-volume rename into releases/<version>. Existing release directories are immutable and cannot be overwritten. The service executable path is authoritative; active-release.json is an informational record. Failed candidates are retained for diagnosis and the previous known-good release remains available. Automatic retention/cleanup is intentionally not enabled yet.
 
-This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP interface reads are available on demand for registered Cisco IOS-XE switches; periodic SNMP scheduling and real-switch acceptance are not yet claimed. Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Hikvision NVR camera discovery is implemented (0.7.5) and the Cameras page reads channels and per-channel status live from each recorder. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
+This is not a production-ready web deployment. Durable abuse controls, real-workstation legacy import/reconciliation acceptance, HTTPS and LAN/Firewall acceptance, service identity/ACL hardening, actual Windows reboot acceptance and offline restore acceptance remain incomplete. Scheduled and manual ICMP monitoring for registered device management IPv4 addresses is implemented, with a shared bounded probe queue and a batched, rate-limit-aware dashboard. SNMP interface reads and opt-in per-switch scheduled polling are implemented for registered Cisco IOS-XE switches; polling is disabled by default, configurable from 30 seconds to 60 minutes and limited to three concurrent sessions. Real-switch acceptance remains pending. Windows endpoint agents, jobs, topology, notifications and some settings remain demonstrative. Hikvision NVR camera discovery is implemented (0.7.5) and the Cameras page reads channels and per-channel status live from each recorder. Daily SQLite backups, manual snapshots and checksum-verified downloads are implemented; restore remains an offline operator procedure.
 
 The backend is loopback-only. Do not expose it to LAN or treat Vite preview as a production deployment.
 
@@ -139,6 +139,9 @@ The Switch details **Statistics** tab includes an SNMP workspace:
 - SNMP SET, discovery and configuration changes over SNMP are not implemented. Port configuration remains an explicit Cisco CLI operation over the registered switch connection.
 
 The SNMP port defaults to UDP 161 and can be set per switch. A failed read does not delete the manual port inventory.
+
+**IOS-XE port enrichment:** the last device read also attempts read-only EtherChannel summary, spanning-tree, PoE, port-security and CDP/LLDP neighbor commands. Port details display the logical Port-channel, STP role/state, PoE device/class/power budget, port-security summary and learned neighbor identity/remote port/address. Each optional command is handled independently; rejected or unsupported output leaves the last successful optional observations intact. Accepted empty tables clear stale observations rather than implying a connected neighbor or PoE device exists.
+
 
 ## Browser-based update workflow
 

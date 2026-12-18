@@ -156,3 +156,10 @@ The active switch-management scope is Cisco IOS-XE only. Legacy vendor strings a
 Terminal input is queued while a WebSocket is connecting, multi-line snippet sends preserve order, reconnect uses bounded exponential backoff with jitter, and interactive input is paused while a structured operation owns the borrowed switch session. A per-user active-session cap is enforced. One-line terminal input values are not copied into Audit JSON. SSH host-key TOFU pinning and mismatch rejection are retained.
 
 Port snapshots include IOS-XE access/trunk mode, access/native/allowed/voice VLAN fields and err-disabled state/reason when the switch supplies it. Remaining physical acceptance includes live IOS-XE models/firmware, SNMP credentials, counter wrap behavior, stack/port-channel variants and visual review on a real workstation.
+
+
+## Cisco IOS-XE per-port topology and power observability (1.1.10)
+
+The Switch Manager read now attempts additional read-only IOS-XE commands independently: EtherChannel summary, spanning-tree state/role, PoE power inline, port-security summary, CDP neighbors detail and LLDP neighbors detail. Parsed values are normalized to the port names in the primary interface table and stored in additive columns. A command rejected by a particular model does not erase the last successful optional observation; an accepted empty table clears stale values. Parser fixtures cover EtherChannel members, multi-VLAN STP, PoE wattage, port-security and CDP/LLDP records.
+
+Physical model/firmware acceptance and visual review remain pending. Parser fixtures are not evidence from a live switch.

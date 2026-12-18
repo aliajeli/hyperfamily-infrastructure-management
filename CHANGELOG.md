@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.10 — Expanded IOS-XE port observability
+
+- Collect and persist EtherChannel member mappings, spanning-tree role/state, PoE operational state/power/device/class/maximum power, per-interface port-security status and CDP/LLDP neighbors when the switch exposes those read-only tables.
+- Normalize long and abbreviated IOS-XE interface names so observations from different command outputs are joined to the same port.
+- Extend port details with neighbor identity/address and PoE/STP information. Database additions are additive and leave manually maintained port notes intact.
+
 ## 1.1.9 — Cisco IOS-XE operations, terminal reliability and SNMP
 
 ### Cisco IOS-XE-only Switch Manager
