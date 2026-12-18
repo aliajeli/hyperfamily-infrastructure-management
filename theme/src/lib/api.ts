@@ -552,19 +552,47 @@ export type SwitchSnapshot = {
   operStatus: string;
 };
 
-/**
- * The FTP account, and nothing else.
- *
- * SNMP was removed outright, and the FTP account followed it: nothing in this application
- * uploads or downloads over FTP — a config archive and a firmware image are read and written
- * with console commands — so a stored account was a credential with no reader. The endpoint is
- * kept (and answers an empty account) so an older build's request does not fail, but the switch
- * page no longer offers it.
- */
 export type SwitchServices = {
-  snmp: { supported: false };
-  ftp: { supported: false };
+  snmp: {
+    supported: true;
+    configured: boolean;
+    version: '3' | '2c';
+    port: number;
+    username: string;
+    securityLevel: 'authPriv' | 'authNoPriv';
+    authProtocol: 'sha';
+    hasAuthPassword: boolean;
+    privacyProtocol: 'aes';
+    hasPrivacyPassword: boolean;
+    hasCommunity: boolean;
+    context: string;
+    timeoutMs: number;
+  };
   updatedAt: string;
+};
+
+export type SwitchSnmpRead = {
+  deviceId: string;
+  deviceName: string;
+  protocol: '3' | '2c';
+  capturedAt: string;
+  system: { description: string; objectId: string; uptime: string; name: string; location: string };
+  interfaces: {
+    ifIndex: number;
+    interfaceName: string;
+    description: string;
+    speedMbps: number | null;
+    adminStatus: 'up' | 'down' | 'unknown';
+    operStatus: string;
+    rxBytes: number | null;
+    txBytes: number | null;
+    rxPackets: number | null;
+    txPackets: number | null;
+    rxErrors: number | null;
+    txErrors: number | null;
+    rxDiscards: number | null;
+    txDiscards: number | null;
+  }[];
 };
 
 export type SwitchConnection = {
@@ -1058,6 +1086,11 @@ export const api = {
       request<SwitchServices>(
         `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/services`,
         json('PATCH', input),
+      ),
+    snmpRead: (deviceId: string) =>
+      request<SwitchSnmpRead>(
+        `/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/snmp/read`,
+        json('POST', {}),
       ),
     /**
      * `terminalSessionId` runs the read over that terminal instead of a new connection.

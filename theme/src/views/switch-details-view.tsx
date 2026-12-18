@@ -37,6 +37,8 @@ import {
   type OperationResult,
   type SwitchDetail,
   type SwitchSnapshot,
+  type SwitchServices,
+  type SwitchSnmpRead,
   type TerminalRead,
   type TerminalSession,
   type VlanChangeResult,
@@ -978,6 +980,15 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
         {/* ------------------------------------------------------- statistics */}
         <TabsContent value="statistics" className="mt-2">
+          <SwitchSnmpCard
+            deviceId={deviceId}
+            onCollected={async () => {
+              const samples = await api.switchManager.statistics(deviceId, undefined, 200);
+              setSnapshots(samples);
+              await load();
+            }}
+            notify={notify}
+          />
           <StatisticsTab
             snapshots={snapshots}
             interfaces={interfaces}
@@ -1106,6 +1117,182 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 }
 
 /* -------------------------------------------------------------- statistics */
+
+function SwitchSnmpCard({
+  deviceId,
+  onCollected,
+  notify,
+}: {
+  deviceId: string;
+  onCollected: () => Promise<void>;
+  notify: (message: string) => void;
+}) {
+  const [config, setConfig] = useState<SwitchServices['snmp'] | null>(null);
+  const [version, setVersion] = useState<'3' | '2c'>('3');
+  const [port, setPort] = useState('161');
+  const [username, setUsername] = useState('');
+  const [community, setCommunity] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [privacyPassword, setPrivacyPassword] = useState('');
+  const [busy, setBusy] = useState<'save' | 'read' | ''>('');
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<SwitchSnmpRead | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void api.switchManager.services(deviceId).then((response) => {
+      if (!active) return;
+      setConfig(response.snmp);
+      setVersion(response.snmp.version);
+      setPort(String(response.snmp.port));
+      setUsername(response.snmp.username);
+    }).catch((cause) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'SNMP settings could not be loaded.');
+    });
+    return () => { active = false; };
+  }, [deviceId]);
+
+  const save = async () => {
+    setBusy('save');
+    setError('');
+    try {
+      const saved = await api.switchManager.saveServices(deviceId, {
+        snmpVersion: version,
+        snmpPort: Number(port),
+        ...(version === '3'
+          ? {
+              snmpUsername: username,
+              snmpSecurityLevel: 'authPriv',
+              snmpAuthProtocol: 'sha',
+              snmpPrivacyProtocol: 'aes',
+              ...(authPassword ? { snmpAuthPassword: authPassword } : {}),
+              ...(privacyPassword ? { snmpPrivacyPassword: privacyPassword } : {}),
+            }
+          : { snmpCommunity: community }),
+      });
+      setConfig(saved.snmp);
+      setAuthPassword('');
+      setPrivacyPassword('');
+      setCommunity('');
+      notify('SNMP settings saved. Credentials are encrypted at rest.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'SNMP settings could not be saved.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const read = async () => {
+    setBusy('read');
+    setError('');
+    try {
+      const next = await api.switchManager.snmpRead(deviceId);
+      setResult(next);
+      await onCollected();
+      notify('SNMP read completed: ' + next.interfaces.length + ' interfaces returned by SNMPv' + next.protocol + '.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'SNMP read failed.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <Card className="mb-2">
+      <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+        <div>
+          <CardTitle className="flex items-center gap-1.5 text-sm">
+            <IconNetwork className="size-4 text-primary" /> SNMP monitoring
+          </CardTitle>
+          <CardDescription className="text-[11px]">
+            Read-only IF-MIB and IF-X-MIB polling. SNMPv3 authPriv is recommended.
+          </CardDescription>
+        </div>
+        <div className="flex gap-1">
+          <Button size="xs" variant="outline" onClick={() => void save()} disabled={busy !== ''}>
+            {busy === 'save' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconSettings className="size-3.5" />} Save
+          </Button>
+          <Button size="xs" onClick={() => void read()} disabled={busy !== '' || !config?.configured}>
+            {busy === 'read' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconRefresh className="size-3.5" />} Read SNMP
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 pt-0">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+          <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+            Version
+            <select className="h-8 rounded border border-border bg-background px-2 text-[11px] text-foreground" value={version} onChange={(event) => setVersion(event.target.value as '3' | '2c')}>
+              <option value="3">SNMPv3</option>
+              <option value="2c">SNMPv2c (legacy)</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+            UDP port
+            <Input className="h-8 text-[11px]" value={port} onChange={(event) => setPort(event.target.value)} inputMode="numeric" />
+          </label>
+          {version === '3' ? (
+            <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+              SNMPv3 username
+              <Input className="h-8 text-[11px]" value={username} onChange={(event) => setUsername(event.target.value)} />
+            </label>
+          ) : (
+            <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+              Read community
+              <Input className="h-8 text-[11px]" type="password" value={community} onChange={(event) => setCommunity(event.target.value)} placeholder={config?.hasCommunity ? 'leave blank to keep' : 'required'} />
+            </label>
+          )}
+          {version === '3' && (
+            <>
+              <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+                Authentication (SHA)
+                <Input className="h-8 text-[11px]" type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder={config?.hasAuthPassword ? 'leave blank to keep' : 'at least 8 characters'} />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+                Privacy (AES)
+                <Input className="h-8 text-[11px]" type="password" value={privacyPassword} onChange={(event) => setPrivacyPassword(event.target.value)} placeholder={config?.hasPrivacyPassword ? 'leave blank to keep' : 'at least 8 characters'} />
+              </label>
+            </>
+          )}
+        </div>
+        {version === '2c' && (
+          <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">
+            SNMPv2c Community is transmitted without encryption. Prefer SNMPv3 authPriv.
+          </p>
+        )}
+        {version === '3' && (
+          <p className="text-[10px] text-muted-foreground">
+            Security level: authPriv · Authentication: SHA · Privacy: AES. Secret fields are never returned by the API.
+          </p>
+        )}
+        {error && <p className="rounded border border-error/40 bg-error/10 px-2 py-1 text-[11px] text-error">{error}</p>}
+        {result && (
+          <div className="flex flex-col gap-1">
+            <p className="text-[11px] text-muted-foreground">
+              {result.system.name || result.deviceName} · {result.system.description || 'No sysDescr'} · {new Date(result.capturedAt).toLocaleString()}
+            </p>
+            <div className="max-h-44 overflow-auto rounded border border-border">
+              <Table>
+                <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
+                <TBody>
+                  {result.interfaces.map((entry) => (
+                    <TR key={entry.ifIndex}>
+                      <TD className="font-mono text-[10px]">{entry.interfaceName}</TD>
+                      <TD className="text-[10px]">{entry.adminStatus}</TD>
+                      <TD className="text-[10px]">{entry.operStatus}</TD>
+                      <TD className="text-[10px]">{entry.speedMbps === null ? '—' : String(entry.speedMbps) + ' Mbps'}</TD>
+                      <TD className="text-[10px]">{entry.rxBytes ?? '—'}</TD>
+                      <TD className="text-[10px]">{entry.txBytes ?? '—'}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 function StatisticsTab({
   snapshots,
