@@ -1242,7 +1242,7 @@ function SwitchSnmpCard({
           </CardDescription>
         </div>
         <div className="flex w-full flex-wrap gap-1 sm:w-auto">
-          <Button size="xs" variant="outline" onClick={() => void save() disabled={busy !== ''}>
+          <Button size="xs" variant="outline" onClick={() => void save()} disabled={busy !== ''}>
             {busy === 'save' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconSettings className="size-3.5" />} Save
           </Button>
           <Button size="xs" onClick={() => void read()} disabled={busy !== '' || !config?.configured}>
@@ -1339,7 +1339,7 @@ function SwitchSnmpCard({
             <p className="text-[11px] text-muted-foreground">
               {result.system.name || result.deviceName} · {result.system.description || 'No sysDescr'} · {new Date(result.capturedAt).toLocaleString()}
             </p>
-            <div className="max-h-44 overflow-auto rounded border border-border">
+            <div className="max-h-44 max-w-full overflow-auto rounded border border-border">
               <Table>
                 <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>SNMP PVID</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
                 <TBody>
