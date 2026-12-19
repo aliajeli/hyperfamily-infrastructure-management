@@ -852,7 +852,7 @@ const ciscoIosxeBase: Adapter = {
     /**
      * IOS 12.2 and the older 12.2SE trains only know `show mac-address-table`; the
      * space-separated form arrived later and is now the documented one. Both are offered,
-     * preferred order first, so one adapter serves every Catalyst in a mixed estate.
+     * preferred order first, so supported IOS-XE releases can use the spelling they accept.
      */
     macTableAlternatives: ['show mac-address-table'],
     arpTable: 'show ip arp',
@@ -957,7 +957,7 @@ const ciscoIosxeBase: Adapter = {
 /* -------------------------------------------------------------- Cisco IOS-XE */
 
 export const ciscoIosxe: Adapter = {
-  ...ciscoIos,
+  ...ciscoIosxeBase,
   id: 'cisco_iosxe',
   label: 'Cisco IOS-XE',
   // IOS-XE must not claim a plain IOS banner: the two differ in what they expose.
@@ -980,9 +980,9 @@ export const ciscoIosxe: Adapter = {
  * This matters more than it looks. When detection fails, the operator is left
  * with a read-only adapter that used to read *nothing* — a switch whose ports
  * were plainly visible in a terminal was reported as having no interfaces at all.
- * A generic adapter can still read the standard MIB-II text: every CLI spells its
- * port table differently but they share a shape, a row that starts with an
- * interface name and carries a link state.
+ * The generic fallback is deliberately read-only. It extracts only obvious
+ * interface names and link states from an unfamiliar response; it never enables
+ * vendor-specific configuration commands.
  *
  * Only the facts that are unambiguous are taken: the name, whether it is up, and
  * an optional VLAN or speed. Everything else is left for a real adapter, because
@@ -999,9 +999,8 @@ export const genericInterfaces = (output: string): ParsedInterface[] => {
     // like an interface name, so a data row is not mistaken for a header.
     const line = raw.replace(/\s+$/, '');
     if (!line.trim()) continue;
-    // Two shapes: a named interface ("Gi1/0/1", "GE1/0/1", "eth0"), or a bare port
-    // number as used by ProCurve/Aruba "Port Status" tables. For the bare number the
-    // rest of the row must still carry a link state, which the check below enforces.
+    // Two conservative shapes: a named interface, or a bare numbered port. The
+    // remainder must still contain a recognizable link state.
     const match =
       line.match(/^\s*((?:Gi|Fa|Te|Fo|Et|Eth|GE|XGE|eth|ge-|xe-|ae|Port)[\w\/.:\-]*)\s+(.*)$/) ??
       line.match(/^\s*(\d{1,4})\s+(\S.*)$/);
