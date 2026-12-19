@@ -34,10 +34,8 @@ export class SwitchPortsController {
   }
 
   /**
-   * Kept so an older client gets an explanation instead of a 404.
-   *
-   * Reported: *if SNMP is not needed at all, remove it.* It was removed — the ports come from the
-   * switch's own CLI in the terminal session, so this answers with where they come from now.
+   * Legacy compatibility endpoint. Full inventory comes from Cisco IOS-XE CLI;
+   * SNMP remains available separately for read-only interface and counter observations.
    */
   @Post('discover')
   discover(@Param('deviceId') deviceId: string) {
