@@ -2526,24 +2526,21 @@ export class SwitchManagerService {
     }[];
     const addressesFor = new Map<string, typeof bindings>();
     for (const binding of bindings) {
-      const list = addressesFor.get(binding.interfaceName) ?? [];
+      const key = canonicalCiscoInterfaceName(binding.interfaceName).toLowerCase();
+      const list = addressesFor.get(key) ?? [];
       list.push(binding);
-      addressesFor.set(binding.interfaceName, list);
+      addressesFor.set(key, list);
     }
     return rows.map((row) => {
       const snmp = snmpByName.get(canonicalCiscoInterfaceName(row.interface_name).toLowerCase());
       const cliObserved = row.observation_source === 'cli';
       // CLI remains authoritative for switchport/VLAN semantics. SNMP fills gaps for an
       // SNMP-only row or for fields the CLI has genuinely left unknown.
-      const adminStatus = row.admin_status !== 'unknown' || cliObserved
-        ? row.admin_status
-        : snmp?.admin_status ?? row.admin_status;
-      const operStatus = row.oper_status !== 'unknown' || cliObserved
-        ? row.oper_status
-        : snmp?.oper_status ?? row.oper_status;
-      const vlanId = cliObserved
-        ? row.vlan_id
-        : row.vlan_id ?? snmp?.pvid ?? null;
+      const adminStatus = cliObserved ? row.admin_status : snmp?.admin_status ?? row.admin_status;
+      const operStatus = cliObserved ? row.oper_status : snmp?.oper_status ?? row.oper_status;
+      // For an SNMP-only interface, a null PVID in the latest snapshot means "not reported".
+      // Do not keep an older value from a previous SNMP poll; CLI VLAN data remains authoritative.
+      const vlanId = cliObserved ? row.vlan_id : snmp ? snmp.pvid : row.vlan_id;
       const description = row.description || snmp?.description || '';
       const speedMbps = row.speed_mbps ?? snmp?.speed_mbps ?? null;
       return ({
@@ -2601,7 +2598,7 @@ export class SwitchManagerService {
        * a resolved one is an observation, and the map shows both without confusing
        * them. Empty means nothing answered for this port, not that the port is empty.
        */
-      addresses: (addressesFor.get(row.interface_name) ?? []).map((binding) => ({
+      addresses: (addressesFor.get(canonicalCiscoInterfaceName(row.interface_name).toLowerCase()) ?? []).map((binding) => ({
         ip: binding.ip,
         mac: binding.mac,
         vlanId: binding.vlanId,
