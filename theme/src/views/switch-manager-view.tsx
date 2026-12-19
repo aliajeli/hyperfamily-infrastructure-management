@@ -70,6 +70,7 @@ export function SwitchManagerView() {
 
   const load = useMemo(
     () => async () => {
+      setRefreshing(true);
       setError('');
       try {
         const result = await api.switchManager.list();
