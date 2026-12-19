@@ -30,7 +30,7 @@ export function BranchesView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search branches…" className="w-full sm:w-64 pl-8" />
+          <Input aria-label="Search branches" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search branches…" className="w-full sm:w-64 pl-8" />
         </div>
         <Button size="sm" onClick={() => navigate({ page: 'BranchEditor' })}><IconPlus className="size-4" /> Add branch</Button>
       </div>
@@ -44,7 +44,7 @@ export function BranchesView() {
           <Badge variant="secondary">{rows.length} shown</Badge>
         </CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
-          <div className="w-full overflow-x-auto">
+          <div className="w-full overflow-x-auto" role="region" aria-label="Branch registry table" tabIndex={0}>
           <Table>
             <THead>
               <TR>
@@ -60,7 +60,7 @@ export function BranchesView() {
               {rows.map((row) => (
                 <TR key={row.id}>
                   <TD>
-                    <button className="text-left" onClick={() => navigate({ page: 'Branch', branchId: row.id })}>
+                    <button type="button" className="rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" aria-label={`Open branch ${row.name}`} onClick={() => navigate({ page: 'Branch', branchId: row.id })}>
                       <span className="block text-xs font-semibold hover:text-primary">{row.name}</span>
                       <span className="block text-[10px] text-muted-foreground">{row.managerPhone || 'No phone'}</span>
                     </button>
