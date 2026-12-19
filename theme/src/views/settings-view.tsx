@@ -33,12 +33,17 @@ export function SettingsView() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [backups, setBackups] = useState<BackupList | null>(null);
   const [busy, setBusy] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     void (async () => {
       const [system, backupList] = await Promise.allSettled([api.system.status(), api.backups.list()]);
+      const failures: string[] = [];
       if (system.status === 'fulfilled') setStatus(system.value);
+      else failures.push(system.reason instanceof Error ? system.reason.message : 'Service status could not be loaded.');
       if (backupList.status === 'fulfilled') setBackups(backupList.value);
+      else failures.push(backupList.reason instanceof Error ? backupList.reason.message : 'Backup inventory could not be loaded.');
+      setLoadError(failures.join(' '));
     })();
   }, []);
 
@@ -63,6 +68,11 @@ export function SettingsView() {
 
   return (
     <div className="flex flex-col gap-3">
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          Some settings data could not be loaded: {loadError}
+        </div>
+      )}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="monitoring"><IconSettings className="size-3.5" /> Monitoring</TabsTrigger>
@@ -122,7 +132,8 @@ export function SettingsView() {
                 </TBody>
               </Table>
               </div>
-              {(backups?.items ?? []).length === 0 && <p className="p-6 text-center text-xs text-muted-foreground">No backups stored yet.</p>}
+              {backups === null && !loadError && <p role="status" className="p-6 text-center text-xs text-muted-foreground">Loading backups…</p>}
+              {backups !== null && backups.items.length === 0 && <p className="p-6 text-center text-xs text-muted-foreground">No backups stored yet.</p>}
             </CardContent>
           </Card>
         </TabsContent>
@@ -134,7 +145,9 @@ export function SettingsView() {
                 <CardTitle className="flex items-center gap-1.5"><IconServer className="size-4 text-info" /> Service runtime</CardTitle>
                 <CardDescription>Local Windows Service and database state</CardDescription>
               </div>
-              <Badge variant="success">{status?.database.integrity.toUpperCase() ?? '—'}</Badge>
+              <Badge variant={!status ? 'secondary' : status.database.ready ? 'success' : 'error'}>
+                {status ? status.database.integrity.toUpperCase() : 'UNAVAILABLE'}
+              </Badge>
             </CardHeader>
             <CardContent className="grid grid-cols-2 gap-2 pt-3 text-[11px] lg:grid-cols-4">
               {[
