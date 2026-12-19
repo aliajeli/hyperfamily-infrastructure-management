@@ -742,9 +742,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
         tabs down the page.
       */}
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabId)}>
-        <div className="flex items-stretch gap-2">
-          <div ref={tabStripRef} className="shrink-0">
-            <TabsList className="flex-wrap">
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-stretch">
+          <div ref={tabStripRef} className="min-w-0 max-w-full overflow-x-auto sm:shrink-0">
+            <TabsList className="flex w-max min-w-full flex-nowrap">
             {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
               <TabsTrigger key={id} value={id}>
                 {TAB_LABELS[id]}
@@ -835,7 +835,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                     : 'No ports reported by the switch yet; read the device to collect them.'}
                 </CardDescription>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {/*
                   Reported requirement: *Read device* belongs above the port map — this is the
                   screen the read is for, and it used to live on a card in Switch Manager, one page
@@ -1232,7 +1232,7 @@ function SwitchSnmpCard({
 
   return (
     <Card className="mb-2">
-      <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+      <CardHeader className="flex flex-col items-start justify-between gap-2 pb-2 sm:flex-row">
         <div>
           <CardTitle className="flex items-center gap-1.5 text-sm">
             <IconNetwork className="size-4 text-primary" /> SNMP monitoring
@@ -1241,8 +1241,8 @@ function SwitchSnmpCard({
             Read-only IF-MIB and IF-X-MIB polling. SNMPv3 authPriv is recommended.
           </CardDescription>
         </div>
-        <div className="flex gap-1">
-          <Button size="xs" variant="outline" onClick={() => void save()} disabled={busy !== ''}>
+        <div className="flex w-full flex-wrap gap-1 sm:w-auto">
+          <Button size="xs" variant="outline" onClick={() => void save() disabled={busy !== ''}>
             {busy === 'save' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconSettings className="size-3.5" />} Save
           </Button>
           <Button size="xs" onClick={() => void read()} disabled={busy !== '' || !config?.configured}>
