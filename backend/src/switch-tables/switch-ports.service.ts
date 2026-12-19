@@ -155,18 +155,7 @@ export class SwitchPortsService {
     return { success: true };
   }
 
-  /**
-   * Read the switch's interface table over SNMP and remember the result.
-   *
-   * Three rules matter here:
-   *  - a port the operator entered by hand is never destroyed by a probe; it is
-   *    kept and only its status/VLAN is refreshed, because the manual row may
-   *    carry a cable or patch-panel note nothing on the switch knows about;
-   *  - a port that disappeared from the switch is removed only when this same
-   *    device previously recorded it from SNMP, never when it was manual;
-   *  - a failed probe writes nothing at all, so a flaky network cannot wipe the
-   *    inventory.
-   */
+  /** Load an operator-maintained port row. Discovered interface observations live separately. */
   private get(portId: string): SwitchPortRow {
     const row = this.db.connection.prepare('SELECT * FROM device_ports WHERE id=?').get(portId) as SwitchPortRow | undefined;
     if (!row) throw new NotFoundException('Port not found.');
