@@ -191,6 +191,88 @@ export function isSnmpPollDue(lastPollAt: string, intervalSeconds: number, nowMs
   return !Number.isFinite(last) || nowMs - last >= interval * 1000;
 }
 
+
+/**
+ * Persist an SNMP observation without replacing the richer CLI-derived port inventory.
+ *
+ * switch_interfaces is the primary port model consumed by the port map and VLAN membership
+ * views. SNMP is an additional observation source: it may omit Cisco switchport mode, native
+ * VLAN, allowed VLANs, PoE, neighbor and MAC-table data. Therefore an SNMP refresh may add
+ * an SNMP-only interface, but must never update an existing interface row.
+ *
+ * The complete latest SNMP sample lives in switch_snmp_interfaces and counters remain in
+ * interface_snapshots. This also keeps the manual-vs-SNMP comparison independent.
+ */
+export function persistSnmpInterfaceSnapshot(
+  db: DatabaseService,
+  deviceId: string,
+  interfaces: SnmpInterfaceSnapshot[],
+  capturedAt: string,
+): void {
+  const insertInterface = db.connection.prepare(
+    'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,vlan_id,speed_mbps,observation_source,updated_at) ' +
+    "VALUES (?,?,?,?,?,'ethernet',?,?,?,?,'snmp',?) ON CONFLICT(device_id,interface_name) DO NOTHING",
+  );
+  const snapshot = db.connection.prepare(
+    'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +
+    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  );
+  const observationInsert = db.connection.prepare(
+    'INSERT INTO switch_snmp_interfaces ' +
+    '(device_id,interface_name,if_index,port_index,description,admin_status,oper_status,pvid,speed_mbps,captured_at) ' +
+    'VALUES (?,?,?,?,?,?,?,?,?,?)',
+  );
+  const clearObservations = db.connection.prepare(
+    'DELETE FROM switch_snmp_interfaces WHERE device_id = ?',
+  );
+
+  db.connection.transaction(() => {
+    // Replace only the latest SNMP observation set. Never delete or rewrite CLI/MAC/VLAN rows.
+    clearObservations.run(deviceId);
+    for (const entry of interfaces) {
+      const interfaceName = canonicalCiscoInterfaceName(entry.interfaceName).slice(0, 120);
+      const digits = interfaceName.match(/(\\d+)\\s*$/);
+      const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
+      const databaseOperStatus =
+        entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
+
+      observationInsert.run(
+        deviceId,
+        interfaceName,
+        entry.ifIndex,
+        portIndex,
+        entry.description.slice(0, 240),
+        entry.adminStatus,
+        databaseOperStatus,
+        entry.vlanId,
+        entry.speedMbps,
+        capturedAt,
+      );
+      // DO NOTHING on conflict is deliberate: the CLI record contains additional facts.
+      insertInterface.run(
+        randomUUID(),
+        deviceId,
+        interfaceName,
+        portIndex,
+        entry.description.slice(0, 240),
+        entry.adminStatus,
+        databaseOperStatus,
+        entry.vlanId,
+        entry.speedMbps,
+        capturedAt,
+      );
+      snapshot.run(
+        randomUUID(), deviceId, interfaceName, capturedAt,
+        sqliteCounter(entry.rxBytes), sqliteCounter(entry.txBytes),
+        sqliteCounter(entry.rxPackets), sqliteCounter(entry.txPackets),
+        sqliteCounter(entry.rxErrors), sqliteCounter(entry.txErrors),
+        sqliteCounter(entry.rxDiscards), sqliteCounter(entry.txDiscards),
+        entry.operStatus,
+      );
+    }
+  })();
+}
+
 @Injectable()
 export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SwitchSnmpService.name);
@@ -377,63 +459,7 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
       const interfaces = parseSnmpInterfaceTables(ifTable, ifXTable, bridgePortTable, pvidTable);
       if (!interfaces.length) throw new Error('The SNMP agent returned no IF-MIB interfaces.');
 
-      const upsert = this.db.connection.prepare(
-        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,vlan_id,speed_mbps,observation_source,updated_at) ' +
-        "VALUES (?,?,?,?,?,'ethernet',?,?,?,?,'snmp',?) " +
-        'ON CONFLICT(device_id,interface_name) DO UPDATE SET ' +
-        "description=CASE WHEN excluded.description<>'' THEN excluded.description ELSE switch_interfaces.description END, " +
-        'admin_status=excluded.admin_status, oper_status=excluded.oper_status, vlan_id=excluded.vlan_id, ' +
-        'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), ' +
-        "observation_source='snmp', updated_at=excluded.updated_at",
-      );
-      const snapshot = this.db.connection.prepare(
-        'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +
-        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      );
-      const snmpObservationInsert = this.db.connection.prepare(
-        'INSERT INTO switch_snmp_interfaces ' +
-        '(device_id,interface_name,if_index,port_index,description,admin_status,oper_status,pvid,speed_mbps,captured_at) ' +
-        'VALUES (?,?,?,?,?,?,?,?,?,?)',
-      );
-      const clearSnmpObservations = this.db.connection.prepare(
-        'DELETE FROM switch_snmp_interfaces WHERE device_id = ?',
-      );
-      const persist = this.db.connection.transaction(() => {
-        // Replace the latest SNMP snapshot atomically. CLI probes use a separate table
-        // and can never erase this observation set.
-        clearSnmpObservations.run(deviceId);
-        for (const entry of interfaces) {
-          const interfaceName = canonicalCiscoInterfaceName(entry.interfaceName).slice(0, 120);
-          const digits = interfaceName.match(/(\d+)\s*$/);
-          const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
-          const databaseOperStatus = entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
-          snmpObservationInsert.run(
-            deviceId,
-            interfaceName,
-            entry.ifIndex,
-            portIndex,
-            entry.description.slice(0, 240),
-            entry.adminStatus,
-            databaseOperStatus,
-            entry.vlanId,
-            entry.speedMbps,
-            capturedAt,
-          );
-          upsert.run(
-            randomUUID(), deviceId, interfaceName, portIndex,
-            entry.description.slice(0, 240), entry.adminStatus, databaseOperStatus, entry.vlanId, entry.speedMbps, capturedAt,
-          );
-          snapshot.run(
-            randomUUID(), deviceId, interfaceName, capturedAt,
-            sqliteCounter(entry.rxBytes), sqliteCounter(entry.txBytes),
-            sqliteCounter(entry.rxPackets), sqliteCounter(entry.txPackets),
-            sqliteCounter(entry.rxErrors), sqliteCounter(entry.txErrors),
-            sqliteCounter(entry.rxDiscards), sqliteCounter(entry.txDiscards),
-            entry.operStatus,
-          );
-        }
-      });
-      persist();
+      persistSnmpInterfaceSnapshot(this.db, deviceId, interfaces, capturedAt);
       // A successful manual read also satisfies the next scheduled interval.
       this.db.connection.prepare(
         "UPDATE device_services SET snmp_poll_last_at = ?, snmp_poll_last_error = '' WHERE device_id = ?",
