@@ -172,7 +172,7 @@ export function SwitchManagerView() {
             </SelectContent>
           </Select>
           <Select value={sort} onValueChange={(value) => setSort(value as SortKey)}>
-            <SelectTrigger className="h-9 w-40">
+            <SelectTrigger className="h-9 w-full sm:w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
