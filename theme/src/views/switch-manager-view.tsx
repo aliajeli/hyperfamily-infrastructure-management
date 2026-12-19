@@ -147,19 +147,19 @@ export function SwitchManagerView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full min-w-0 flex-1 flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative w-full sm:w-auto">
             <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search name, branch, address, model…"
-              className="w-64 pl-8"
+              className="w-full sm:w-64 pl-8"
             />
           </div>
           <Select value={branch} onValueChange={setBranch}>
-            <SelectTrigger className="h-9 w-40">
+            <SelectTrigger className="h-9 w-full sm:w-40">
               <SelectValue placeholder="All branches" />
             </SelectTrigger>
             <SelectContent>
@@ -184,7 +184,7 @@ export function SwitchManagerView() {
             </SelectContent>
           </Select>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
           <Badge variant="secondary">{allSwitches.length} switches</Badge>
           <Button size="sm" variant="outline" onClick={() => void load()}>
             <IconRefresh className="size-4" /> Reload
@@ -247,7 +247,7 @@ export function SwitchManagerView() {
             </button>
 
             {!isCollapsed && (
-              <div className="grid gap-2 border-t border-border/70 p-2 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid min-w-0 gap-2 border-t border-border/70 p-2 md:grid-cols-2 xl:grid-cols-3">
                 {group.switches.map((entry) => (
                   /*
                     The whole card is the way in, and the gear is the only button on it.
@@ -257,21 +257,20 @@ export function SwitchManagerView() {
                     *Read device* / *Manage* buttons are gone. Read device now lives above the port
                     map — the page it fills — so it is not offered here from a distance.
                   */
-                  <div
+                  <article
                     key={entry.deviceId}
-                    role="link"
-                    tabIndex={0}
-                    aria-label={`Open ${entry.name}`}
-                    onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId })}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        navigate({ page: 'SwitchDetails', deviceId: entry.deviceId });
-                      }
-                    }}
-                    className="flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3 text-left transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                    className="relative flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-secondary/20 p-3 text-left transition-colors hover:border-primary/40"
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      className="absolute inset-0 z-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                      aria-label={`Open ${entry.name}`}
+                      onClick={() => navigate({ page: 'SwitchDetails', deviceId: entry.deviceId })}
+                    >
+                      <span className="sr-only">Open switch details</span>
+                    </button>
+                    <div className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-2">
+                    <div className="flex min-w-0 items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold">{entry.name}</p>
                         <p className="truncate text-[11px] text-muted-foreground">
@@ -301,7 +300,7 @@ export function SwitchManagerView() {
                         */}
                         <button
                           type="button"
-                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          className="pointer-events-auto relative z-20 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                           title="Connection settings: type, username, password and enable password"
                           aria-label={`Connection settings for ${entry.name}`}
                           onClick={(event) => {
@@ -355,8 +354,9 @@ export function SwitchManagerView() {
                       )}
                     </div>
 
-                    {/* The card is the way in; nothing else is offered here. */}
-                  </div>
+                    {/* The card is the way in; the connection control remains independently operable. */}
+                    </div>
+                  </article>
                 ))}
               </div>
             )}
