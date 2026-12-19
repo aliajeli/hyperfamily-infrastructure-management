@@ -116,10 +116,21 @@ export function DashboardView() {
   return (
     <div className="dashboard-layout flex flex-col gap-3">
       <div className="dashboard-toolbar flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-success" />
-          <span className="font-medium text-foreground">Live</span>
-          {dashboard && <span className="hidden sm:inline">· updated {new Date(dashboard.serverTime).toLocaleTimeString()} · refresh 15s</span>}
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+          <span
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              dashboard && !error ? 'bg-success' : error ? 'bg-warning' : loading ? 'animate-pulse bg-info' : 'bg-error',
+            )}
+          />
+          <span className="font-medium text-foreground">
+            {dashboard ? (error ? 'Data delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}
+          </span>
+          {dashboard && (
+            <span className="hidden truncate sm:inline">
+              · updated {new Date(dashboard.serverTime).toLocaleTimeString()} · auto-refresh 15s
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing || loading}>
@@ -178,7 +189,9 @@ export function DashboardView() {
               <CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-primary" /> Probe engine</CardTitle>
               <CardDescription>Shared ICMP queue for scheduled and manual runs</CardDescription>
             </div>
-            <Badge variant={probeErrors ? 'warning' : 'success'}>{probeErrors ? 'Errors' : 'Healthy'}</Badge>
+            <Badge variant={!dashboard ? 'secondary' : probeErrors ? 'warning' : 'success'}>
+              {!dashboard ? 'Unavailable' : probeErrors ? 'Errors' : 'Healthy'}
+            </Badge>
           </CardHeader>
           <CardContent className="dashboard-panel-content space-y-3 pt-3">
             <div className="grid grid-cols-3 gap-2">
