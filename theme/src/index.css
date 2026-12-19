@@ -208,7 +208,7 @@
 /* Seven persistent application palettes. Every workspace page consumes the same semantic tokens. */
 :root[data-theme='hyperfamily-dark'] {
   --primary: #00a5b5;
-  --primary-foreground: #ffffff;
+  --primary-foreground: #04222a;
   --accent: #14313a;
   --accent-foreground: #8ce7ed;
   --ring: #00a5b590;
@@ -259,8 +259,9 @@
   /* Brand semantic colours (DESIGN_SYSTEM.md). Without these the light theme
      kept the dark palette's bright tints, which read as pale-on-white for
      warning/error text and badges. */
-  --success: #16a36a; --warning: #e9a23b; --error: #c8191e; --info: #3685c5;
-  --popover: #ffffff; --popover-foreground: #58595b; --primary: #00a5b5; --primary-foreground: #ffffff;
+  /* Darker semantic text colours preserve WCAG AA contrast on light surfaces. */
+  --success: #137a50; --warning: #8a5700; --error: #c8191e; --info: #21649a;
+  --popover: #ffffff; --popover-foreground: #58595b; --primary: #087c87; --primary-foreground: #ffffff;
   --secondary: #eef2f3; --secondary-foreground: #4b5558; --muted: #eef2f3; --muted-foreground: #72797c;
   --accent: #e3f5f6; --accent-foreground: #087c87; --border: #e0e0e0; --input: #f1f3f4; --ring: #00a5b580;
   --sidebar: #ffffff; --sidebar-foreground: #58595b; --sidebar-accent: #e3f5f6; --sidebar-accent-foreground: #087c87; --sidebar-border: #e0e0e0;
