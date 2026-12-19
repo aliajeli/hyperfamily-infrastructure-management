@@ -13,7 +13,7 @@ import { useConsole } from '@/state/use-console';
  * ranges are the product contract: devices 1-60 s, retention 1-30 days.
  */
 export function MonitoringView() {
-  const { devices, notify, reload, navigate } = useConsole();
+  const { devices, notify, navigate } = useConsole();
   const [checks, setChecks] = useState<LatestCheck[]>([]);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
