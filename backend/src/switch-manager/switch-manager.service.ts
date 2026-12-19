@@ -1251,8 +1251,8 @@ export class SwitchManagerService {
         const banner = await adapted.exec('', 8_000).catch(() => ({ output: '', exitCode: null }));
         // `show version` is read always, not only when the banner is empty. A
         // device can greet with nothing but its prompt (`switch>`), which contains
-        // no vendor at all, and the previous "banner first, show version only if
-        // blank" order therefore classified a plain Cisco IOS switch as `generic`.
+        // no platform at all, and the previous "banner first, show version only if
+        // blank" order therefore classified an IOS-XE switch as unrecognized.
         const version = (await adapted.exec('show version', 12_000).catch(() => ({ output: '', exitCode: null }))).output;
         const text = [version, banner.output].filter((part) => part.trim()).join('\n');
         adapter = detectAdapter(text);
