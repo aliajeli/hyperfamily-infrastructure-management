@@ -2,6 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+
+const directory = mkdtempSync(join(tmpdir(), 'hf-terminal-capacity-'));
+process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'terminal.sqlite');
+process.env.HYPERFAMILY_MIGRATIONS_DIR = join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
 const { TerminalService } = require('../backend-dist/switch-manager/terminal.service.js');
@@ -18,6 +25,7 @@ test.describe('Terminal session capacity', () => {
 
   test.after(() => {
     db.onModuleDestroy();
+    rmSync(directory, { recursive: true, force: true });
   });
 
   function runtime(id, status, createdAtMs = 0, calls = {}) {
