@@ -975,7 +975,7 @@ export const ciscoIosxe: Adapter = {
 /* --------------------------------------------------------------------- generic */
 
 /**
- * Parses an interface table without knowing the vendor.
+ * Parses a limited interface table for diagnostics when the platform is not recognized.
  *
  * This matters more than it looks. When detection fails, the operator is left
  * with a read-only adapter that used to read *nothing* — a switch whose ports
@@ -1050,7 +1050,7 @@ export const genericInterfaces = (output: string): ParsedInterface[] => {
  */
 export const genericAdapter: Adapter = {
   id: 'generic',
-  label: 'Generic (read-only)',
+  label: 'Unrecognized platform (read-only)',
   identifyPatterns: [/.*/],
   capabilities: new Set<Capability>(['identify', 'interfaces', 'interfaceStatus', 'runningConfig']),
   prepareCommands: [],
