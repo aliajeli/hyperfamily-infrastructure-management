@@ -114,8 +114,8 @@ export function DashboardView() {
   const devicePolicy = dashboard?.schedules.nonRouter;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="dashboard-layout flex flex-col gap-3">
+      <div className="dashboard-toolbar flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="size-1.5 rounded-full bg-emerald-400" />
           <span className="font-medium text-foreground">Live</span>
@@ -138,12 +138,12 @@ export function DashboardView() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <div className="dashboard-stats grid grid-cols-2 gap-3 xl:grid-cols-4">
         {stats.map((stat) => {
           const Icon = stat.icon;
           return (
-            <Card key={stat.label} className="min-h-[104px] cursor-pointer transition-colors hover:border-primary/40" onClick={() => navigate({ page: stat.target })}>
-              <CardContent className="flex h-full flex-col justify-between gap-2 p-3.5">
+            <Card key={stat.label} className="dashboard-stat min-h-[104px] cursor-pointer transition-colors hover:border-primary/40" onClick={() => navigate({ page: stat.target })}>
+              <CardContent className="dashboard-stat-content flex h-full flex-col justify-between gap-2 p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{stat.label}</span>
                   <span className={cn('grid size-7 place-items-center rounded-md', stat.ring, stat.tone)}><Icon className="size-4" /></span>
@@ -158,16 +158,16 @@ export function DashboardView() {
         })}
       </div>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
+      <div className="dashboard-panels grid gap-3 lg:grid-cols-2">
+        <Card className="dashboard-panel">
+          <CardHeader className="dashboard-panel-header">
             <div>
               <CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-cyan-300" /> Probe engine</CardTitle>
               <CardDescription>Shared ICMP queue for scheduled and manual runs</CardDescription>
             </div>
             <Badge variant={probeErrors ? 'warning' : 'success'}>{probeErrors ? 'Errors' : 'Healthy'}</Badge>
           </CardHeader>
-          <CardContent className="space-y-3 pt-3">
+          <CardContent className="dashboard-panel-content space-y-3 pt-3">
             <div className="grid grid-cols-3 gap-2">
               {[
                 { label: 'Active', value: metrics?.activeProbes ?? 0 },
@@ -193,8 +193,8 @@ export function DashboardView() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
+        <Card className="dashboard-panel">
+          <CardHeader className="dashboard-panel-header">
             <div>
               <CardTitle className="flex items-center gap-1.5"><IconActivity className="size-4 text-indigo-300" /> Monitoring policy</CardTitle>
               <CardDescription>Probe cadence and router history retention</CardDescription>
@@ -222,23 +222,23 @@ export function DashboardView() {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader>
+      <Card className="dashboard-panel">
+        <CardHeader className="dashboard-panel-header">
           <div>
             <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-teal-300" /> Branch connectivity</CardTitle>
             <CardDescription>Ping latency and router status · select a branch for details</CardDescription>
           </div>
           <Badge variant="secondary">{branches.length} branches</Badge>
         </CardHeader>
-        <CardContent className="pt-3">
-          <div className="grid max-h-[calc(100vh-30rem)] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-4">
+        <CardContent className="dashboard-panel-content pt-3">
+          <div className="dashboard-branch-grid grid max-h-[calc(100vh-30rem)] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-4">
             {loading && branches.length === 0
               ? Array.from({ length: 8 }).map((_, index) => <Skeleton key={index} className="h-[104px]" />)
               : branchRows.map((row) => (
                   <button
                     key={row.id}
                     onClick={() => navigate({ page: 'Branch', branchId: row.id })}
-                    className="flex flex-col gap-2 rounded-lg border border-border bg-gradient-to-br from-secondary/60 to-card p-3 text-left transition-all hover:border-primary/50 hover:shadow-md"
+                    className="dashboard-branch-card flex flex-col gap-2 rounded-lg border border-border bg-gradient-to-br from-secondary/60 to-card p-3 text-left transition-all hover:border-primary/50 hover:shadow-md"
                   >
                     <div className="flex items-center gap-2">
                       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/15 text-primary"><IconBuildingWarehouse className="size-4" /></span>
