@@ -1,11 +1,14 @@
 # Changelog
 
-## 1.1.13 — SNMP PVID accuracy for port reconciliation
+## 1.1.13 — SNMP PVID, port reconciliation and terminal reliability
 
 - Read BRIDGE-MIB dot1dBasePortIfIndex and join it to Q-BRIDGE-MIB dot1qPvid so VLAN IDs are mapped to the correct IF-MIB ifIndex.
 - Keep SNMP VLAN unknown when the switch does not expose the bridge/Q-BRIDGE tables; never reuse an old CLI VLAN as if it were SNMP evidence.
 - Canonicalize long and abbreviated Cisco interface names before persisting SNMP rows to avoid duplicate observations for the same physical port.
-- Show the SNMP VLAN value in the switch's SNMP read table and add parser coverage for non-identical bridge-port and ifIndex values.
+- Show the SNMP PVID in the switch's SNMP read table and add parser coverage for non-identical bridge-port and ifIndex values.
+- Store the latest SNMP interface set in its own snapshot table. A later CLI refresh cannot remove the SNMP observation used by the manual-vs-SNMP comparison.
+- Enforce a hard 24-session terminal limit. When all sessions are active, new sessions are rejected and their temporary resources are closed; eviction of an older closed session now performs cleanup before removing it from the in-memory registry.
+- Distinguish SNMP PVID from CLI Access VLAN in the port details, SNMP results and comparison dialog.
 
 ## 1.1.12 — Manual vs SNMP port reconciliation
 

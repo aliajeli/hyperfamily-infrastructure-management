@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -347,15 +347,32 @@ export class TerminalService implements OnModuleInit {
   }
 
   private register(runtime: Runtime): void {
-    // Bounded: the oldest closed session is discarded first.
+    // Retire one idle/failed session before refusing a new session. finish() must
+    // run while the old runtime is still in the map so its channel, PTY, log and
+    // database row are actually closed; deleting it first would skip cleanup.
     if (this.sessions.size >= 24) {
       const oldest = [...this.sessions.values()]
         .filter((entry) => entry.info.status === 'closed' || entry.info.status === 'failed')
         .sort((left, right) => left.info.createdAtMs - right.info.createdAtMs)[0];
       if (oldest) {
-        this.sessions.delete(oldest.info.id);
         this.finish(oldest.info.id, 'Session expired.', 'closed');
+        this.sessions.delete(oldest.info.id);
       }
+    }
+
+    // Do not grow without bound when all existing sessions are still active.
+    if (this.sessions.size >= 24) {
+      const reason = 'The terminal has reached its 24-session limit. Close an existing session and retry.';
+      runtime.info.status = 'failed';
+      runtime.info.closeReason = reason;
+      runtime.channel?.close();
+      runtime.pty?.kill();
+      runtime.log?.end();
+      runtime.log = null;
+      this.db.connection
+        .prepare("UPDATE terminal_sessions SET status = 'failed', close_reason = ?, closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .run(reason, runtime.info.id);
+      throw new ConflictException(reason);
     }
     this.sessions.set(runtime.info.id, runtime);
   }

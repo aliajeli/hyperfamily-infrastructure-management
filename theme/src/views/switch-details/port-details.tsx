@@ -225,8 +225,8 @@ export function PortDetails({ deviceId, macCount = 0, entry, onClose, onAction }
 
       <div>
         {row('Switchport mode', entry.switchportMode === 'unknown' ? 'unknown' : entry.switchportMode)}
-        {row('Access VLAN', entry.vlanId ?? '—')}
-        {row('Native VLAN', entry.nativeVlanId ?? '—')}
+        {row(entry.observationSource === 'snmp' ? 'SNMP PVID' : 'Access VLAN', entry.vlanId ?? '—')}
+        {row(entry.observationSource === 'snmp' ? 'Native VLAN (last CLI)' : 'Native VLAN', entry.nativeVlanId ?? '—')}
         {row('Allowed VLANs', entry.allowedVlans || '—')}
         {row('Voice VLAN', entry.voiceVlanId ?? '—')}
         {row('Err-disabled reason', entry.errDisabled ? entry.errDisabledReason || 'not reported' : '—')}

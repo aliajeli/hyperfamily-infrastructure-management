@@ -1341,7 +1341,7 @@ function SwitchSnmpCard({
             </p>
             <div className="max-h-44 overflow-auto rounded border border-border">
               <Table>
-                <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>SNMP VLAN</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
+                <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>SNMP PVID</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
                 <TBody>
                   {result.interfaces.map((entry) => (
                     <TR key={entry.ifIndex}>

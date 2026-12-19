@@ -14,7 +14,7 @@ type Props = {
 function differenceLabel(value: PortComparison['items'][number]['differences'][number]): string {
   switch (value) {
     case 'status': return 'Status differs';
-    case 'vlan': return 'VLAN differs';
+    case 'vlan': return 'Manual VLAN / SNMP PVID differs';
     case 'missing-snmp': return 'Not returned by SNMP';
     case 'missing-manual': return 'Not in manual inventory';
     case 'ambiguous': return 'Multiple SNMP interfaces share this port number';
@@ -53,8 +53,8 @@ export function PortComparisonDialog({ open, deviceId, onClose }: Props) {
             Manual inventory vs SNMP
           </DialogTitle>
           <DialogDescription className="text-[11px]">
-            Compare manually documented port status and VLAN values with the latest SNMP observation.
-            This view never changes the manual inventory.
+            Compare manual port status/VLAN notes with the latest independent SNMP status/PVID snapshot.
+            The latest SNMP snapshot remains available after later CLI reads; this view never changes manual inventory.
           </DialogDescription>
         </DialogHeader>
 
@@ -121,7 +121,7 @@ export function PortComparisonDialog({ open, deviceId, onClose }: Props) {
                         {item.observed ? (
                           <>
                             <div>{item.observed.operStatus} {item.observed.adminStatus === 'down' ? '(admin down)' : ''}</div>
-                            <div className="text-[10px] text-muted-foreground">VLAN {item.observed.vlanId ?? '—'}</div>
+                            <div className="text-[10px] text-muted-foreground">PVID {item.observed.vlanId ?? '—'}</div>
                           </>
                         ) : '—'}
                       </TD>
