@@ -360,7 +360,7 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
         "description=CASE WHEN excluded.description<>'' THEN excluded.description ELSE switch_interfaces.description END, " +
         'admin_status=excluded.admin_status, oper_status=excluded.oper_status, ' +
         'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), ' +
-        "observation_source='snmp', updated_at=excluded.updated_at',
+        "observation_source='snmp', updated_at=excluded.updated_at",
       );
       const snapshot = this.db.connection.prepare(
         'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +

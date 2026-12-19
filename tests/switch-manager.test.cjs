@@ -624,6 +624,9 @@ test.describe('probe', () => {
   });
 
   test.it('persists Cisco port enrichment, preserves it when commands are unavailable, and clears accepted empty tables', async () => {
+    let rows;
+    let one;
+    let two;
     const enriched = deviceResponses({
       'show interfaces switchport': [
         'Name: GigabitEthernet0/1',
@@ -689,9 +692,9 @@ test.describe('probe', () => {
       db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
       await service.probe(switchId, '', { refreshStats: false });
 
-      let rows = service.listInterfaces(switchId);
-      let one = rows.find((entry) => entry.interfaceName === 'Gi0/1');
-      let two = rows.find((entry) => entry.interfaceName === 'Gi0/2');
+      rows = service.listInterfaces(switchId);
+      one = rows.find((entry) => entry.interfaceName === 'Gi0/1');
+      two = rows.find((entry) => entry.interfaceName === 'Gi0/2');
       let four = rows.find((entry) => entry.interfaceName === 'Gi0/4');
       assert.equal(one.switchportMode, 'trunk');
       assert.equal(one.nativeVlanId, 99);
