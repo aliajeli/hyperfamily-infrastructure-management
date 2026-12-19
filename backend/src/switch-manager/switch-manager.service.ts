@@ -398,6 +398,7 @@ type InterfaceRow = {
   neighbor_platform: string;
   neighbor_address: string;
   neighbor_protocol: string;
+  observation_source: 'unknown' | 'cli' | 'snmp';
   updated_at: string;
 };
 
@@ -2141,11 +2142,12 @@ export class SwitchManagerService {
             switchport_mode, native_vlan_id, allowed_vlans, voice_vlan_id, err_disabled, err_disabled_reason,
             port_channel, stp_state, port_security_enabled, port_security_violation,
             stp_role, poe_device, poe_class, poe_max_power_mw,
-            neighbor_name, neighbor_port, neighbor_platform, neighbor_address, neighbor_protocol, updated_at)
+            neighbor_name, neighbor_port, neighbor_platform, neighbor_address, neighbor_protocol,
+            observation_source, updated_at)
          VALUES (@id,@deviceId,@name,@portIndex,@description,@type,@admin,@oper,@vlan,@speed,@duplex,@poeSupported,@poeEnabled,@poePower,@lastChange,
            @switchportMode,@nativeVlan,@allowedVlans,@voiceVlan,@errDisabled,@errDisabledReason,
            @portChannel,@stpState,@portSecurityEnabled,@portSecurityViolation,
-           @stpRole,@poeDevice,@poeClass,@poeMaxPower,@neighborName,@neighborPort,@neighborPlatform,@neighborAddress,@neighborProtocol,${now})
+           @stpRole,@poeDevice,@poeClass,@poeMaxPower,@neighborName,@neighborPort,@neighborPlatform,@neighborAddress,@neighborProtocol,@observationSource,${now})
          ON CONFLICT(device_id, interface_name) DO UPDATE SET
            port_index=excluded.port_index,
            description=excluded.description,
@@ -2178,6 +2180,7 @@ export class SwitchManagerService {
            neighbor_platform=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_platform ELSE switch_interfaces.neighbor_platform END,
            neighbor_address=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_address ELSE switch_interfaces.neighbor_address END,
            neighbor_protocol=CASE WHEN @neighborReadAvailable=1 THEN excluded.neighbor_protocol ELSE switch_interfaces.neighbor_protocol END,
+           observation_source=excluded.observation_source,
            updated_at=${now}`,
       );
       const existing = new Map(this.interfaceRows(deviceId).map((row) => [row.interface_name, row]));
@@ -2222,6 +2225,7 @@ export class SwitchManagerService {
           neighborPlatform: entry.neighborPlatform ?? '',
           neighborAddress: entry.neighborAddress ?? '',
           neighborProtocol: entry.neighborProtocol ?? '',
+          observationSource: 'cli',
           etherChannelAvailable: entry.etherChannelAvailable ? 1 : 0,
           spanningTreeAvailable: entry.spanningTreeAvailable ? 1 : 0,
           powerInlineAvailable: entry.powerInlineAvailable ? 1 : 0,
@@ -2469,8 +2473,16 @@ export class SwitchManagerService {
     this.requireSwitch(deviceId);
     const rows = this.interfaceRows(deviceId);
     const macs = this.db.connection
-      .prepare('SELECT port_number, name, ip_address, details FROM device_ports WHERE device_id = ?')
-      .all(deviceId) as { port_number: number; name: string; ip_address: string; details: string }[];
+      .prepare('SELECT port_number, name, status, vlan_id, ip_address, details, source FROM device_ports WHERE device_id = ?')
+      .all(deviceId) as {
+        port_number: number;
+        name: string;
+        status: 'unknown' | 'up' | 'down';
+        vlan_id: number | null;
+        ip_address: string;
+        details: string;
+        source: 'manual' | 'snmp';
+      }[];
     /**
      * The addresses behind each interface.
      *
@@ -2535,9 +2547,20 @@ export class SwitchManagerService {
       neighborPlatform: row.neighbor_platform,
       neighborAddress: row.neighbor_address,
       neighborProtocol: row.neighbor_protocol,
+      observationSource: row.observation_source,
       updatedAt: row.updated_at,
       /** Operator-entered metadata for the matching port number, when present. */
-      manual: macs.find((entry) => entry.port_number === row.port_index) ?? null,
+      manual: (() => {
+        const manual = macs.find((entry) => entry.port_number === row.port_index && entry.source === 'manual');
+        return manual ? {
+          port_number: manual.port_number,
+          name: manual.name,
+          status: manual.status,
+          vlan_id: manual.vlan_id,
+          ip_address: manual.ip_address,
+          details: manual.details,
+        } : null;
+      })(),
       /**
        * Addresses resolved for this port by the last read, newest first.
        *
@@ -2557,6 +2580,132 @@ export class SwitchManagerService {
         lastSeenAt: binding.seen,
       })),
     }));
+  }
+
+  /**
+   * Compare the operator-maintained port inventory with the latest SNMP observation.
+   * This method is read-only. Differences are review items, never automatic updates.
+   */
+  compareManualWithSnmp(deviceId: string) {
+    this.requireSwitch(deviceId);
+    const manualRows = this.db.connection.prepare(
+      "SELECT port_number, name, status, vlan_id, ip_address, details FROM device_ports WHERE device_id = ? AND source = 'manual' ORDER BY port_number",
+    ).all(deviceId) as {
+      port_number: number;
+      name: string;
+      status: 'unknown' | 'up' | 'down';
+      vlan_id: number | null;
+      ip_address: string;
+      details: string;
+    }[];
+    const observedRows = this.db.connection.prepare(
+      "SELECT interface_name, port_index, admin_status, oper_status, vlan_id, observation_source, updated_at FROM switch_interfaces WHERE device_id = ? AND observation_source = 'snmp' ORDER BY port_index, interface_name",
+    ).all(deviceId) as {
+      interface_name: string;
+      port_index: number;
+      admin_status: string;
+      oper_status: string;
+      vlan_id: number | null;
+      observation_source: 'snmp';
+      updated_at: string;
+    }[];
+    const ready = observedRows.length > 0;
+    const byPort = new Map<number, typeof observedRows>();
+    for (const observed of observedRows) {
+      const entries = byPort.get(observed.port_index) ?? [];
+      entries.push(observed);
+      byPort.set(observed.port_index, entries);
+    }
+    type Difference = 'status' | 'vlan' | 'missing-snmp' | 'missing-manual' | 'ambiguous';
+    type ComparisonItem = {
+      portNumber: number;
+      interfaceName: string;
+      manual: { name: string; status: string; vlanId: number | null; ipAddress: string; details: string } | null;
+      observed: { adminStatus: string; operStatus: string; vlanId: number | null; source: 'snmp'; updatedAt: string } | null;
+      differences: Difference[];
+    };
+    const items: ComparisonItem[] = [];
+    const matched = new Set<string>();
+    const manualPayload = (row: typeof manualRows[number]) => ({
+      name: row.name,
+      status: row.status,
+      vlanId: row.vlan_id,
+      ipAddress: row.ip_address,
+      details: row.details,
+    });
+    const observedPayload = (row: typeof observedRows[number]) => ({
+      adminStatus: row.admin_status,
+      operStatus: row.oper_status,
+      vlanId: row.vlan_id,
+      source: 'snmp' as const,
+      updatedAt: row.updated_at,
+    });
+    if (ready) {
+      for (const manual of manualRows) {
+        const candidates = byPort.get(manual.port_number) ?? [];
+        if (candidates.length === 0) {
+          items.push({
+            portNumber: manual.port_number,
+            interfaceName: '',
+            manual: manualPayload(manual),
+            observed: null,
+            differences: ['missing-snmp'],
+          });
+          continue;
+        }
+        if (candidates.length > 1) {
+          items.push({
+            portNumber: manual.port_number,
+            interfaceName: candidates.map((entry) => entry.interface_name).join(', '),
+            manual: manualPayload(manual),
+            observed: null,
+            differences: ['ambiguous'],
+          });
+          continue;
+        }
+        const observed = candidates[0];
+        matched.add(observed.interface_name);
+        const differences: Difference[] = [];
+        if (manual.status !== 'unknown' && observed.oper_status !== 'unknown' && manual.status !== observed.oper_status) {
+          differences.push('status');
+        }
+        if (manual.vlan_id !== null && observed.vlan_id !== null && manual.vlan_id !== observed.vlan_id) {
+          differences.push('vlan');
+        }
+        items.push({
+          portNumber: manual.port_number,
+          interfaceName: observed.interface_name,
+          manual: manualPayload(manual),
+          observed: observedPayload(observed),
+          differences,
+        });
+      }
+      for (const observed of observedRows) {
+        if (matched.has(observed.interface_name)) continue;
+        if (manualRows.some((manual) => manual.port_number === observed.port_index)) continue;
+        items.push({
+          portNumber: observed.port_index,
+          interfaceName: observed.interface_name,
+          manual: null,
+          observed: observedPayload(observed),
+          differences: ['missing-manual'],
+        });
+      }
+    }
+    const discrepancyCount = items.filter((item) => item.differences.length > 0).length;
+    return {
+      deviceId,
+      ready,
+      message: ready
+        ? 'Comparison uses the latest SNMP observation. Manual inventory was not modified.'
+        : 'No SNMP observations are available yet. Save SNMP credentials and run Read SNMP first.',
+      manualCount: manualRows.length,
+      observedCount: observedRows.length,
+      matchedCount: items.filter((item) => item.differences.length === 0).length,
+      discrepancyCount,
+      checkedAt: observedRows.reduce((latest, item) => item.updated_at > latest ? item.updated_at : latest, ''),
+      items: items.sort((left, right) => left.portNumber - right.portNumber || left.interfaceName.localeCompare(right.interfaceName)),
+    };
   }
 
   /**

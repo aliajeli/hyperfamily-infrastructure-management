@@ -790,6 +790,43 @@ test.describe('probe', () => {
     }
   });
 
+  test.it('compares manual inventory to the latest SNMP observation without overwriting it', () => {
+    const before = db.connection.prepare(
+      'SELECT port_number, name, status, vlan_id, details FROM device_ports WHERE device_id = ? AND source = ?',
+    ).get(switchId, 'manual');
+    assert.equal(before.port_number, 2);
+
+    db.connection.prepare(
+      "UPDATE switch_interfaces SET observation_source = 'cli' WHERE device_id = ?",
+    ).run(switchId);
+    assert.equal(service.compareManualWithSnmp(switchId).ready, false);
+
+    db.connection.prepare(
+      "UPDATE switch_interfaces SET observation_source = 'snmp' WHERE device_id = ?",
+    ).run(switchId);
+    db.connection.prepare(
+      "UPDATE device_ports SET status = 'down', vlan_id = 99 WHERE device_id = ? AND port_number = 2 AND source = 'manual'",
+    ).run(switchId);
+
+    const comparison = service.compareManualWithSnmp(switchId);
+    assert.equal(comparison.ready, true);
+    assert.equal(comparison.manualCount, 1);
+    assert.ok(comparison.observedCount >= 4);
+    const mismatch = comparison.items.find((item) => item.portNumber === 2);
+    assert.equal(mismatch.interfaceName, 'Gi0/2');
+    assert.deepEqual(mismatch.differences, ['status', 'vlan']);
+    assert.equal(mismatch.manual.status, 'down');
+    assert.equal(mismatch.manual.vlanId, 99);
+    assert.equal(mismatch.observed.operStatus, 'up');
+    assert.equal(mismatch.observed.vlanId, 10);
+    assert.ok(comparison.items.some((item) => item.differences.includes('missing-manual')));
+
+    const after = db.connection.prepare(
+      'SELECT port_number, name, status, vlan_id, details FROM device_ports WHERE device_id = ? AND source = ?',
+    ).get(switchId, 'manual');
+    assert.deepEqual(after, { ...before, status: 'down', vlan_id: 99 });
+  });
+
   test.it('reports capabilities that were measured, not assumed', async () => {
     const detail = service.detail(switchId);
     assert.equal(detail.capabilities.adapter, 'cisco_iosxe');

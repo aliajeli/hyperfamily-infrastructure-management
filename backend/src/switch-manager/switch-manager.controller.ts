@@ -74,6 +74,11 @@ export class SwitchManagerController {
     return this.switches.listInterfaces(deviceId);
   }
 
+  @Get('switches/:deviceId/port-comparison')
+  portComparison(@Param('deviceId') deviceId: string) {
+    return this.switches.compareManualWithSnmp(deviceId);
+  }
+
   /** The forwarding table: which MAC address is learned on which port. */
   @Get('switches/:deviceId/mac-table')
   macTable(

@@ -354,12 +354,13 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
       if (!interfaces.length) throw new Error('The SNMP agent returned no IF-MIB interfaces.');
 
       const upsert = this.db.connection.prepare(
-        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,speed_mbps,updated_at) ' +
-        "VALUES (?,?,?,?,?,'ethernet',?,?,?,?) " +
+        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,speed_mbps,observation_source,updated_at) ' +
+        "VALUES (?,?,?,?,?,'ethernet',?,?,?,'snmp',?) " +
         'ON CONFLICT(device_id,interface_name) DO UPDATE SET ' +
         "description=CASE WHEN excluded.description<>'' THEN excluded.description ELSE switch_interfaces.description END, " +
         'admin_status=excluded.admin_status, oper_status=excluded.oper_status, ' +
-        'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), updated_at=excluded.updated_at',
+        'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), ' +
+        "observation_source='snmp', updated_at=excluded.updated_at',
       );
       const snapshot = this.db.connection.prepare(
         'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +
