@@ -28,9 +28,9 @@ export function BranchesView() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative">
+        <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search branches…" className="w-64 pl-8" />
+          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search branches…" className="w-full sm:w-64 pl-8" />
         </div>
         <Button size="sm" onClick={() => navigate({ page: 'BranchEditor' })}><IconPlus className="size-4" /> Add branch</Button>
       </div>
@@ -44,6 +44,7 @@ export function BranchesView() {
           <Badge variant="secondary">{rows.length} shown</Badge>
         </CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
+          <div className="w-full overflow-x-auto">
           <Table>
             <THead>
               <TR>
@@ -90,6 +91,7 @@ export function BranchesView() {
               ))}
             </TBody>
           </Table>
+          </div>
           {rows.length === 0 && <p className="p-6 text-center text-xs text-muted-foreground">No branches match this search.</p>}
         </CardContent>
       </Card>
