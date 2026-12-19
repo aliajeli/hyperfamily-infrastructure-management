@@ -231,7 +231,7 @@ export function persistSnmpInterfaceSnapshot(
     clearObservations.run(deviceId);
     for (const entry of interfaces) {
       const interfaceName = canonicalCiscoInterfaceName(entry.interfaceName).slice(0, 120);
-      const digits = interfaceName.match(/(\\d+)\\s*$/);
+      const digits = interfaceName.match(/(\d+)\s*$/);
       const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
       const databaseOperStatus =
         entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
