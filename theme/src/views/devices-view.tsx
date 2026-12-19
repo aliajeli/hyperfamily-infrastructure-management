@@ -28,19 +28,19 @@ export function DevicesView() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
+        <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="w-56 pl-8" />
+          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="w-full sm:w-56 pl-8" />
         </div>
         <Select value={branch} onValueChange={setBranch}>
-          <SelectTrigger className="w-44"><SelectValue placeholder="Branch" /></SelectTrigger>
+          <SelectTrigger className="w-full sm:w-44"><SelectValue placeholder="Branch" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All branches</SelectItem>
             {branches.map((item) => <SelectItem key={item.id} value={item.name}>{item.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={status} onValueChange={setStatus}>
-          <SelectTrigger className="w-36"><SelectValue placeholder="Status" /></SelectTrigger>
+          <SelectTrigger className="w-full sm:w-36"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
             {['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
           </SelectContent>
@@ -57,6 +57,7 @@ export function DevicesView() {
           <Badge variant="secondary">{filtered.filter((device) => device.ip).length} monitorable</Badge>
         </CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
+          <div className="w-full overflow-x-auto">
           <Table>
             <THead>
               <TR><TH>Device</TH><TH>Type</TH><TH>Branch</TH><TH>Management IP</TH><TH>Status</TH><TH>Last checked</TH><TH className="text-right">Actions</TH></TR>
@@ -89,6 +90,7 @@ export function DevicesView() {
               ))}
             </TBody>
           </Table>
+          </div>
           {filtered.length === 0 && <p className="p-6 text-center text-xs text-muted-foreground">No devices match these filters.</p>}
           {filtered.length > limit && (
             <div className="flex justify-center pt-2">
