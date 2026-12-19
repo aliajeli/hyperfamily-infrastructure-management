@@ -1,8 +1,38 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 
-const { parseSnmpInterfaceTables, isSnmpPollDue } = require('../backend-dist/switch-manager/snmp.service.js');
+const directory = mkdtempSync(join(tmpdir(), 'hf-snmp-test-'));
+process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'snmp.sqlite');
+process.env.HYPERFAMILY_MIGRATIONS_DIR = join(__dirname, '..', 'backend', 'db', 'migrations');
+
+const { DatabaseService } = require('../backend-dist/database/database.service.js');
+const { SwitchManagerService } = require('../backend-dist/switch-manager/switch-manager.service.js');
+const { SwitchIpBindingsService } = require('../backend-dist/switch-tables/switch-ip-bindings.service.js');
+const {
+  parseSnmpInterfaceTables,
+  isSnmpPollDue,
+  persistSnmpInterfaceSnapshot,
+} = require('../backend-dist/switch-manager/snmp.service.js');
+
+const db = new DatabaseService();
+db.onModuleInit();
+const branchId = '31111111-1111-4111-8111-111111111111';
+const switchId = '32222222-2222-4222-8222-222222222222';
+db.connection.prepare('INSERT INTO branches (id,name,warehouse_id) VALUES (?,?,?)')
+  .run(branchId, 'SNMP Test Branch', 'WH-SNMP');
+db.connection.prepare(
+  'INSERT INTO devices (id,branch_id,name,device_type,vendor,model,management_ip) VALUES (?,?,?,?,?,?,?)',
+).run(switchId, branchId, 'SNMP Test Switch', 'switch', 'cisco', 'Catalyst', '192.0.2.10');
+const switchService = new SwitchManagerService(db, new SwitchIpBindingsService(db));
+
+test.after(() => {
+  db.onModuleDestroy();
+  rmSync(directory, { recursive: true, force: true });
+});
 
 test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
   test.it('uses IF-X-MIB 64-bit counters and interface names when present', () => {
@@ -168,5 +198,115 @@ test.describe('SNMP polling schedule', () => {
     const now = Date.parse('2026-12-18T12:00:00.000Z');
     assert.equal(isSnmpPollDue('2026-12-18T11:59:45.000Z', 10, now), false);
     assert.equal(isSnmpPollDue('2026-12-18T11:59:29.000Z', 10, now), true);
+  });
+});
+
+
+test.describe('SNMP persistence and CLI coexistence', () => {
+  test.it('keeps CLI VLAN, switchport and MAC data intact while storing independent SNMP observations', () => {
+    db.connection.prepare(
+      'INSERT INTO switch_interfaces ' +
+      '(id,device_id,interface_name,port_index,description,admin_status,oper_status,vlan_id,speed_mbps,' +
+      'switchport_mode,native_vlan_id,allowed_vlans,observation_source) ' +
+      "VALUES (?,?,?,?,?,?,?,?,?,'access',NULL,'','cli')",
+    ).run(
+      'if-cli-1', switchId, 'Gi1/0/2', 2, 'Finance workstation', 'up', 'up', 20, 1000,
+    );
+    db.connection.prepare(
+      'INSERT INTO switch_vlans (id,device_id,vlan_id,name,status) VALUES (?,?,?,?,?)',
+    ).run('vlan-20', switchId, 20, 'Finance', 'active');
+    db.connection.prepare(
+      'INSERT INTO switch_vlans (id,device_id,vlan_id,name,status) VALUES (?,?,?,?,?)',
+    ).run('vlan-30', switchId, 30, 'Cameras', 'active');
+    db.connection.prepare(
+      'INSERT INTO switch_mac_entries (id,device_id,mac,vlan_id,interface_name,entry_type,source,captured_at) ' +
+      "VALUES (?,?,?,?,?,'dynamic','device',?)",
+    ).run('mac-1', switchId, '00:1b:2f:3a:4c:5d', 20, 'GigabitEthernet1/0/2', '2026-12-19T10:00:00.000Z');
+
+    const capturedAt = '2026-12-19T10:05:00.000Z';
+    persistSnmpInterfaceSnapshot(db, switchId, [
+      {
+        ifIndex: 2,
+        interfaceName: 'GigabitEthernet1/0/2',
+        description: 'SNMP ifDescr',
+        vlanId: null,
+        speedMbps: 1000,
+        adminStatus: 'down',
+        operStatus: 'down',
+        rxBytes: 1234,
+        txBytes: 5678,
+        rxPackets: 10,
+        txPackets: 11,
+        rxErrors: 1,
+        txErrors: 2,
+        rxDiscards: 3,
+        txDiscards: 4,
+      },
+      {
+        ifIndex: 3,
+        interfaceName: 'Gi1/0/3',
+        description: 'SNMP-only port',
+        vlanId: 30,
+        speedMbps: 1000,
+        adminStatus: 'up',
+        operStatus: 'up',
+        rxBytes: 2000,
+        txBytes: 3000,
+        rxPackets: 20,
+        txPackets: 30,
+        rxErrors: 0,
+        txErrors: 0,
+        rxDiscards: 0,
+        txDiscards: 0,
+      },
+    ], capturedAt);
+
+    const cliRow = db.connection.prepare(
+      'SELECT * FROM switch_interfaces WHERE device_id = ? AND interface_name = ?',
+    ).get(switchId, 'Gi1/0/2');
+    assert.equal(cliRow.description, 'Finance workstation');
+    assert.equal(cliRow.vlan_id, 20);
+    assert.equal(cliRow.admin_status, 'up');
+    assert.equal(cliRow.oper_status, 'up');
+    assert.equal(cliRow.switchport_mode, 'access');
+    assert.equal(cliRow.observation_source, 'cli');
+
+    const snmpOnlyRow = db.connection.prepare(
+      'SELECT * FROM switch_interfaces WHERE device_id = ? AND interface_name = ?',
+    ).get(switchId, 'Gi1/0/3');
+    assert.equal(snmpOnlyRow.observation_source, 'snmp');
+    assert.equal(snmpOnlyRow.vlan_id, 30);
+
+    const interfaces = switchService.listInterfaces(switchId);
+    const cliPort = interfaces.find((entry) => entry.interfaceName === 'Gi1/0/2');
+    assert.equal(cliPort.vlanId, 20);
+    assert.equal(cliPort.operStatus, 'up');
+    const snmpPort = interfaces.find((entry) => entry.interfaceName === 'Gi1/0/3');
+    assert.equal(snmpPort.vlanId, 30);
+    assert.equal(snmpPort.operStatus, 'up');
+
+    const vlans = switchService.listVlans(switchId);
+    assert.deepEqual(vlans.find((entry) => entry.vlanId === 20).interfaces, ['Gi1/0/2']);
+    assert.deepEqual(vlans.find((entry) => entry.vlanId === 30).interfaces, ['Gi1/0/3']);
+
+    const macSummary = switchService.macSummary(switchId);
+    assert.equal(macSummary.total, 1);
+    assert.equal(macSummary.macsByInterface['Gi1/0/2'][0].mac, '00:1b:2f:3a:4c:5d');
+    assert.equal(switchService.listMacEntries(switchId)[0].interfaceName, 'Gi1/0/2');
+
+    assert.equal(
+      db.connection.prepare('SELECT COUNT(*) AS count FROM switch_mac_entries WHERE device_id = ?').get(switchId).count,
+      1,
+      'SNMP refresh must never delete the independently collected MAC forwarding table',
+    );
+    assert.equal(
+      db.connection.prepare('SELECT COUNT(*) AS count FROM switch_vlans WHERE device_id = ?').get(switchId).count,
+      2,
+      'SNMP refresh must never delete the CLI VLAN inventory',
+    );
+    assert.equal(
+      db.connection.prepare('SELECT COUNT(*) AS count FROM switch_snmp_interfaces WHERE device_id = ?').get(switchId).count,
+      2,
+    );
   });
 });
