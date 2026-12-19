@@ -272,8 +272,8 @@ export function DashboardView() {
                         <p className="truncate text-xs font-semibold leading-tight">{row.name}</p>
                         <p className="text-[10px] text-muted-foreground">{row.deviceCount} devices · {row.reachable} up</p>
                       </div>
-                      <Badge variant={row.latestLatency === null ? 'warning' : 'success'} className="shrink-0 px-1.5 text-[9px]">
-                        {row.latestLatency === null ? 'no reply' : 'online'}
+                      <Badge variant={row.latestLatency === null ? 'secondary' : 'success'} className="shrink-0 px-1.5 text-[9px]">
+                        {row.latestLatency === null ? 'no data' : 'online'}
                       </Badge>
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-[10px]">
