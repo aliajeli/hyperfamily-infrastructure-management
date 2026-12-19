@@ -244,7 +244,7 @@ export function SwitchManagerView() {
               type="button"
               className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-accent/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-primary"
               aria-expanded={!isCollapsed}
-              aria-controls={`switch-group-${group.branchId}`}
+              aria-controls={isCollapsed ? undefined : `switch-group-${group.branchId}`}
               onClick={() => setCollapsed((current) => ({ ...current, [group.branchId]: !isCollapsed }))}
             >
               <div className="flex min-w-0 items-center gap-2">
