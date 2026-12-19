@@ -2472,6 +2472,23 @@ export class SwitchManagerService {
   listInterfaces(deviceId: string) {
     this.requireSwitch(deviceId);
     const rows = this.interfaceRows(deviceId);
+    const snmpRows = this.db.connection
+      .prepare(
+        'SELECT interface_name, description, admin_status, oper_status, pvid, speed_mbps, captured_at ' +
+        'FROM switch_snmp_interfaces WHERE device_id = ?',
+      )
+      .all(deviceId) as {
+      interface_name: string;
+      description: string;
+      admin_status: string;
+      oper_status: string;
+      pvid: number | null;
+      speed_mbps: number | null;
+      captured_at: string;
+    }[];
+    const snmpByName = new Map(
+      snmpRows.map((entry) => [canonicalCiscoInterfaceName(entry.interface_name).toLowerCase(), entry]),
+    );
     const macs = this.db.connection
       .prepare('SELECT port_number, name, status, vlan_id, ip_address, details, source FROM device_ports WHERE device_id = ?')
       .all(deviceId) as {
@@ -2513,16 +2530,32 @@ export class SwitchManagerService {
       list.push(binding);
       addressesFor.set(binding.interfaceName, list);
     }
-    return rows.map((row) => ({
+    return rows.map((row) => {
+      const snmp = snmpByName.get(canonicalCiscoInterfaceName(row.interface_name).toLowerCase());
+      const cliObserved = row.observation_source === 'cli';
+      // CLI remains authoritative for switchport/VLAN semantics. SNMP fills gaps for an
+      // SNMP-only row or for fields the CLI has genuinely left unknown.
+      const adminStatus = row.admin_status !== 'unknown' || cliObserved
+        ? row.admin_status
+        : snmp?.admin_status ?? row.admin_status;
+      const operStatus = row.oper_status !== 'unknown' || cliObserved
+        ? row.oper_status
+        : snmp?.oper_status ?? row.oper_status;
+      const vlanId = cliObserved
+        ? row.vlan_id
+        : row.vlan_id ?? snmp?.pvid ?? null;
+      const description = row.description || snmp?.description || '';
+      const speedMbps = row.speed_mbps ?? snmp?.speed_mbps ?? null;
+      return ({
       id: row.id,
       interfaceName: row.interface_name,
       portIndex: row.port_index,
-      description: row.description,
+      description,
       interfaceType: row.interface_type,
-      adminStatus: row.admin_status,
-      operStatus: row.oper_status,
-      vlanId: row.vlan_id,
-      speedMbps: row.speed_mbps,
+      adminStatus,
+      operStatus,
+      vlanId,
+      speedMbps,
       duplex: row.duplex,
       poeSupported: row.poe_supported === 1,
       poeEnabled: row.poe_enabled === 1,
@@ -2579,7 +2612,8 @@ export class SwitchManagerService {
         label: binding.label || '',
         lastSeenAt: binding.seen,
       })),
-    }));
+    });
+    });
   }
 
   /**
@@ -2759,12 +2793,20 @@ export class SwitchManagerService {
      * interface_name` produced 1, 10, 11, …, 19, 2, 20. The operator reads a
      * MAC table as a list of ports, so it is ordered like one.
      */
+    const interfaceNames = new Map(
+      this.interfaceRows(deviceId).map((entry) => [
+        canonicalCiscoInterfaceName(entry.interface_name).toLowerCase(),
+        entry.interface_name,
+      ]),
+    );
+    const resolveInterfaceName = (name: string) =>
+      interfaceNames.get(canonicalCiscoInterfaceName(name).toLowerCase()) ?? canonicalCiscoInterfaceName(name);
     return rows
       .map((row) => ({
         id: row.id,
         mac: row.mac,
         vlanId: row.vlan_id,
-        interfaceName: row.interface_name,
+        interfaceName: resolveInterfaceName(row.interface_name),
         entryType: row.entry_type,
         source: row.source,
         capturedAt: row.captured_at,
@@ -2793,6 +2835,14 @@ export class SwitchManagerService {
       )
       .all(deviceId) as { interface_name: string; total: number; captured_at: string }[];
     const total = rows.reduce((sum, row) => sum + row.total, 0);
+    const interfaceNames = new Map(
+      this.interfaceRows(deviceId).map((entry) => [
+        canonicalCiscoInterfaceName(entry.interface_name).toLowerCase(),
+        entry.interface_name,
+      ]),
+    );
+    const resolveInterfaceName = (name: string) =>
+      interfaceNames.get(canonicalCiscoInterfaceName(name).toLowerCase()) ?? canonicalCiscoInterfaceName(name);
     /**
      * The addresses themselves, not only how many.
      *
@@ -2811,15 +2861,22 @@ export class SwitchManagerService {
       .all(deviceId) as { interface_name: string; mac: string; vlan_id: number | null; entry_type: string }[];
     const macsByInterface: Record<string, { mac: string; vlanId: number | null; entryType: string }[]> = {};
     for (const macRow of perPort) {
-      const list = (macsByInterface[macRow.interface_name] ??= []);
+      const interfaceName = resolveInterfaceName(macRow.interface_name);
+      const list = (macsByInterface[interfaceName] ??= []);
       if (list.length < MACS_PER_PORT) {
         list.push({ mac: macRow.mac, vlanId: macRow.vlan_id, entryType: macRow.entry_type });
       }
     }
+    const byInterface: Record<string, number> = {};
+    for (const row of rows) {
+      if (!row.interface_name) continue;
+      const interfaceName = resolveInterfaceName(row.interface_name);
+      byInterface[interfaceName] = (byInterface[interfaceName] ?? 0) + row.total;
+    }
     return {
       total,
       capturedAt: rows[0]?.captured_at ?? this.capabilityRow(deviceId)?.last_probe_at ?? '',
-      byInterface: Object.fromEntries(rows.filter((row) => row.interface_name).map((row) => [row.interface_name, row.total])),
+      byInterface,
       macsByInterface,
     };
   }
@@ -2829,7 +2886,7 @@ export class SwitchManagerService {
     const vlans = this.db.connection
       .prepare('SELECT * FROM switch_vlans WHERE device_id = ? ORDER BY vlan_id')
       .all(deviceId) as { id: string; vlan_id: number; name: string; status: string; updated_at: string }[];
-    const interfaces = this.interfaceRows(deviceId);
+    const interfaces = this.listInterfaces(deviceId);
     return vlans.map((vlan) => ({
       id: vlan.id,
       vlanId: vlan.vlan_id,
@@ -2837,8 +2894,8 @@ export class SwitchManagerService {
       status: vlan.status,
       updatedAt: vlan.updated_at,
       interfaces: interfaces
-        .filter((entry) => entry.vlan_id === vlan.vlan_id)
-        .map((entry) => entry.interface_name)
+        .filter((entry) => entry.vlanId === vlan.vlan_id)
+        .map((entry) => entry.interfaceName)
         .sort(compareInterfaceNames),
     }));
   }
