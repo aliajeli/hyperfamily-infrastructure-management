@@ -15,7 +15,7 @@
 | 2D | Dashboard request consolidation and shared probe queue | IMPLEMENTED FOUNDATION; single batched dashboard endpoint, incremental history, 429 backoff, bounded shared probe queue with per-device de-duplication, probe metrics and live system status added; automated regression tests pass, Windows load acceptance pending |
 | 2E | Dashboard layout, branch pages and full-page editors | IMPLEMENTED FOUNDATION; fixed three-row dashboard (4x25% statistics, probe+policy side by side, branch panel fitting eight cards without page scroll), dedicated branch page with ping-latency charts and tabs, full-page branch/device editors; automated chart tests pass, visual and Windows acceptance pending |
 | 2C | SNMP metrics and approved device integrations | IMPLEMENTED FOUNDATION for Cisco IOS-XE SNMPv3 authPriv / SNMPv2c; IF-MIB/IF-X-MIB interface snapshots, encrypted per-switch credentials and opt-in per-switch scheduled polling (30–3600 seconds) added; trend UI and physical-switch acceptance remain |
-| 3 | Windows Agent and deployment | TODO |
+| 3 | Windows Agent and deployment | IMPLEMENTED FOUNDATION; central enrollment/heartbeat/request API with tests, Settings → Agents console, .NET Windows Service agent (automatic startup, DPAPI-protected identity and GIG/OKCS account configuration, whitelisted request handling) compiled in Windows CI; live domain/client rollout and deployment automation remain |
 
 ## Browser UI and interaction design
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.14 — Endpoint agent foundation, MikroTik RouterOS reads and hourly update checks
+
+### Windows endpoint agents (foundation)
+- Added the central agent registry: operator-issued enrollment tokens (24-hour TTL, revocable, hashed at rest), agent enrollment with per-agent bearer tokens stored only as SHA-256 hashes, heartbeats with liveness tracking, and a whitelisted request queue (`collect-diagnostics`, `check-update`) whose answers are shown in Settings → Agents.
+- Heartbeats compare the agent build with the central application version and flag update availability; domain reporting selects the GIG or OKCS environment without assuming any trust between the directories.
+- Added the .NET 8 Windows Service agent (`agent/HyperFamily.Agent`): automatic startup, one-time enrollment, DPAPI-protected identity and administrative-account configuration, heartbeat/poll loops that only answer centrally requested work, no autonomous scanning and no internet access beyond the configured central URL. The Windows CI workflow compiles the agent on every push.
+- Added manual install/uninstall helpers (`scripts/install-agent.ps1`, `scripts/uninstall-agent.ps1`) and a DPAPI credential protector (`scripts/protect-agent-credential.ps1`).
+- Agent routes authenticate with the agent bearer only; the Origin guard documents and enforces why the two agent-facing mutations are exempt from browser Origin checks (cookie-free credentials), and agent polling is exempt from the browser throttle while operator routes remain throttled.
+
+### MikroTik RouterOS (read-only)
+- Added a binary RouterOS API client (plain TCP 8291 with optional TLS, plain and legacy MD5-challenge logins, bounded replies) that issues only `print`-class commands — identity, resources, addresses and interfaces. No code path can change router configuration.
+- Added per-router encrypted credential storage (migration `0028`), `/api/v1/routers` endpoints (sources, info, interfaces, credential test/save/clear with audit events) and a read-only Router details dialog on the branch page showing uptime, CPU, memory, addresses and interface states.
+- Tests speak the real protocol against a local mock RouterOS server: plain and challenge login, credential rejection without secret leakage, trap reporting, chunked reply reassembly, encryption-at-rest and a print-only command assertion.
+
+### Update system
+- The service now checks its release channel automatically once an hour (first check two minutes after boot): read-only, never overwriting an in-flight download, install or completed notice, recording `lastAutoCheckAt` even when the network is offline. Disable with `HYPERFAMILY_DISABLE_UPDATE_CHECK=1`.
+
+### Quality and UI
+- Registered the previously unregistered `switch-vlan-change` suite in `test:unit` so its seven VLAN tests run in CI, and added `routeros` and `agents` suites to the unit run.
+- Custom themed scrollbars (Firefox `scrollbar-color`/`scrollbar-width` plus WebKit pseudo-elements) and a global reduced-motion rule across all seven palettes; the sidebar still shows a scrollbar only when its content overflows.
+
+
 ## 1.1.13 — SNMP PVID, port reconciliation and terminal reliability
 
 - Read BRIDGE-MIB dot1dBasePortIfIndex and join it to Q-BRIDGE-MIB dot1qPvid so VLAN IDs are mapped to the correct IF-MIB ifIndex.

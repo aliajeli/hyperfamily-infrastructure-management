@@ -84,6 +84,14 @@ jobs:
         run: npm prune --omit=dev
       - name: Publish Windows Service host
         run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
+      - name: Build endpoint agent
+        shell: pwsh
+        run: |
+          # The agent is installed on clients and POS machines, not on the
+          # server, so it is not part of the server payload — but it must
+          # compile on every change that touches the protocol it speaks.
+          dotnet build agent/HyperFamily.Agent/HyperFamily.Agent.csproj --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw "Endpoint agent build failed with exit code $LASTEXITCODE." }
       - name: Stage browser, backend and Node runtime
         shell: pwsh
         run: |

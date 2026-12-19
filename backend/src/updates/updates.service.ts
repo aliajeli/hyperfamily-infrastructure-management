@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,6 +20,8 @@ type State = {
   deltaFallback?: string;
   /** Number of attempts already spent on this download, surfaced for the UI. */
   lastErrorPhase?: string;
+  /** When the service last checked its release channel by itself (hourly cadence). */
+  lastAutoCheckAt?: string;
 };
 type Asset = { name: string; size: number; browser_download_url: string };
 type Release = { tag_name: string; draft: boolean; prerelease: boolean; html_url: string; created_at: string; published_at?: string; assets: Asset[] };
@@ -44,6 +46,53 @@ const ASSET_URL_TTL_MS = 5 * 60_000;
 
 const INSTALL_HELPER_STARTUP_GRACE_MS = 30_000;
 const MAX_HELPER_LOG_BYTES = 5 * 1024 * 1024;
+
+/**
+ * The application checks its release channel on its own once an hour, so an
+ * operator who never opens Settings still gets a fresh availability status.
+ * The first check runs shortly after startup rather than immediately: a service
+ * that has just booted should settle before it reaches for the network, and a
+ * workstation that is offline at boot must not report a failure for it.
+ */
+export const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+export const AUTO_CHECK_STARTUP_DELAY_MS = 120_000;
+
+/**
+ * Which channel an automatic check asks about.
+ *
+ * The operator's channel choice lives in the browser and is only sent with an
+ * explicit check or download, so the service falls back to the last channel it
+ * recorded — and to `develop` on a fresh install, which is the default the
+ * Updates page shows. An unknown stored value is rejected rather than silently
+ * downgraded: a production workstation must never be moved to another channel
+ * by a corrupted status file.
+ */
+export function autoCheckTargetChannel(persisted: Pick<State, 'channel'> | undefined | null): Channel {
+  return normalizeChannel(persisted?.channel ?? 'develop');
+}
+
+/**
+ * Whether an automatic check may write its result into the persisted status.
+ *
+ * An automatic check is a background nicety: it must never clobber an operation
+ * the operator started (a running download, a pending install) or erase the
+ * completed-install notice before the page has acknowledged it.
+ */
+export function autoCheckCanRecord(state: Pick<State, 'state'>): boolean {
+  return state.state === 'idle' || state.state === 'current' || state.state === 'available';
+}
+
+/**
+ * Whether the hourly cadence is due. The interval timer normally provides the
+ * pacing; this predicate covers a service that was asleep across a boundary and
+ * is asked to decide from the recorded timestamp alone.
+ */
+export function autoCheckDue(lastAutoCheckAt: string | undefined | null, now = Date.now(), intervalMs = AUTO_CHECK_INTERVAL_MS): boolean {
+  if (!lastAutoCheckAt) return true;
+  const last = Date.parse(lastAutoCheckAt);
+  if (!Number.isFinite(last)) return true;
+  return now - last >= intervalMs;
+}
 
 export function redactSensitiveText(value: string): string {
   return value
@@ -213,7 +262,7 @@ export function selectUpdatePackage(release: Release, currentVersion: string, de
 }
 
 @Injectable()
-export class UpdatesService {
+export class UpdatesService implements OnModuleDestroy {
   private readonly dataRoot = dirname(process.env.HYPERFAMILY_DATABASE_PATH ?? join(process.env.ProgramData ?? 'C:\\ProgramData', 'HyperFamily', 'Infrastructure', 'hyperfamily-web.sqlite'));
   private readonly updateRoot = join(this.dataRoot, 'updates');
   private readonly statusPath = join(this.dataRoot, 'update-status.json');
@@ -225,12 +274,75 @@ export class UpdatesService {
   private pendingDeltaFallback?: string;
   /** Resolved CDN URL and when it was obtained, so a long transfer starts promptly. */
   private resolvedAsset?: { url: string; at: number };
+  /** Hourly automatic channel check; both handles are unref'd so tests and CLI use never hang. */
+  private autoCheckStartup?: NodeJS.Timeout;
+  private autoCheckInterval?: NodeJS.Timeout;
 
   constructor() {
     mkdirSync(this.updateRoot, { recursive: true });
     const persisted = this.readPersisted();
     this.state = recoverPersistedUpdate(persisted, this.isProcessRunning(persisted.helperPid));
     if (this.state.state !== persisted.state || this.state.message !== persisted.message) this.persistState();
+    this.scheduleAutoCheck();
+  }
+
+  onModuleDestroy(): void {
+    if (this.autoCheckStartup) clearTimeout(this.autoCheckStartup);
+    if (this.autoCheckInterval) clearInterval(this.autoCheckInterval);
+    this.autoCheckStartup = undefined;
+    this.autoCheckInterval = undefined;
+  }
+
+  /**
+   * Check the release channel once an hour, starting two minutes after boot.
+   *
+   * The check is read-only and fully guarded: it never runs while a download or
+   * installation is in progress, never overwrites the completed-install notice,
+   * and treats an unreachable network as a normal outcome (an offline warehouse
+   * workstation is expected, not an error). The result is only recorded when the
+   * status is one an automatic check may own, so an operator's in-flight work is
+   * never replaced by a background poll.
+   */
+  private scheduleAutoCheck(): void {
+    if (process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK === '1') return;
+    this.autoCheckStartup = setTimeout(() => {
+      void this.runAutoCheck();
+      this.autoCheckInterval = setInterval(() => void this.runAutoCheck(), AUTO_CHECK_INTERVAL_MS);
+      this.autoCheckInterval.unref?.();
+    }, AUTO_CHECK_STARTUP_DELAY_MS);
+    this.autoCheckStartup.unref?.();
+  }
+
+  /** One automatic check; a failure (offline) is recorded only as a timestamp. */
+  async runAutoCheck(): Promise<void> {
+    if (process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK === '1') return;
+    if (this.busy || ['downloading', 'installing', 'completed'].includes(this.state.state)) return;
+    const checkedAt = new Date().toISOString();
+    try {
+      const channel = autoCheckTargetChannel(this.state);
+      const result = await this.check(channel);
+      this.refreshPersistedState();
+      if (result.state === 'available' && autoCheckCanRecord(this.state)) {
+        this.set({
+          ...this.state, state: 'available', channel, version: result.version,
+          message: result.message, packageType: (result.packageType ?? undefined) as PackageType | undefined,
+          baseVersion: (result.baseVersion ?? undefined) as string | undefined,
+          releaseUrl: result.releaseUrl, deltaFallback: (result.deltaFallback ?? undefined) as string | undefined,
+          phase: undefined, percent: undefined, transferredBytes: undefined, totalBytes: undefined,
+          lastAutoCheckAt: checkedAt,
+        });
+      } else {
+        // A status the check may not own still gets its freshness timestamp:
+        // `lastAutoCheckAt` is additive and never disturbs the operation state.
+        this.set({ ...this.state, lastAutoCheckAt: checkedAt });
+      }
+    } catch {
+      // Offline is a normal state for this product. Record only the timestamp so
+      // the operator can see when the channel was last reached, and leave the
+      // existing status untouched.
+      this.refreshPersistedState();
+      this.set({ ...this.state, lastAutoCheckAt: checkedAt });
+    }
   }
 
   async check(value: unknown) {
