@@ -241,10 +241,9 @@ export const OPERATION_FIELDS = ['action', 'interfaces', 'value', 'note'] as con
 export const PREVIEW_FIELDS = ['action', 'interfaces', 'value', 'terminalSessionId'] as const;
 
 /**
- * Map a vendor string written by an operator in the device inventory onto an
- * adapter id. The inventory is free text ('HP', 'HPE Comware', 'MikroTik'), so an
- * unrecognised value stays empty and the adapter falls back to `generic` rather
- * than guessing a command set for a device nobody has read.
+ * Normalize legacy inventory vendor text to the only supported switch platform.
+ * Switch Manager is intentionally scoped to Cisco IOS-XE; old imported labels
+ * cannot select a different command family.
  */
 export function vendorFromInventory(_vendor: string): string {
   return SWITCH_VENDOR_ID;
@@ -1257,10 +1256,6 @@ export class SwitchManagerService {
         const version = (await adapted.exec('show version', 12_000).catch(() => ({ output: '', exitCode: null }))).output;
         const text = [version, banner.output].filter((part) => part.trim()).join('\n');
         adapter = detectAdapter(text);
-        if (adapter.id === 'generic') {
-          const resources = await adapted.exec('/system resource print', 8_000).catch(() => ({ output: '', exitCode: null }));
-          if (/RouterOS|board-name/i.test(resources.output)) adapter = detectAdapter(resources.output);
-        }
         // Remember what was actually seen. Without it the UI can only say
         // "generic", and nobody can tell a wrong vendor from an unreadable one.
         diagnostics.banner = text.slice(0, 2000);
@@ -1353,7 +1348,7 @@ export class SwitchManagerService {
     if (read.adapter.id === 'generic') {
       return (
         'The device answered but its banner matched no known vendor, so ports cannot be parsed. ' +
-        'Choose the vendor explicitly in the connection settings if you know it, then read again.'
+        'Confirm that the device is Cisco IOS-XE and review its connection settings before reading again.'
       );
     }
     if (read.interfaces && read.interfaces.length === 0) {
