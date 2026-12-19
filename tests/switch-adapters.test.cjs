@@ -272,6 +272,12 @@ test.describe('Cisco IOS-XE-only adapter', () => {
     assert.equal(capabilities.interfaces, true);
     assert.equal(capabilities.portEnable, false);
     assert.equal(capabilities.portDisable, false);
+    assert.equal(capabilities.vlans, false);
+    assert.equal(capabilities.poe, false);
+    assert.deepEqual(
+      [...generic.capabilities].sort(),
+      ['identify', 'interfaces', 'interfaceStatus', 'runningConfig'].sort(),
+    );
     assert.equal(generic.label, 'Unrecognized platform (read-only)');
   });
 });
