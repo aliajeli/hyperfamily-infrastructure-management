@@ -67,13 +67,13 @@ export function MonitoringSettings() {
             <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-primary" /> Router checks</CardTitle>
             <CardDescription>Continuous ping of branch routers</CardDescription>
           </div>
-          <Switch checked={localRouter?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('router', checked, localRouter?.intervalSeconds ?? 15)} />
+          <Switch aria-label="Enable router monitoring" checked={localRouter?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('router', checked, localRouter?.intervalSeconds ?? 15)} />
         </CardHeader>
         <CardContent className="space-y-3 pt-3">
           <div className="space-y-1.5">
             <Label>Interval</Label>
             <Select value={String(localRouter?.intervalSeconds ?? 15)} onValueChange={(value) => void save('router', localRouter?.enabled ?? true, Number(value))}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Router monitoring interval"><SelectValue /></SelectTrigger>
               <SelectContent>{INTERVALS.map((seconds) => <SelectItem key={seconds} value={String(seconds)}>{seconds} seconds</SelectItem>)}</SelectContent>
             </Select>
             <p className="text-[11px] text-muted-foreground">Allowed range 1–60 seconds, independent from other devices.</p>
@@ -92,13 +92,13 @@ export function MonitoringSettings() {
             <CardTitle className="flex items-center gap-1.5"><IconDeviceWatch className="size-4 text-info" /> Other devices</CardTitle>
             <CardDescription>Switches, POS, clients and servers</CardDescription>
           </div>
-          <Switch checked={localSchedule?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('device', checked, localSchedule?.intervalSeconds ?? 30)} />
+          <Switch aria-label="Enable other device monitoring" checked={localSchedule?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('device', checked, localSchedule?.intervalSeconds ?? 30)} />
         </CardHeader>
         <CardContent className="space-y-3 pt-3">
           <div className="space-y-1.5">
             <Label>Interval</Label>
             <Select value={String(localSchedule?.intervalSeconds ?? 30)} onValueChange={(value) => void save('device', localSchedule?.enabled ?? true, Number(value))}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Other device monitoring interval"><SelectValue /></SelectTrigger>
               <SelectContent>{INTERVALS.map((seconds) => <SelectItem key={seconds} value={String(seconds)}>{seconds} seconds</SelectItem>)}</SelectContent>
             </Select>
             <p className="text-[11px] text-muted-foreground">Allowed range 1–60 seconds, independent from routers.</p>
@@ -121,7 +121,7 @@ export function MonitoringSettings() {
         </CardHeader>
         <CardContent className="pt-3">
           <Select value={String(retention)} onValueChange={(value) => void saveRetention(Number(value))}>
-            <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label="Router history retention" className="w-52"><SelectValue /></SelectTrigger>
             <SelectContent>{RETENTION.map((days) => <SelectItem key={days} value={String(days)}>{days} days</SelectItem>)}</SelectContent>
           </Select>
           <p className="mt-2 text-[11px] text-muted-foreground">Allowed range 1–30 days. Older samples are pruned by the service.</p>
