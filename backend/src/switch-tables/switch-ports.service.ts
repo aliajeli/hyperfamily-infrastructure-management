@@ -198,21 +198,17 @@ export class SwitchPortsService {
   }
 
   /**
-   * SNMP discovery, removed.
+   * Legacy discovery route retained for older clients.
    *
-   * Reported: *if SNMP is not needed at all, remove it.* The port table was already being read
-   * from the console — the same session that logs in and runs `enable` — and the SNMP path was a
-   * second way to learn the same thing that required a community string, an agent and UDP/161 to
-   * be open. Keeping it as a button that could only fail was worse than removing it, so the
-   * route stays (an older client must get an answer, not a 404) and it explains where the ports
-   * actually come from.
+   * Full Cisco IOS-XE inventory (VLAN names, forwarding table, PoE and neighbors) is collected
+   * through Switch Manager's "Read device" workflow. SNMP is a separate, read-only source for
+   * interface status and counters; it must not replace the richer CLI or operator inventory.
    */
   async discover(deviceId: string): Promise<never> {
     this.requireSwitch(deviceId);
     throw new BadRequestException(
-      'Ports are read from the switch itself now: open the terminal, log in, then press "Read switch" — ' +
-        'the console collects the port table, the VLANs, the forwarding table and the addresses from that ' +
-        'one session. SNMP is no longer used anywhere in this application.',
+      'Use Switch Manager → Switch Details → Read device for the full Cisco IOS-XE port, VLAN and MAC inventory. ' +
+        'Use Statistics → SNMP monitoring → Read SNMP for read-only IF-MIB interface and counter observations.',
     );
   }
 
