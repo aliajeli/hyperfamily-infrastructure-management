@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.11 — Port enrichment persistence and validation
+
+- Corrected the interface upsert so optional PoE observations are only replaced when the switch successfully answers the PoE command; unsupported commands no longer overwrite the last known PoE state.
+- Added end-to-end mock-switch coverage for Cisco port-mode/VLAN details, EtherChannel membership, STP role/state, PoE values, port-security, CDP/LLDP neighbor identity and err-disabled causes.
+- Verified optional read semantics: command rejection preserves the last successful observation; an accepted empty table clears stale observations.
+
 ## 1.1.10 — Expanded IOS-XE port observability
 
 - Collect and persist EtherChannel member mappings, spanning-tree role/state, PoE operational state/power/device/class/maximum power, per-interface port-security status and CDP/LLDP neighbors when the switch exposes those read-only tables.

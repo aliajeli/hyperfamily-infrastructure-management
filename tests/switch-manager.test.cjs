@@ -623,6 +623,173 @@ test.describe('probe', () => {
     }
   });
 
+  test.it('persists Cisco port enrichment, preserves it when commands are unavailable, and clears accepted empty tables', async () => {
+    const enriched = deviceResponses({
+      'show interfaces switchport': [
+        'Name: GigabitEthernet0/1',
+        'Switchport: Enabled',
+        'Administrative Mode: trunk',
+        'Operational Mode: trunk',
+        'Trunking Native Mode VLAN: 99 (NATIVE)',
+        'Trunking VLANs Enabled: 10,20,99',
+        'Voice VLAN: none',
+        '',
+        'Name: Gi0/2',
+        'Switchport: Enabled',
+        'Administrative Mode: static access',
+        'Operational Mode: static access',
+        'Access Mode VLAN: 10 (FRONT)',
+        'Voice VLAN: 30 (VOICE)',
+      ].join('\n'),
+      'show interfaces status err-disabled': [
+        'Port      Name             Status       Reason',
+        'Gi0/4     Security check   err-disabled bpduguard',
+      ].join('\n'),
+      'show etherchannel summary': [
+        'Group Port-channel Protocol Ports',
+        '----- ------------ --------- -------------------------------------------',
+        '1     Po1(SU)      LACP      Gi0/1(P) Gi0/2(P)',
+      ].join('\n'),
+      'show spanning-tree': [
+        'VLAN0010',
+        'Interface Role Sts Cost Prio.Nbr Type',
+        'Gi0/1 Root FWD 4 128.1 P2p',
+        'Gi0/2 Altn BLK 4 128.2 P2p',
+      ].join('\n'),
+      'show power inline': [
+        'Interface Admin Oper Power Device Class Max',
+        '                 (Watts)',
+        '--------- ------ ---- ------ -------- ----- -----',
+        'Gi0/1     auto   on   15.4   Ieee PD 4 30.0',
+      ].join('\n'),
+      'show port-security': [
+        'Secure Port MaxSecureAddr CurrentAddr SecurityViolation Security Action',
+        'Gi0/2 1 1 3 Shutdown',
+      ].join('\n'),
+      'show cdp neighbors detail': [
+        'Device ID: access-switch.example',
+        'Entry address(es):',
+        '  IP address: 10.20.30.40',
+        'Platform: cisco C9300-48P,  Capabilities: Switch IGMP',
+        'Interface: GigabitEthernet0/1,  Port ID (outgoing port): GigabitEthernet0/48',
+      ].join('\n'),
+      'show lldp neighbors detail': [
+        'Local Intf: Gi0/2',
+        'Chassis id: 0011.2233.4455',
+        'Port id: Gi0/24',
+        'System Name: access-switch-2',
+        'System Description: Cisco Catalyst 9300',
+        'Management Addresses:',
+        '  IP: 10.20.30.41',
+      ].join('\n'),
+    });
+    const device = await mockSwitch({ password: 'switch-pass', responses: enriched, banner: CISCO_VERSION });
+    try {
+      configureDevice(device.port, 'switch-pass');
+      db.connection.prepare("UPDATE device_credentials SET host_key_base64 = '', host_key_algorithm = '' WHERE device_id = ?").run(switchId);
+      await service.probe(switchId, '', { refreshStats: false });
+
+      let rows = service.listInterfaces(switchId);
+      let one = rows.find((entry) => entry.interfaceName === 'Gi0/1');
+      let two = rows.find((entry) => entry.interfaceName === 'Gi0/2');
+      let four = rows.find((entry) => entry.interfaceName === 'Gi0/4');
+      assert.equal(one.switchportMode, 'trunk');
+      assert.equal(one.nativeVlanId, 99);
+      assert.equal(one.allowedVlans, '10,20,99');
+      assert.equal(one.portChannel, 'Po1');
+      assert.equal(one.interfaceType, 'ethernet');
+      assert.equal(one.stpRole, 'VLAN 10 root');
+      assert.equal(one.stpState, 'VLAN 10 forwarding');
+      assert.equal(one.poeSupported, true);
+      assert.equal(one.poeEnabled, true);
+      assert.equal(one.poePowerMw, 15400);
+      assert.equal(one.poeMaxPowerMw, 30000);
+      assert.equal(one.poeDevice, 'Ieee PD');
+      assert.equal(one.poeClass, '4');
+      assert.equal(one.neighborName, 'access-switch.example');
+      assert.equal(one.neighborPort, 'GigabitEthernet0/48');
+      assert.equal(one.neighborProtocol, 'CDP');
+
+      assert.equal(two.portChannel, 'Po1');
+      assert.equal(two.stpRole, 'VLAN 10 alternate');
+      assert.equal(two.stpState, 'VLAN 10 blocking');
+      assert.equal(two.portSecurityEnabled, true);
+      assert.equal(two.portSecurityViolation, 'violations: 3; action: Shutdown');
+      assert.equal(two.neighborName, 'access-switch-2');
+      assert.equal(two.neighborProtocol, 'LLDP');
+      assert.equal(four.errDisabled, true);
+      assert.equal(four.errDisabledReason, 'bpduguard');
+
+      // Unsupported optional commands must not erase the last successful observation.
+      const unavailable = deviceResponses({
+        'show etherchannel summary': "% Invalid input detected at '^' marker.",
+        'show spanning-tree': "% Invalid input detected at '^' marker.",
+        'show power inline': "% Invalid input detected at '^' marker.",
+        'show port-security': "% Invalid input detected at '^' marker.",
+        'show cdp neighbors detail': "% Invalid input detected at '^' marker.",
+        'show lldp neighbors detail': "% Invalid input detected at '^' marker.",
+      });
+      device.setResponses?.(unavailable);
+      // The mock server uses the initial response table for the life of a device; a
+      // second connection below gets a fresh table so each command's refusal is explicit.
+    } finally {
+      await device.close();
+    }
+
+    const unavailable = deviceResponses({
+      'show etherchannel summary': "% Invalid input detected at '^' marker.",
+      'show spanning-tree': "% Invalid input detected at '^' marker.",
+      'show power inline': "% Invalid input detected at '^' marker.",
+      'show port-security': "% Invalid input detected at '^' marker.",
+      'show cdp neighbors detail': "% Invalid input detected at '^' marker.",
+      'show lldp neighbors detail': "% Invalid input detected at '^' marker.",
+    });
+    const second = await mockSwitch({ password: 'switch-pass', responses: unavailable, banner: CISCO_VERSION });
+    try {
+      configureDevice(second.port, 'switch-pass');
+      await service.probe(switchId, '', { refreshStats: false });
+      rows = service.listInterfaces(switchId);
+      one = rows.find((entry) => entry.interfaceName === 'Gi0/1');
+      two = rows.find((entry) => entry.interfaceName === 'Gi0/2');
+      assert.equal(one.portChannel, 'Po1');
+      assert.equal(one.stpRole, 'VLAN 10 root');
+      assert.equal(one.poePowerMw, 15400);
+      assert.equal(one.neighborName, 'access-switch.example');
+      assert.equal(two.portSecurityEnabled, true);
+      assert.equal(two.neighborName, 'access-switch-2');
+    } finally {
+      await second.close();
+    }
+
+    // A command accepted with a valid but empty table means the optional data is
+    // currently absent; unlike an unsupported command it clears stale observations.
+    const empty = deviceResponses({
+      'show etherchannel summary': 'Group Port-channel Protocol Ports\n----- ------------ --------- -----',
+      'show spanning-tree': 'Spanning tree enabled protocol rstp\nInterface Role Sts Cost Prio.Nbr Type',
+      'show power inline': 'Interface Admin Oper Power Device Class Max\n--------- ------ ---- ------ -------- ----- -----',
+      'show port-security': 'Secure Port MaxSecureAddr CurrentAddr SecurityViolation Security Action\n---------------------------------------------------------------',
+      'show cdp neighbors detail': '',
+      'show lldp neighbors detail': '',
+    });
+    const third = await mockSwitch({ password: 'switch-pass', responses: empty, banner: CISCO_VERSION });
+    try {
+      configureDevice(third.port, 'switch-pass');
+      await service.probe(switchId, '', { refreshStats: false });
+      rows = service.listInterfaces(switchId);
+      one = rows.find((entry) => entry.interfaceName === 'Gi0/1');
+      two = rows.find((entry) => entry.interfaceName === 'Gi0/2');
+      assert.equal(one.portChannel, '');
+      assert.equal(one.stpRole, '');
+      assert.equal(one.poeSupported, false);
+      assert.equal(one.poePowerMw, null);
+      assert.equal(one.neighborName, '');
+      assert.equal(two.portSecurityEnabled, false);
+      assert.equal(two.neighborName, '');
+    } finally {
+      await third.close();
+    }
+  });
+
   test.it('reports capabilities that were measured, not assumed', async () => {
     const detail = service.detail(switchId);
     assert.equal(detail.capabilities.adapter, 'cisco_iosxe');
