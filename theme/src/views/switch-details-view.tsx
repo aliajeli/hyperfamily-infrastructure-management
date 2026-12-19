@@ -1341,13 +1341,14 @@ function SwitchSnmpCard({
             </p>
             <div className="max-h-44 overflow-auto rounded border border-border">
               <Table>
-                <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
+                <THead><TR><TH>Interface</TH><TH>Admin</TH><TH>Oper</TH><TH>SNMP VLAN</TH><TH>Speed</TH><TH>RX bytes</TH><TH>TX bytes</TH></TR></THead>
                 <TBody>
                   {result.interfaces.map((entry) => (
                     <TR key={entry.ifIndex}>
                       <TD className="font-mono text-[10px]">{entry.interfaceName}</TD>
                       <TD className="text-[10px]">{entry.adminStatus}</TD>
                       <TD className="text-[10px]">{entry.operStatus}</TD>
+                      <TD className="text-[10px]">{entry.vlanId ?? '—'}</TD>
                       <TD className="text-[10px]">{entry.speedMbps === null ? '—' : String(entry.speedMbps) + ' Mbps'}</TD>
                       <TD className="text-[10px]">{entry.rxBytes ?? '—'}</TD>
                       <TD className="text-[10px]">{entry.txBytes ?? '—'}</TD>

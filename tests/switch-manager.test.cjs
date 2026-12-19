@@ -828,6 +828,13 @@ test.describe('probe', () => {
       'SELECT port_number, name, status, vlan_id, details FROM device_ports WHERE device_id = ? AND source = ?',
     ).get(switchId, 'manual');
     assert.deepEqual(after, { ...before, status: 'down', vlan_id: 99 });
+    // Leave the shared test database in the original state for later probe tests.
+    db.connection.prepare(
+      'UPDATE device_ports SET status = ?, vlan_id = ? WHERE device_id = ? AND port_number = ? AND source = ?',
+    ).run(before.status, before.vlan_id, switchId, before.port_number, 'manual');
+    db.connection.prepare(
+      "UPDATE switch_interfaces SET observation_source = 'cli' WHERE device_id = ?",
+    ).run(switchId);
   });
 
   test.it('reports capabilities that were measured, not assumed', async () => {

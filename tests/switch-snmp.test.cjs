@@ -117,6 +117,32 @@ test.describe('SNMP IF-MIB and IF-X-MIB parsing', () => {
     assert.equal(interfaces[0].txPackets, 44);
   });
 
+  test.it('maps Q-BRIDGE PVID through dot1dBasePortIfIndex rather than assuming equal indexes', () => {
+    const interfaces = parseSnmpInterfaceTables(
+      {
+        '101': { 2: 'GigabitEthernet1/0/1', 7: 1, 8: 1 },
+        '102': { 2: 'GigabitEthernet1/0/2', 7: 1, 8: 1 },
+        '103': { 2: 'GigabitEthernet1/0/3', 7: 1, 8: 1 },
+      },
+      {},
+      { '5': { 2: 101 }, '9': { 2: 102 } },
+      { '5': { 1: 20 }, '9': { 1: 30 } },
+    );
+    assert.equal(interfaces[0].vlanId, 20);
+    assert.equal(interfaces[1].vlanId, 30);
+    assert.equal(interfaces[2].vlanId, null);
+  });
+
+  test.it('does not report a PVID outside the valid VLAN range', () => {
+    const interfaces = parseSnmpInterfaceTables(
+      { '101': { 2: 'Gi1/0/1', 7: 1, 8: 1 } },
+      {},
+      { '5': { 2: 101 } },
+      { '5': { 1: 5000 } },
+    );
+    assert.equal(interfaces[0].vlanId, null);
+  });
+
   test.it('sorts rows numerically by ifIndex', () => {
     const interfaces = parseSnmpInterfaceTables(
       {

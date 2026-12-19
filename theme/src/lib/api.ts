@@ -504,7 +504,14 @@ export type ManagedInterface = {
   neighborProtocol: string;
   observationSource: 'unknown' | 'cli' | 'snmp';
   updatedAt: string;
-  manual: { port_number: number; name: string; ip_address: string; details: string } | null;
+  manual: {
+    port_number: number;
+    name: string;
+    status: 'unknown' | 'up' | 'down';
+    vlan_id: number | null;
+    ip_address: string;
+    details: string;
+  } | null;
   /**
    * Addresses the last read resolved for this port, newest first.
    *
@@ -615,6 +622,7 @@ export type SwitchSnmpRead = {
     ifIndex: number;
     interfaceName: string;
     description: string;
+    vlanId: number | null;
     speedMbps: number | null;
     adminStatus: 'up' | 'down' | 'unknown';
     operStatus: string;

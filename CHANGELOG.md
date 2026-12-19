@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.13 — SNMP PVID accuracy for port reconciliation
+
+- Read BRIDGE-MIB dot1dBasePortIfIndex and join it to Q-BRIDGE-MIB dot1qPvid so VLAN IDs are mapped to the correct IF-MIB ifIndex.
+- Keep SNMP VLAN unknown when the switch does not expose the bridge/Q-BRIDGE tables; never reuse an old CLI VLAN as if it were SNMP evidence.
+- Canonicalize long and abbreviated Cisco interface names before persisting SNMP rows to avoid duplicate observations for the same physical port.
+- Show the SNMP VLAN value in the switch's SNMP read table and add parser coverage for non-identical bridge-port and ifIndex values.
+
 ## 1.1.12 — Manual vs SNMP port reconciliation
 
 - Record whether the latest interface observation came from the Cisco CLI or SNMP.

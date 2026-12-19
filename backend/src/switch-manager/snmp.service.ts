@@ -9,6 +9,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { openSecret } from '../cameras/camera-crypto';
+import { canonicalCiscoInterfaceName } from './adapters';
 
 const snmp: any = require('net-snmp');
 
@@ -36,6 +37,7 @@ export type SnmpInterfaceSnapshot = {
   ifIndex: number;
   interfaceName: string;
   description: string;
+  vlanId: number | null;
   speedMbps: number | null;
   adminStatus: 'up' | 'down' | 'unknown';
   operStatus: string;
@@ -104,7 +106,16 @@ function statusName(value: unknown): string {
 export function parseSnmpInterfaceTables(
   ifTable: Record<string, SnmpTableRow>,
   ifXTable: Record<string, SnmpTableRow>,
+  bridgePortTable: Record<string, SnmpTableRow> = {},
+  pvidTable: Record<string, SnmpTableRow> = {},
 ): SnmpInterfaceSnapshot[] {
+  const vlanByIfIndex = new Map<number, number>();
+  for (const [bridgePort, bridgeRow] of Object.entries(bridgePortTable)) {
+    const ifIndex = valueNumber(bridgeRow[2]);
+    const pvid = valueNumber(pvidTable[bridgePort]?.[1]);
+    if (ifIndex === null || pvid === null) continue;
+    if (Number.isInteger(pvid) && pvid >= 1 && pvid <= 4094) vlanByIfIndex.set(ifIndex, pvid);
+  }
   return Object.entries(ifTable).map(([indexText, row]) => {
     const ifIndex = Number(indexText);
     const extended = ifXTable[indexText] ?? {};
@@ -125,6 +136,7 @@ export function parseSnmpInterfaceTables(
       ifIndex,
       interfaceName,
       description: valueText(row[2]),
+      vlanId: vlanByIfIndex.get(ifIndex) ?? null,
       speedMbps,
       adminStatus,
       operStatus: statusName(row[8]),
@@ -350,15 +362,27 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
       } catch {
         // IF-MIB remains available when the device restricts IF-X-MIB.
       }
-      const interfaces = parseSnmpInterfaceTables(ifTable, ifXTable);
+      // Q-BRIDGE-MIB dot1qPvid is indexed by dot1dBasePort, not by ifIndex.
+      // Join it through BRIDGE-MIB dot1dBasePortIfIndex; never assume equal indexes.
+      let bridgePortTable: Record<string, SnmpTableRow> = {};
+      let pvidTable: Record<string, SnmpTableRow> = {};
+      try {
+        bridgePortTable = await getTable(session, '1.3.6.1.2.1.17.1.4.1');
+        pvidTable = await getTable(session, '1.3.6.1.2.1.17.7.1.4.5.1');
+      } catch {
+        // Keep IF-MIB counters even when BRIDGE/Q-BRIDGE-MIB is unavailable.
+        bridgePortTable = {};
+        pvidTable = {};
+      }
+      const interfaces = parseSnmpInterfaceTables(ifTable, ifXTable, bridgePortTable, pvidTable);
       if (!interfaces.length) throw new Error('The SNMP agent returned no IF-MIB interfaces.');
 
       const upsert = this.db.connection.prepare(
-        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,speed_mbps,observation_source,updated_at) ' +
-        "VALUES (?,?,?,?,?,'ethernet',?,?,?,'snmp',?) " +
+        'INSERT INTO switch_interfaces (id,device_id,interface_name,port_index,description,interface_type,admin_status,oper_status,vlan_id,speed_mbps,observation_source,updated_at) ' +
+        "VALUES (?,?,?,?,?,'ethernet',?,?,?,?,'snmp',?) " +
         'ON CONFLICT(device_id,interface_name) DO UPDATE SET ' +
         "description=CASE WHEN excluded.description<>'' THEN excluded.description ELSE switch_interfaces.description END, " +
-        'admin_status=excluded.admin_status, oper_status=excluded.oper_status, ' +
+        'admin_status=excluded.admin_status, oper_status=excluded.oper_status, vlan_id=excluded.vlan_id, ' +
         'speed_mbps=COALESCE(excluded.speed_mbps,switch_interfaces.speed_mbps), ' +
         "observation_source='snmp', updated_at=excluded.updated_at",
       );
@@ -368,15 +392,16 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
       );
       const persist = this.db.connection.transaction(() => {
         for (const entry of interfaces) {
-          const digits = entry.interfaceName.match(/(\d+)\s*$/);
+          const interfaceName = canonicalCiscoInterfaceName(entry.interfaceName).slice(0, 120);
+          const digits = interfaceName.match(/(\d+)\s*$/);
           const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
           const databaseOperStatus = entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
           upsert.run(
-            randomUUID(), deviceId, entry.interfaceName.slice(0, 120), portIndex,
-            entry.description.slice(0, 240), entry.adminStatus, databaseOperStatus, entry.speedMbps, capturedAt,
+            randomUUID(), deviceId, interfaceName, portIndex,
+            entry.description.slice(0, 240), entry.adminStatus, databaseOperStatus, entry.vlanId, entry.speedMbps, capturedAt,
           );
           snapshot.run(
-            randomUUID(), deviceId, entry.interfaceName, capturedAt,
+            randomUUID(), deviceId, interfaceName, capturedAt,
             sqliteCounter(entry.rxBytes), sqliteCounter(entry.txBytes),
             sqliteCounter(entry.rxPackets), sqliteCounter(entry.txPackets),
             sqliteCounter(entry.rxErrors), sqliteCounter(entry.txErrors),
