@@ -1,11 +1,10 @@
 'use strict';
 /**
- * Switch ports: the manual rows, and the one place a device's ports come from now.
+ * Switch ports: operator-maintained rows stay separate from live switch observations.
  *
- * SNMP was removed on request ("if it is not needed at all, remove it"): the port table is
- * read by the console in the session the operator already logged in, so this suite covers the
- * rows an operator types, the removal of the SNMP discovery, and the address table that used
- * to be read over SNMP.
+ * Full Cisco IOS-XE inventory is collected through Switch Manager → Read device.
+ * SNMP monitoring is a separate, read-only source for interface status and counters.
+ * The legacy port-discovery route is retained only to explain the current workflows.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -99,21 +98,17 @@ test('ports are refused for a device that is not a switch', () => {
 });
 
 /**
- * The SNMP discovery is gone, and says where the ports come from instead.
- *
- * Reported: *if SNMP is not needed at all, remove it.* The port table already comes from the
- * switch's own CLI in the terminal session — the same session the operator logs in by hand —
- * so the button that needed a community string, an agent and UDP/161 was a second way to learn
- * the same thing that could only fail. A failure leaves every row untouched.
+ * The legacy route explains the current separation between CLI inventory and SNMP observations.
+ * It must not mutate operator-maintained port rows.
  */
-test('the SNMP port discovery is refused with the reason, and changes nothing', async () => {
+test('legacy port discovery explains the CLI and SNMP workflows, and changes nothing', async () => {
   const { db, cleanup } = freshDatabase();
   try {
     const { SwitchPortsService } = require('../backend-dist/switch-tables/switch-ports.service');
     const service = new SwitchPortsService(db);
     const deviceId = seedSwitch(db);
     service.create(deviceId, { portNumber: 1, name: 'keep me' }, ACTOR);
-    await assert.rejects(() => service.discover(deviceId), /Read switch/);
+    await assert.rejects(() => service.discover(deviceId), /Read device.*Read SNMP/);
     assert.equal(service.list(deviceId).length, 1);
     assert.equal(service.list(deviceId)[0].name, 'keep me');
   } finally {
