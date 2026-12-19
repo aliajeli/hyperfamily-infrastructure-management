@@ -98,7 +98,7 @@ export function PortComparisonDialog({ open, deviceId, onClose }: Props) {
                   <TR>
                     <TH>Port</TH>
                     <TH>Manual status / VLAN</TH>
-                    <TH>SNMP status / VLAN</TH>
+                    <TH>SNMP status / PVID</TH>
                     <TH>Comparison</TH>
                   </TR>
                 </THead>

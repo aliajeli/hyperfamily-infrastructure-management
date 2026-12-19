@@ -367,8 +367,8 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
       let bridgePortTable: Record<string, SnmpTableRow> = {};
       let pvidTable: Record<string, SnmpTableRow> = {};
       try {
-        bridgePortTable = await getTable(session, '1.3.6.1.2.1.17.1.4.1');
-        pvidTable = await getTable(session, '1.3.6.1.2.1.17.7.1.4.5.1');
+        bridgePortTable = await getTable(session, '1.3.6.1.2.1.17.1.4');
+        pvidTable = await getTable(session, '1.3.6.1.2.1.17.7.1.4.5');
       } catch {
         // Keep IF-MIB counters even when BRIDGE/Q-BRIDGE-MIB is unavailable.
         bridgePortTable = {};
