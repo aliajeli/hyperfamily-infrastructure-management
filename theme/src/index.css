@@ -289,3 +289,60 @@
     scroll-behavior: auto !important;
   }
 }
+
+
+/* Compact dashboard layout for short desktop viewports. */
+@media (min-width: 1024px) and (max-height: 820px) {
+  #root main.dashboard-page {
+    padding: 0.875rem 1rem !important;
+  }
+  #root main.dashboard-page .dashboard-layout {
+    gap: 0.5rem !important;
+  }
+  #root main.dashboard-page .dashboard-toolbar {
+    gap: 0.375rem !important;
+  }
+  #root main.dashboard-page .dashboard-stats {
+    gap: 0.5rem !important;
+  }
+  #root main.dashboard-page .dashboard-stat {
+    min-height: 5.25rem !important;
+  }
+  #root main.dashboard-page .dashboard-stat-content {
+    gap: 0.375rem !important;
+    padding: 0.625rem !important;
+  }
+  #root main.dashboard-page .dashboard-stat-content .text-2xl {
+    font-size: 1.375rem !important;
+    line-height: 1 !important;
+  }
+  #root main.dashboard-page .dashboard-panels {
+    gap: 0.5rem !important;
+  }
+  #root main.dashboard-page .dashboard-panel-header {
+    padding: 0.5rem 0.75rem 0.25rem !important;
+  }
+  #root main.dashboard-page .dashboard-panel-content {
+    padding: 0.375rem 0.75rem 0.625rem !important;
+  }
+  #root main.dashboard-page .dashboard-panel-content > * + * {
+    margin-top: 0.5rem !important;
+  }
+  #root main.dashboard-page .dashboard-branch-grid {
+    gap: 0.375rem !important;
+  }
+  #root main.dashboard-page .dashboard-branch-card {
+    gap: 0.375rem !important;
+    padding: 0.5rem !important;
+  }
+  #root main.dashboard-page .dashboard-branch-card .mt-auto {
+    height: 1rem !important;
+  }
+}
+
+/* Keep compact touch layouts comfortable without adding horizontal overflow. */
+@media (max-width: 640px) {
+  #root main {
+    padding: 0.75rem !important;
+  }
+}
