@@ -465,7 +465,10 @@ function Faceplate({
 
       {/* The chassis: one dark surface, the ports sitting in it. */}
       <div
-        className="relative overflow-x-auto overflow-y-hidden rounded-lg border border-border/80 bg-[linear-gradient(180deg,var(--secondary),color-mix(in_srgb,var(--secondary)_70%,var(--background)))] px-2 py-2 shadow-inner"
+        role="region"
+        aria-label={`Port faceplate for ${group.label}; scroll horizontally to inspect all ports`}
+        tabIndex={0}
+        className="relative overflow-x-auto overflow-y-hidden rounded-lg border border-border/80 bg-[linear-gradient(180deg,var(--secondary),color-mix(in_srgb,var(--secondary)_70%,var(--background)))] px-2 py-2 shadow-inner focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
         style={{ ['--port-count' as string]: String(columns) }}
       >
         {/* The ventilation / label strip along the top of a real chassis: decoration, but
@@ -1006,7 +1009,8 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
             <button
               type="button"
               aria-expanded={isOpen}
-              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/40"
+              aria-controls={`port-group-${group.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+              className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-primary"
               onClick={() => setOpenKey(isOpen ? null : group.key)}
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -1028,7 +1032,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
             </button>
 
             {isOpen && (
-              <div className="flex flex-col gap-3 border-t border-border/70 px-3 pb-3 pt-2.5">
+              <div id={`port-group-${group.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`} className="flex flex-col gap-3 border-t border-border/70 px-3 pb-3 pt-2.5">
                 {/* The object first: where the cable is. */}
                 <Faceplate
                   group={group}
@@ -1055,7 +1059,12 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
                       No port in this group matches the filters.
                     </p>
                   ) : (
-                    <div className="max-w-full overflow-x-auto">
+                    <div
+                      className="max-w-full overflow-x-auto rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                      role="region"
+                      aria-label={`Port inspection table for ${group.label}; scroll horizontally to view all columns`}
+                      tabIndex={0}
+                    >
                       <div role="table" aria-label={`Ports of ${group.label}`} className="flex min-w-[700px] flex-col">
                         <InspectionHeader />
                         <div className="flex flex-col gap-0.5">
