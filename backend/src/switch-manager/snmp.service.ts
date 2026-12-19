@@ -390,12 +390,35 @@ export class SwitchSnmpService implements OnModuleInit, OnModuleDestroy {
         'INSERT INTO interface_snapshots (id,device_id,interface_name,captured_at,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,rx_discards,tx_discards,oper_status) ' +
         'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
       );
+      const snmpObservationInsert = this.db.connection.prepare(
+        'INSERT INTO switch_snmp_interfaces ' +
+        '(device_id,interface_name,if_index,port_index,description,admin_status,oper_status,pvid,speed_mbps,captured_at) ' +
+        'VALUES (?,?,?,?,?,?,?,?,?,?)',
+      );
+      const clearSnmpObservations = this.db.connection.prepare(
+        'DELETE FROM switch_snmp_interfaces WHERE device_id = ?',
+      );
       const persist = this.db.connection.transaction(() => {
+        // Replace the latest SNMP snapshot atomically. CLI probes use a separate table
+        // and can never erase this observation set.
+        clearSnmpObservations.run(deviceId);
         for (const entry of interfaces) {
           const interfaceName = canonicalCiscoInterfaceName(entry.interfaceName).slice(0, 120);
           const digits = interfaceName.match(/(\d+)\s*$/);
           const portIndex = digits ? Number(digits[1]) : entry.ifIndex;
           const databaseOperStatus = entry.operStatus === 'up' ? 'up' : entry.operStatus === 'down' ? 'down' : 'unknown';
+          snmpObservationInsert.run(
+            deviceId,
+            interfaceName,
+            entry.ifIndex,
+            portIndex,
+            entry.description.slice(0, 240),
+            entry.adminStatus,
+            databaseOperStatus,
+            entry.vlanId,
+            entry.speedMbps,
+            capturedAt,
+          );
           upsert.run(
             randomUUID(), deviceId, interfaceName, portIndex,
             entry.description.slice(0, 240), entry.adminStatus, databaseOperStatus, entry.vlanId, entry.speedMbps, capturedAt,

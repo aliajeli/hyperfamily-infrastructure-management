@@ -2599,14 +2599,14 @@ export class SwitchManagerService {
       details: string;
     }[];
     const observedRows = this.db.connection.prepare(
-      "SELECT interface_name, port_index, admin_status, oper_status, vlan_id, observation_source, updated_at FROM switch_interfaces WHERE device_id = ? AND observation_source = 'snmp' ORDER BY port_index, interface_name",
+      'SELECT interface_name, port_index, admin_status, oper_status, pvid AS vlan_id, captured_at AS updated_at ' +
+      'FROM switch_snmp_interfaces WHERE device_id = ? ORDER BY port_index, interface_name',
     ).all(deviceId) as {
       interface_name: string;
       port_index: number;
       admin_status: string;
       oper_status: string;
       vlan_id: number | null;
-      observation_source: 'snmp';
       updated_at: string;
     }[];
     const ready = observedRows.length > 0;

@@ -800,12 +800,21 @@ test.describe('probe', () => {
     assert.equal(before.port_number, 2);
 
     db.connection.prepare(
-      "UPDATE switch_interfaces SET observation_source = 'cli' WHERE device_id = ?",
+      'DELETE FROM switch_snmp_interfaces WHERE device_id = ?',
     ).run(switchId);
     assert.equal(service.compareManualWithSnmp(switchId).ready, false);
 
     db.connection.prepare(
-      "UPDATE switch_interfaces SET observation_source = 'snmp' WHERE device_id = ?",
+      'INSERT INTO switch_snmp_interfaces ' +
+      '(device_id,interface_name,if_index,port_index,description,admin_status,oper_status,pvid,speed_mbps,captured_at) ' +
+      'SELECT device_id,interface_name,port_index,port_index,description,admin_status,oper_status,vlan_id,speed_mbps,? ' +
+      'FROM switch_interfaces WHERE device_id = ?',
+    ).run('2026-12-19T00:00:00.000Z', switchId);
+
+    // A later CLI probe updates the primary interface table, but must not remove
+    // the separately stored SNMP snapshot used by this comparison.
+    db.connection.prepare(
+      "UPDATE switch_interfaces SET observation_source = 'cli' WHERE device_id = ?",
     ).run(switchId);
     db.connection.prepare(
       "UPDATE device_ports SET status = 'down', vlan_id = 99 WHERE device_id = ? AND port_number = 2 AND source = 'manual'",
@@ -832,6 +841,9 @@ test.describe('probe', () => {
     db.connection.prepare(
       'UPDATE device_ports SET status = ?, vlan_id = ? WHERE device_id = ? AND port_number = ? AND source = ?',
     ).run(before.status, before.vlan_id, switchId, before.port_number, 'manual');
+    db.connection.prepare(
+      'DELETE FROM switch_snmp_interfaces WHERE device_id = ?',
+    ).run(switchId);
     db.connection.prepare(
       "UPDATE switch_interfaces SET observation_source = 'cli' WHERE device_id = ?",
     ).run(switchId);
