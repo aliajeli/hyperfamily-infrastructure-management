@@ -912,7 +912,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {(vlanEmphasis !== null || stateEmphasis !== null || query) && (
             <button
               type="button"
@@ -934,7 +934,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Port, VLAN, address or description"
               aria-label="Find a port, VLAN, address or description"
-              className="h-7 w-56 rounded-md border border-border bg-card pl-7 pr-2 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none focus:ring-1 focus:ring-primary/40"
+              className="h-7 w-56 max-w-full rounded-md border border-border bg-card pl-7 pr-2 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none focus:ring-1 focus:ring-primary/40"
             />
           </label>
         </div>
@@ -1055,9 +1055,10 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
                       No port in this group matches the filters.
                     </p>
                   ) : (
-                    <div role="table" aria-label={`Ports of ${group.label}`} className="flex flex-col">
-                      <InspectionHeader />
-                      <div className="flex flex-col gap-0.5">
+                    <div className="max-w-full overflow-x-auto">
+                      <div role="table" aria-label={`Ports of ${group.label}`} className="flex min-w-[700px] flex-col">
+                        <InspectionHeader />
+                        <div className="flex flex-col gap-0.5">
                         {shown.map((entry) => (
                           <InspectionRow
                             key={entry.id}
@@ -1071,6 +1072,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
                             onHover={setHovered}
                           />
                         ))}
+                        </div>
                       </div>
                     </div>
                   )}
