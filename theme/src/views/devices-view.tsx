@@ -30,17 +30,17 @@ export function DevicesView() {
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="w-full sm:w-56 pl-8" />
+          <Input aria-label="Search devices" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="w-full sm:w-56 pl-8" />
         </div>
         <Select value={branch} onValueChange={setBranch}>
-          <SelectTrigger className="w-full sm:w-44"><SelectValue placeholder="Branch" /></SelectTrigger>
+          <SelectTrigger aria-label="Filter devices by branch" className="w-full sm:w-44"><SelectValue placeholder="Branch" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All branches</SelectItem>
             {branches.map((item) => <SelectItem key={item.id} value={item.name}>{item.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={status} onValueChange={setStatus}>
-          <SelectTrigger className="w-full sm:w-36"><SelectValue placeholder="Status" /></SelectTrigger>
+          <SelectTrigger aria-label="Filter devices by status" className="w-full sm:w-36"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
             {['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
           </SelectContent>
@@ -57,7 +57,7 @@ export function DevicesView() {
           <Badge variant="secondary">{filtered.filter((device) => device.ip).length} monitorable</Badge>
         </CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
-          <div className="w-full overflow-x-auto">
+          <div className="w-full overflow-x-auto" role="region" aria-label="Device inventory table" tabIndex={0}>
           <Table>
             <THead>
               <TR><TH>Device</TH><TH>Type</TH><TH>Branch</TH><TH>Management IP</TH><TH>Status</TH><TH>Last checked</TH><TH className="text-right">Actions</TH></TR>
@@ -71,7 +71,7 @@ export function DevicesView() {
                   <TD><code className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{device.ip || '—'}</code></TD>
                   <TD><Badge variant={statusVariant(device.status)}>{device.status}</Badge></TD>
                   <TD className="text-[10px] text-muted-foreground">
-                    {device.lastChecked ? new Date(device.lastChecked).toLocaleTimeString() : 'never'}
+                    {device.lastChecked ? <time dateTime={device.lastChecked} title={new Date(device.lastChecked).toLocaleString()}>{new Date(device.lastChecked).toLocaleString()}</time> : 'never'}
                   </TD>
                   <TD className="text-right">
                     <div className="flex justify-end gap-1">
@@ -83,7 +83,7 @@ export function DevicesView() {
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
                       )}
                       <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'DeviceEditor', deviceId: device.id })}>Edit</Button>
-                      <Button variant="ghost" size="xs" className="text-error" onClick={() => void deleteDevice(device)}><IconTrash className="size-3.5" /></Button>
+                      <Button variant="ghost" size="xs" className="text-error" aria-label={`Delete ${device.name}`} title={`Delete ${device.name}`} onClick={() => void deleteDevice(device)}><IconTrash className="size-3.5" /></Button>
                     </div>
                   </TD>
                 </TR>
