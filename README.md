@@ -130,7 +130,7 @@ A device of type **Switch** is managed through Switch Manager after it is regist
 
 The operator-maintained device_ports inventory remains separate from the observed switch_interfaces table. A refresh updates the live view of the switch and does not replace the operator's manual patch-panel notes.
 
-The Switch details **Statistics** tab includes an SNMP workspace:
+The Switch details **Statistics** tab includes an SNMP workspace. The Port Map also provides a read-only comparison dialog for manual status/VLAN notes against the latest SNMP observation; differences are displayed for review and never overwrite manual inventory:
 
 - **Preferred:** SNMPv3 authPriv with SHA authentication and AES privacy. Authentication and privacy secrets are encrypted at rest and are never returned by the API.
 - **Compatibility:** SNMPv2c read community is supported for older switch configurations. The UI warns that its community is unencrypted on the network; use SNMPv3 where available.

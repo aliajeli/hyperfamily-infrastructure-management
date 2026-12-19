@@ -502,6 +502,7 @@ export type ManagedInterface = {
   neighborPlatform: string;
   neighborAddress: string;
   neighborProtocol: string;
+  observationSource: 'unknown' | 'cli' | 'snmp';
   updatedAt: string;
   manual: { port_number: number; name: string; ip_address: string; details: string } | null;
   /**
@@ -521,6 +522,26 @@ export type ManagedInterface = {
     label: string;
     lastSeenAt: string;
   }[];
+};
+
+export type PortComparisonItem = {
+  portNumber: number;
+  interfaceName: string;
+  manual: { name: string; status: string; vlanId: number | null; ipAddress: string; details: string } | null;
+  observed: { adminStatus: string; operStatus: string; vlanId: number | null; source: 'snmp'; updatedAt: string } | null;
+  differences: ('status' | 'vlan' | 'missing-snmp' | 'missing-manual' | 'ambiguous')[];
+};
+
+export type PortComparison = {
+  deviceId: string;
+  ready: boolean;
+  message: string;
+  manualCount: number;
+  observedCount: number;
+  matchedCount: number;
+  discrepancyCount: number;
+  checkedAt: string;
+  items: PortComparisonItem[];
 };
 
 export type ManagedVlan = {
@@ -1050,6 +1071,8 @@ export const api = {
       ),
     interfaces: (deviceId: string) =>
       request<ManagedInterface[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/interfaces`),
+    portComparison: (deviceId: string) =>
+      request<PortComparison>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/port-comparison`),
     vlans: (deviceId: string) =>
       request<ManagedVlan[]>(`/api/v1/switch-manager/switches/${encodeURIComponent(deviceId)}/vlans`),
     /**

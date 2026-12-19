@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.12 — Manual vs SNMP port reconciliation
+
+- Record whether the latest interface observation came from the Cisco CLI or SNMP.
+- Add a read-only comparison between manually documented port status/VLAN values and the latest SNMP observations.
+- Display matched ports, status/VLAN mismatches, ports missing from either inventory and ambiguous port-number matches. The comparison never modifies manual data.
+
 ## 1.1.11 — Port enrichment persistence and validation
 
 - Corrected the interface upsert so optional PoE observations are only replaced when the switch successfully answers the PoE command; unsupported commands no longer overwrite the last known PoE state.

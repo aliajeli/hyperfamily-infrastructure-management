@@ -59,6 +59,7 @@ import { ConnectionDialog, type ConnectionInput } from './switch-details/connect
 import { SwitchTerminalSidebar } from './switch-details/switch-terminal-sidebar';
 import { OperationDialog } from './switch-details/operation-dialog';
 import { PortDetailsDialog } from './switch-details/port-details';
+import { PortComparisonDialog } from './switch-details/port-comparison-dialog';
 import { VlanDialog, type VlanDialogMode } from './switch-details/vlan-dialog';
 
 /**
@@ -176,6 +177,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
   const [selection, setSelection] = useState<Selection>(clearSelection());
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
+  const [portComparisonOpen, setPortComparisonOpen] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   /** The port the open context menu was raised on, so "View details" names it. */
   const [menuSelection, setMenuSelection] = useState<string | null>(null);
@@ -839,6 +841,9 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
                   screen the read is for, and it used to live on a card in Switch Manager, one page
                   away from the ports it fills.
                 */}
+                <Button size="xs" variant="outline" onClick={() => setPortComparisonOpen(true)} disabled={!interfaces.length}>
+                  <IconAlertTriangle className="size-3.5" /> Compare manual vs SNMP
+                </Button>
                 <Button size="xs" onClick={() => openRead()}>
                   {busy === 'probe' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconRefresh className="size-3.5" />}
                   Read device
@@ -1025,6 +1030,12 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
 
       {/* View details, as a pop-up: opened from the socket double-click, the port
           list, or the right-click menu while the details panel is gone. */}
+      <PortComparisonDialog
+        open={portComparisonOpen}
+        deviceId={deviceId}
+        onClose={() => setPortComparisonOpen(false)}
+      />
+
       <PortDetailsDialog
         open={Boolean(detailsFor)}
         deviceId={deviceId}
