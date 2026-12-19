@@ -119,6 +119,7 @@ export function Header({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
   const hits = useQuickSearch(query);
 
@@ -158,6 +159,19 @@ export function Header({
       </div>
 
       <div className="ml-auto flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="iconSm"
+          className="sm:hidden"
+          aria-label={mobileSearchOpen ? 'Close search' : 'Open search'}
+          aria-expanded={mobileSearchOpen}
+          onClick={() => {
+            setMobileSearchOpen((value) => !value);
+            setOpen(false);
+          }}
+        >
+          {mobileSearchOpen ? <IconX className="size-4" /> : <IconSearch className="size-4" />}
+        </Button>
         <div ref={searchRef} className="relative hidden md:block">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -238,6 +252,66 @@ export function Header({
           )}
         </div>
 
+        {mobileSearchOpen && (
+          <div className="absolute left-3 right-3 top-[calc(100%+6px)] z-40 rounded-lg border border-border bg-popover p-2 shadow-xl sm:hidden">
+            <div className="relative">
+              <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                autoFocus
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setOpen(true);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    setMobileSearchOpen(false);
+                    setOpen(false);
+                  } else if (event.key === 'ArrowDown' && hits.length > 0) {
+                    event.preventDefault();
+                    setOpen(true);
+                    setActive((index) => Math.min(index + 1, hits.length - 1));
+                  } else if (event.key === 'ArrowUp' && hits.length > 0) {
+                    event.preventDefault();
+                    setActive((index) => Math.max(index - 1, 0));
+                  } else if (event.key === 'Enter' && open && hits[active]) {
+                    event.preventDefault();
+                    pick(hits[active]);
+                    setMobileSearchOpen(false);
+                  }
+                }}
+                placeholder="Search branches, devices…"
+                aria-label="Search branches and devices"
+                className="h-10 pl-8 text-sm"
+              />
+            </div>
+            {query.trim().length > 0 && (
+              <div className="mt-2 max-h-[min(50vh,320px)] overflow-y-auto rounded-md border border-border" role="listbox" aria-label="Search results">
+                {hits.length === 0 ? (
+                  <p className="px-3 py-3 text-xs text-muted-foreground">No branches or devices match “{query.trim()}”.</p>
+                ) : hits.map((hit, index) => (
+                  <button
+                    key={hit.key}
+                    type="button"
+                    role="option"
+                    aria-selected={index === active}
+                    onClick={() => {
+                      pick(hit);
+                      setMobileSearchOpen(false);
+                    }}
+                    className={cn(
+                      'flex min-h-11 w-full flex-col items-start justify-center gap-0.5 border-b border-border/60 px-3 py-2 text-left last:border-0',
+                      index === active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
+                    )}
+                  >
+                    <span className="w-full truncate text-xs font-semibold">{hit.label}</span>
+                    <span className="w-full truncate text-[10px] text-muted-foreground">{hit.sub}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {service.state === 'online' ? (
           <Badge variant="success" className="hidden items-center gap-1.5 md:inline-flex" title={`Application version ${service.version}`}>
             <span className="size-1.5 rounded-full bg-success" />
