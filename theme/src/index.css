@@ -262,7 +262,7 @@
   /* Darker semantic text colours preserve WCAG AA contrast on light surfaces. */
   --success: #137a50; --warning: #8a5700; --error: #c8191e; --info: #21649a;
   --popover: #ffffff; --popover-foreground: #58595b; --primary: #087c87; --primary-foreground: #ffffff;
-  --secondary: #eef2f3; --secondary-foreground: #4b5558; --muted: #eef2f3; --muted-foreground: #72797c;
+  --secondary: #eef2f3; --secondary-foreground: #4b5558; --muted: #eef2f3; --muted-foreground: #686f73;
   --accent: #e3f5f6; --accent-foreground: #087c87; --border: #e0e0e0; --input: #f1f3f4; --ring: #00a5b580;
   --sidebar: #ffffff; --sidebar-foreground: #58595b; --sidebar-accent: #e3f5f6; --sidebar-accent-foreground: #087c87; --sidebar-border: #e0e0e0;
   --chart-1: #00a5b5; --chart-2: #c8191e; --chart-3: #4f8d72;
