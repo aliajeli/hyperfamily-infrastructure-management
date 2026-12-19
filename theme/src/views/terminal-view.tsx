@@ -9,6 +9,7 @@ import {
   IconLoader2,
   IconPencil,
   IconPlus,
+  IconSearch,
   IconServer,
   IconTerminal2,
   IconTrash,
@@ -243,6 +244,7 @@ export function TerminalView() {
         <button
           type="button"
           onClick={() => setShowHome(true)}
+          aria-current={showHome ? 'page' : undefined}
           className={cn(
             'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
             showHome
@@ -270,13 +272,19 @@ export function TerminalView() {
               <IconCircleDot
                 className={cn('size-3 shrink-0', session.status === 'open' ? 'text-success' : 'text-warning')}
               />
-              <button type="button" className="max-w-[180px] truncate" onClick={() => revealTab(tab.paneId)}>
+              <button
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                aria-label={`Switch to terminal session ${session.title}`}
+                className="max-w-[180px] truncate"
+                onClick={() => revealTab(tab.paneId)}
+              >
                 {session.title}
               </button>
               <button
                 type="button"
                 aria-label={`Close ${session.title}`}
-                className="rounded p-0.5 opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
+                className="grid size-7 place-items-center rounded opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
                 onClick={() => void terminal.closeSession(session.id)}
               >
                 <IconX className="size-3" />
@@ -383,7 +391,8 @@ export function TerminalView() {
               type="button"
               onClick={() => setDrawerOpen((value) => !value)}
               title={drawerOpen ? 'Hide snippets' : 'Show snippets'}
-              className="flex items-center gap-1 self-start rounded px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-expanded={drawerOpen}
+              className="flex min-h-9 items-center gap-1 self-start rounded px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <IconBookmark className="size-3.5 text-primary" />
               {drawerOpen && <span>Snippets</span>}
@@ -491,6 +500,22 @@ function WorkspaceTab({
 }) {
   const reachable = groups.reduce((count, group) => count + group.switches.filter((entry) => entry.hasCredentials).length, 0);
   const [vendor, setVendor] = useState<{ id: string; label: string } | null>(null);
+  const [switchQuery, setSwitchQuery] = useState('');
+  const visibleGroups = useMemo(() => {
+    const needle = switchQuery.trim().toLowerCase();
+    if (!needle) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        switches: group.switches.filter((entry) =>
+          [entry.name, entry.ipAddress, entry.model, entry.vendorLabel, group.branchName]
+            .join(' ')
+            .toLowerCase()
+            .includes(needle),
+        ),
+      }))
+      .filter((group) => group.switches.length > 0);
+  }, [groups, switchQuery]);
   useEffect(() => {
     void api.switchManager.vendor().then(setVendor).catch(() => setVendor(null));
   }, []);
@@ -561,7 +586,7 @@ function WorkspaceTab({
               </span>
             </div>
             {error && (
-              <p className="flex items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">
+              <p role="alert" className="flex items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">
                 <IconAlertTriangle className="mt-0.5 size-3 shrink-0" /> {error}
               </p>
             )}
@@ -587,12 +612,27 @@ function WorkspaceTab({
             <IconServer className="size-3.5 text-cyan-400" /> Open a switch
           </p>
 
+          {!loading && groups.length > 0 && (
+            <label className="relative block max-w-md">
+              <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="search"
+                value={switchQuery}
+                onChange={(event) => setSwitchQuery(event.target.value)}
+                placeholder="Filter switches by name, branch, IP or model…"
+                aria-label="Filter terminal switch list"
+                className="h-9 w-full rounded-md border border-white/10 bg-white/5 pl-7 pr-3 font-mono text-[10px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/50 focus:ring-2 focus:ring-cyan-400/20"
+              />
+            </label>
+          )}
           {loading ? (
             <p className="font-mono text-[10.5px] text-slate-500">Loading switches…</p>
           ) : groups.length === 0 ? (
             <p className="font-mono text-[10.5px] text-slate-500">No switch is registered yet. Register one in the device inventory first.</p>
           ) : (
-            groups.map((group) => (
+            visibleGroups.length === 0 ? (
+              <p className="font-mono text-[10.5px] text-slate-500">No switches match this filter.</p>
+            ) : visibleGroups.map((group) => (
               <div key={group.branchId} className="flex flex-col gap-1">
                 <p className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">{group.branchName}</p>
                 <div className="grid gap-1 sm:grid-cols-2 xl:grid-cols-3">
