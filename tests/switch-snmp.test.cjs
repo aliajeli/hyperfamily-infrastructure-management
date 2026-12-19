@@ -294,6 +294,43 @@ test.describe('SNMP persistence and CLI coexistence', () => {
     assert.equal(macSummary.macsByInterface['Gi1/0/2'][0].mac, '00:1b:2f:3a:4c:5d');
     assert.equal(switchService.listMacEntries(switchId)[0].interfaceName, 'Gi1/0/2');
 
+    // A later poll must update the visible SNMP-only status and clear an old PVID when
+    // the latest agent response no longer reports it. It must not update the CLI port.
+    persistSnmpInterfaceSnapshot(db, switchId, [
+      {
+        ifIndex: 3,
+        interfaceName: 'GigabitEthernet1/0/3',
+        description: 'SNMP-only port',
+        vlanId: null,
+        speedMbps: 1000,
+        adminStatus: 'up',
+        operStatus: 'down',
+        rxBytes: 2400,
+        txBytes: 3600,
+        rxPackets: 24,
+        txPackets: 36,
+        rxErrors: 0,
+        txErrors: 0,
+        rxDiscards: 0,
+        txDiscards: 0,
+      },
+    ], '2026-12-19T10:06:00.000Z');
+    const refreshedSnmpPort = switchService.listInterfaces(switchId).find((entry) => entry.interfaceName === 'Gi1/0/3');
+    assert.equal(refreshedSnmpPort.operStatus, 'down');
+    assert.equal(refreshedSnmpPort.vlanId, null);
+    assert.equal(
+      db.connection.prepare('SELECT vlan_id FROM switch_interfaces WHERE device_id = ? AND interface_name = ?')
+        .get(switchId, 'Gi1/0/3').vlan_id,
+      30,
+      'the primary SNMP-only seed row remains untouched; the latest observation is overlaid at read time',
+    );
+    assert.equal(
+      db.connection.prepare('SELECT vlan_id FROM switch_interfaces WHERE device_id = ? AND interface_name = ?')
+        .get(switchId, 'Gi1/0/2').vlan_id,
+      20,
+      'new SNMP observations must not change CLI VLAN assignments',
+    );
+
     assert.equal(
       db.connection.prepare('SELECT COUNT(*) AS count FROM switch_mac_entries WHERE device_id = ?').get(switchId).count,
       1,
@@ -306,7 +343,7 @@ test.describe('SNMP persistence and CLI coexistence', () => {
     );
     assert.equal(
       db.connection.prepare('SELECT COUNT(*) AS count FROM switch_snmp_interfaces WHERE device_id = ?').get(switchId).count,
-      2,
+      1,
     );
   });
 });
