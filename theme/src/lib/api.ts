@@ -963,6 +963,8 @@ const STATUS: Record<string, Status> = {
 
 export const deviceTypeOptions = Object.values(DEVICE_TYPES);
 export const apiDeviceType = (label: string) => label.toLowerCase().replace(/\s+/g, '_');
+/** Readable label for a stored type key: 'switch' -> 'Switch', unknown keys pass through. */
+export const deviceTypeLabel = (type: string): string => DEVICE_TYPES[type] ?? type;
 
 const mapBranch = (row: Row): Branch => ({
   id: text(row.id),

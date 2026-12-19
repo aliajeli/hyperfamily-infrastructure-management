@@ -20,6 +20,8 @@ export function BranchesView() {
       online: branchDevices.filter((device) => device.status === 'Online').length,
       // Unknown means "never measured", so it is not counted as attention.
       attention: branchDevices.filter((device) => isAttention(device.status)).length,
+      // A branch where nothing has ever been measured must not read as healthy.
+      measured: branchDevices.filter((device) => device.status !== 'Unknown').length,
     };
   }).filter((row) => (row.name + row.warehouseId + row.manager).toLowerCase().includes(query.toLowerCase())), [branches, devices, query]);
 
@@ -66,8 +68,16 @@ export function BranchesView() {
                   <TD className="text-xs">{row.manager || '—'}</TD>
                   <TD className="text-xs">{row.devices}</TD>
                   <TD>
-                    <Badge variant={row.attention === 0 ? 'success' : 'warning'}>
-                      {row.attention === 0 ? 'healthy' : `${row.attention} need review`}
+                    <Badge
+                      variant={row.attention > 0 ? 'warning' : row.devices > 0 && row.measured === 0 ? 'secondary' : row.devices === 0 ? 'secondary' : 'success'}
+                    >
+                      {row.attention > 0
+                        ? `${row.attention} need review`
+                        : row.devices === 0
+                          ? 'no devices'
+                          : row.measured === 0
+                            ? 'not measured yet'
+                            : 'healthy'}
                     </Badge>
                   </TD>
                   <TD className="text-right">

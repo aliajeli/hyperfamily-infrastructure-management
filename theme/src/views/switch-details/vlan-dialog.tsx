@@ -78,7 +78,7 @@ export function VlanDialog({ open, deviceId, mode, onClose, onFinished }: Props)
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="w-[min(94vw,640px)]">
         <DialogHeader>
           <DialogTitle className="text-sm">{title}</DialogTitle>
           <DialogDescription className="text-[11px]">

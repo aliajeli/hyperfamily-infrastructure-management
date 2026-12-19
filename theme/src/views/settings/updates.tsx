@@ -301,7 +301,7 @@ export function UpdatesSettings() {
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-1.5">
-              <IconCloudDownload className="size-4 text-cyan-300" /> Software updates
+              <IconCloudDownload className="size-4 text-primary" /> Software updates
             </CardTitle>
             <CardDescription>
               Updates are downloaded from GitHub Releases, verified with SHA-256 and applied by a detached Windows task.
@@ -456,7 +456,7 @@ export function UpdatesSettings() {
         </CardContent>
       </Card>
 
-      <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
+      <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
         <p className="flex items-center gap-1.5 font-semibold"><IconRocket className="size-3.5" /> How an install proceeds</p>
         <p className="mt-1">
           The running service cannot replace its own files. It registers a one-shot Windows task that runs as SYSTEM,

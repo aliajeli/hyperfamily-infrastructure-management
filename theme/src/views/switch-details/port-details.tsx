@@ -68,7 +68,7 @@ export function PortDetailsDialog({
         is wide and short instead of narrow and long, and the body scrolls instead of
         the page growing behind it.
       */}
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="w-[min(94vw,860px)]">
         <DialogHeader>
           <DialogTitle className="text-sm">Port details</DialogTitle>
           <DialogDescription className="text-[11px]">

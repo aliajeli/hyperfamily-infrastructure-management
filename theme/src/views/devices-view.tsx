@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
+import { deviceTypeLabel } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
@@ -64,7 +65,7 @@ export function DevicesView() {
               {filtered.slice(0, limit).map((device) => (
                 <TR key={device.id}>
                   <TD><span className="text-xs font-semibold">{device.name}</span></TD>
-                  <TD className="text-xs">{device.type}</TD>
+                  <TD className="text-xs">{deviceTypeLabel(device.type)}</TD>
                   <TD className="text-xs text-muted-foreground">{device.branch || '—'}</TD>
                   <TD><code className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{device.ip || '—'}</code></TD>
                   <TD><Badge variant={statusVariant(device.status)}>{device.status}</Badge></TD>
@@ -77,7 +78,7 @@ export function DevicesView() {
                         Reported: the separate ports page is gone; the ports live on the switch's
                         port map, which is where a read fills them in.
                       */}
-                      {device.type === 'Switch' && (
+                      {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
                       )}
                       <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'DeviceEditor', deviceId: device.id })}>Edit</Button>

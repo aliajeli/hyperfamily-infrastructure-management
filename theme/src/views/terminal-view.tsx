@@ -756,9 +756,25 @@ function SnippetEditor({
   onCancel: () => void;
   onSave: () => void;
 }) {
+  // Escape and a click on the dimmed backdrop dismiss the editor, the same
+  // contract the rest of the dialogs in the product keep.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Snippet">
-      <div className="w-[min(94vw,560px)] rounded-xl border border-border bg-card p-4 shadow-lg">
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Snippet"
+      onMouseDown={onCancel}
+    >
+      <div className="w-[min(94vw,560px)] rounded-xl border border-border bg-card p-4 shadow-lg" onMouseDown={(event) => event.stopPropagation()}>
         <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
           <IconBookmark className="size-4 text-primary" />
           {draft.id ? 'Edit snippet' : 'New snippet'}

@@ -15,7 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Chart } from '@/components/chart';
-import { api, type HistorySample } from '@/lib/api';
+import { api, deviceTypeLabel, type HistorySample } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -179,7 +179,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
                   <span className="grid size-7 place-items-center rounded-md bg-primary/15 text-primary"><IconDeviceDesktop className="size-4" /></span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-semibold">{device.name}</p>
-                    <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
+                    <p className="text-[10px] text-muted-foreground">{deviceTypeLabel(device.type)} · {device.ip || 'no IP'}</p>
                   </div>
                   <Badge variant={statusVariant(device.status)}>{device.status}</Badge>
                 </div>
@@ -197,7 +197,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
                 {history.slice().reverse().map((sample, index) => (
                   <div key={index} className="flex items-center justify-between rounded border border-border/60 px-2 py-1">
                     <span className="text-muted-foreground">{new Date(sample.checked_at).toLocaleString()}</span>
-                    <span className={cn('font-semibold', sample.latency_ms === null ? 'text-amber-300' : 'text-emerald-300')}>
+                    <span className={cn('font-semibold', sample.latency_ms === null ? 'text-warning' : 'text-success')}>
                       {sample.latency_ms === null ? 'no reply' : `${sample.latency_ms} ms`}
                     </span>
                   </div>
@@ -214,10 +214,10 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
             <CardContent className="grid gap-2 pt-3 sm:grid-cols-2">
               {contacts.map((device) => (
                 <div key={device.id} className="flex items-center gap-2 rounded-lg border border-border bg-secondary/30 p-2.5">
-                  <span className="grid size-7 place-items-center rounded-md bg-indigo-400/10 text-indigo-300"><IconNetwork className="size-4" /></span>
+                  <span className="grid size-7 place-items-center rounded-md bg-info/10 text-info"><IconNetwork className="size-4" /></span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-semibold">{device.name}</p>
-                    <p className="text-[10px] text-muted-foreground">{device.type} · {device.ip || 'no IP'}</p>
+                    <p className="text-[10px] text-muted-foreground">{deviceTypeLabel(device.type)} · {device.ip || 'no IP'}</p>
                   </div>
                   <Badge variant={statusVariant(device.status)}>{device.status}</Badge>
                 </div>

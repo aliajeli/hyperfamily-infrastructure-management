@@ -46,7 +46,7 @@ export function PortComparisonDialog({ open, deviceId, onClose }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-w-5xl">
+      <DialogContent className="w-[min(94vw,1100px)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <IconAlertTriangle className="size-4 text-primary" />
