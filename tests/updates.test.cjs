@@ -341,3 +341,79 @@ test('a finished installation is acknowledged once instead of trapping the page'
     assert.deepEqual(acknowledgeCompleted(unchanged), unchanged);
   }
 });
+
+test('the hourly automatic check asks the right channel and never clobbers an operation', () => {
+  const {
+    autoCheckTargetChannel,
+    autoCheckCanRecord,
+    autoCheckDue,
+    AUTO_CHECK_INTERVAL_MS,
+  } = require('../backend-dist/updates/updates.service');
+
+  // A fresh install has no recorded channel: the service follows the default
+  // the Updates page shows, which is the develop channel.
+  assert.equal(autoCheckTargetChannel(undefined), 'develop');
+  assert.equal(autoCheckTargetChannel({}), 'develop');
+  // The operator's recorded choice is honoured, including the console's alias.
+  assert.equal(autoCheckTargetChannel({ channel: 'beta' }), 'beta');
+  assert.equal(autoCheckTargetChannel({ channel: 'main' }), 'main');
+  // A corrupted status file must never silently move a production workstation
+  // to a prerelease channel; the unknown value is rejected.
+  assert.throws(() => autoCheckTargetChannel({ channel: 'nightly' }), /Channel must be/);
+
+  // Background checks may only own a resting status. Everything the operator
+  // started — a download, an install, the completed notice — stays untouched.
+  for (const state of ['idle', 'current', 'available']) {
+    assert.equal(autoCheckCanRecord({ state }), true, state + ' may be recorded');
+  }
+  for (const state of ['downloading', 'downloaded', 'installing', 'completed', 'error']) {
+    assert.equal(autoCheckCanRecord({ state }), false, state + ' must not be overwritten');
+  }
+
+  // Cadence: due when never run, due after an hour, not due before it.
+  const now = Date.parse('2026-12-19T12:00:00.000Z');
+  assert.equal(autoCheckDue(null, now), true);
+  assert.equal(autoCheckDue('not-a-date', now), true);
+  assert.equal(autoCheckDue(new Date(now - 60_000).toISOString(), now), false);
+  assert.equal(autoCheckDue(new Date(now - AUTO_CHECK_INTERVAL_MS).toISOString(), now), true);
+  assert.ok(AUTO_CHECK_INTERVAL_MS === 60 * 60 * 1000, 'the check runs hourly');
+});
+
+test('an automatic check records its timestamp without touching an offline error state', async () => {
+  const { mkdtempSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-autocheck-'));
+  const previousPath = process.env.HYPERFAMILY_DATABASE_PATH;
+  const previousDisable = process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK;
+  process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'hyperfamily-web.sqlite');
+  delete process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK;
+  try {
+    const { UpdatesService } = require('../backend-dist/updates/updates.service');
+    // A failed manual download must survive the background check: the operator
+    // needs the resume button, not a silent "update available" over it.
+    writeFileSync(join(directory, 'update-status.json'), JSON.stringify({
+      state: 'error', phase: 'download', message: 'The transfer stopped.',
+      updatedAt: new Date().toISOString(),
+    }));
+    const service = new UpdatesService();
+    // The check is stubbed offline so the assertion does not depend on GitHub
+    // being reachable from the machine that runs the suite.
+    service.check = async () => { throw new Error('offline'); };
+    await service.runAutoCheck();
+    const status = service.publicStatus();
+    assert.equal(status.state, 'error');
+    assert.equal(status.phase, 'download');
+    assert.equal(typeof status.lastAutoCheckAt, 'string');
+    assert.ok(Date.parse(status.lastAutoCheckAt) > 0);
+    service.onModuleDestroy();
+    const persisted = JSON.parse(readFileSync(join(directory, 'update-status.json'), 'utf8'));
+    assert.equal(persisted.state, 'error');
+  } finally {
+    if (previousPath === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
+    else process.env.HYPERFAMILY_DATABASE_PATH = previousPath;
+    if (previousDisable === undefined) delete process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK;
+    else process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK = previousDisable;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

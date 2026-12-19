@@ -340,6 +340,77 @@ export type CameraSource = {
   hasCredentials: boolean;
 };
 
+/** A registered router with a read-only RouterOS API account, if one is stored. */
+export type RouterSource = {
+  deviceId: string;
+  deviceName: string;
+  branchName: string;
+  host: string;
+  hasCredentials: boolean;
+  lastCheckedAt: string | null;
+};
+
+export type RouterCredentialTest = {
+  ok: boolean;
+  error: string;
+  errorKind: '' | 'auth' | 'network' | 'timeout' | 'protocol';
+  latencyMs: number | null;
+  identity: string | null;
+  version: string | null;
+};
+
+/** Identity, resources and addresses as the router reported them, read-only. */
+export type RouterInfo = {
+  deviceId: string;
+  host: string;
+  identity: string;
+  boardName: string;
+  version: string;
+  architecture: string;
+  serialNumber: string;
+  uptime: string;
+  uptimeSeconds: number | null;
+  cpuLoadPercent: number | null;
+  freeMemoryBytes: number | null;
+  totalMemoryBytes: number | null;
+  addresses: { address: string; interface: string; network: string; disabled: boolean }[];
+  readAt: string;
+};
+
+export type RouterInterfaceRow = {
+  name: string;
+  type: string;
+  macAddress: string;
+  mtu: string;
+  status: 'up' | 'down' | 'unknown';
+  comment: string;
+};
+
+/** An enrolled Windows endpoint agent, as the central application sees it. */
+export type AgentRow = {
+  id: string;
+  hostname: string;
+  agentVersion: string;
+  osVersion: string;
+  domain: string;
+  environment: string;
+  lastSeenAt: string | null;
+  online: boolean;
+  updateAvailable: boolean;
+  createdAt: string;
+  pendingRequests: number;
+  lastResult: { kind: string; completedAt: string; result: unknown } | null;
+};
+
+export type AgentEnrollToken = {
+  id: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  active: boolean;
+};
+
 export type CameraChannel = {
   id: string;
   name: string;
@@ -1048,6 +1119,52 @@ export const api = {
         `/api/v1/cameras/sources/${encodeURIComponent(deviceId)}/credentials`,
         json('DELETE'),
       ),
+  },
+  /**
+   * MikroTik RouterOS, read-only: identity, resources, addresses and
+   * interfaces. The only mutations here touch the central credential store;
+   * nothing in this namespace can change router configuration.
+   */
+  routers: {
+    sources: () => request<RouterSource[]>('/api/v1/routers/sources'),
+    info: (deviceId: string) => request<RouterInfo>(`/api/v1/routers/${encodeURIComponent(deviceId)}/info`),
+    interfaces: (deviceId: string) =>
+      request<{ deviceId: string; interfaces: RouterInterfaceRow[]; readAt: string }>(
+        `/api/v1/routers/${encodeURIComponent(deviceId)}/interfaces`,
+      ),
+    testCredentials: (deviceId: string, username?: string, password?: string) =>
+      request<RouterCredentialTest>(
+        `/api/v1/routers/${encodeURIComponent(deviceId)}/test`,
+        json('POST', { ...(username ? { username } : {}), ...(password !== undefined ? { password } : {}) }),
+      ),
+    saveCredentials: (deviceId: string, username: string, password: string) =>
+      request<{ deviceId: string; hasCredentials: boolean }>(
+        `/api/v1/routers/${encodeURIComponent(deviceId)}/credentials`,
+        json('PUT', { username, password }),
+      ),
+    clearCredentials: (deviceId: string) =>
+      request<{ deviceId: string; hasCredentials: boolean }>(
+        `/api/v1/routers/${encodeURIComponent(deviceId)}/credentials`,
+        json('DELETE'),
+      ),
+  },
+  /**
+   * Windows endpoint agents: enrollment tokens, the enrolled fleet and
+   * centrally requested work. The agent talks to the same routes with its own
+   * bearer token; these calls are the operator side, session-authenticated.
+   */
+  agents: {
+    createToken: (label: string) =>
+      request<{ token: string; expiresAt: string; label: string }>('/api/v1/agents/tokens', json('POST', { label })),
+    tokens: () => request<AgentEnrollToken[]>('/api/v1/agents/tokens'),
+    revokeToken: (id: string) => request<{ success: boolean }>(`/api/v1/agents/tokens/${encodeURIComponent(id)}`, json('DELETE')),
+    list: () => request<AgentRow[]>('/api/v1/agents/list'),
+    request: (agentId: string, kind: 'collect-diagnostics' | 'check-update') =>
+      request<{ id: string; kind: string; requestedAt: string }>(
+        `/api/v1/agents/${encodeURIComponent(agentId)}/requests`,
+        json('POST', { kind }),
+      ),
+    revoke: (agentId: string) => request<{ success: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, json('DELETE')),
   },
   /**
    * Switch Manager. Every mutating call is a two-step flow on purpose: the preview

@@ -1,0 +1,16 @@
+{
+  "centralUrl": "http://127.0.0.1:4317",
+  "enrollmentToken": "hf-enroll-paste-token-from-settings-here",
+  "heartbeatSeconds": 30,
+  "pollSeconds": 15,
+  "administrativeAccounts": {
+    "GIG": {
+      "username": "GIG\\svc-hyperfamily",
+      "passwordDpapi": ""
+    },
+    "OKCS": {
+      "username": "OKCS\\svc-hyperfamily",
+      "passwordDpapi": ""
+    }
+  }
+}

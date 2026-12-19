@@ -249,3 +249,43 @@
   --sidebar: #ffffff; --sidebar-foreground: #58595b; --sidebar-accent: #e3f5f6; --sidebar-accent-foreground: #087c87; --sidebar-border: #e0e0e0;
   --chart-1: #00a5b5; --chart-2: #c8191e; --chart-3: #4f8d72;
 }
+
+/* Custom scrollbars. One thin, themed thumb everywhere: the terminal, tables,
+   dialogs and the sidebar all scroll the same way, and a track that only
+   appears while content overflows keeps the sidebar free of a scrollbar when
+   nothing is hidden. Firefox takes the standard properties, WebKit the
+   pseudo-elements; both follow the active palette. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 40%, transparent) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 40%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
