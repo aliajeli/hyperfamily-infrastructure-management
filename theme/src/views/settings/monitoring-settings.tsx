@@ -64,7 +64,7 @@ export function MonitoringSettings() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-cyan-300" /> Router checks</CardTitle>
+            <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-primary" /> Router checks</CardTitle>
             <CardDescription>Continuous ping of branch routers</CardDescription>
           </div>
           <Switch checked={localRouter?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('router', checked, localRouter?.intervalSeconds ?? 15)} />
@@ -81,7 +81,7 @@ export function MonitoringSettings() {
           <div className="space-y-0.5 rounded-md border border-border/70 bg-secondary/40 p-2 text-[11px]">
             <p className="text-muted-foreground">Last run: {localRouter?.lastRunAt ? new Date(localRouter.lastRunAt).toLocaleString() : '—'}</p>
             <p className="text-muted-foreground">Next run: {localRouter?.nextRunAt ? new Date(localRouter.nextRunAt).toLocaleString() : '—'}</p>
-            {localRouter?.lastError && <p className="text-amber-300">{localRouter.lastError}</p>}
+            {localRouter?.lastError && <p className="text-warning">{localRouter.lastError}</p>}
           </div>
         </CardContent>
       </Card>
@@ -89,7 +89,7 @@ export function MonitoringSettings() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle className="flex items-center gap-1.5"><IconDeviceWatch className="size-4 text-indigo-300" /> Other devices</CardTitle>
+            <CardTitle className="flex items-center gap-1.5"><IconDeviceWatch className="size-4 text-info" /> Other devices</CardTitle>
             <CardDescription>Switches, POS, clients and servers</CardDescription>
           </div>
           <Switch checked={localSchedule?.enabled ?? false} disabled={busy} onCheckedChange={(checked) => void save('device', checked, localSchedule?.intervalSeconds ?? 30)} />
@@ -106,7 +106,7 @@ export function MonitoringSettings() {
           <div className="space-y-0.5 rounded-md border border-border/70 bg-secondary/40 p-2 text-[11px]">
             <p className="text-muted-foreground">Last run: {localSchedule?.lastRunAt ? new Date(localSchedule.lastRunAt).toLocaleString() : '—'}</p>
             <p className="text-muted-foreground">Next run: {localSchedule?.nextRunAt ? new Date(localSchedule.nextRunAt).toLocaleString() : '—'}</p>
-            {localSchedule?.lastError && <p className="text-amber-300">{localSchedule.lastError}</p>}
+            {localSchedule?.lastError && <p className="text-warning">{localSchedule.lastError}</p>}
           </div>
         </CardContent>
       </Card>
@@ -114,7 +114,7 @@ export function MonitoringSettings() {
       <Card className="lg:col-span-2">
         <CardHeader>
           <div>
-            <CardTitle className="flex items-center gap-1.5"><IconClock className="size-4 text-teal-300" /> Router history retention</CardTitle>
+            <CardTitle className="flex items-center gap-1.5"><IconClock className="size-4 text-primary" /> Router history retention</CardTitle>
             <CardDescription>How long stored ping samples are kept</CardDescription>
           </div>
           <Badge variant="secondary">{retention} days</Badge>

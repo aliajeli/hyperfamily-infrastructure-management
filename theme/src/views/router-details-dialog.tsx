@@ -175,7 +175,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="w-[min(94vw,860px)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <IconRouter className="size-4 text-primary" />

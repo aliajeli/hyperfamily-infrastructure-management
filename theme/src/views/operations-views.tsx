@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { api, type SystemStatus } from '@/lib/api';
+import { api, deviceTypeLabel, type SystemStatus } from '@/lib/api';
 import { isAttention, statusDot, statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -32,7 +32,7 @@ export function TopologyView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-400/10 px-3 py-2 text-xs text-indigo-200">
+      <div className="flex items-center gap-2 rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-xs text-info">
         <IconShieldCheck className="size-4 shrink-0" />
         Illustrative relationships only. No LLDP, CDP, SNMP or network discovery is performed.
       </div>
@@ -45,7 +45,8 @@ export function TopologyView() {
       </div>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {groups.map(({ branch, items }) => {
-          const attention = items.filter((device) => device.status !== 'Online').length;
+          const attention = items.filter((device) => isAttention(device.status)).length;
+          const measured = items.filter((device) => device.status !== 'Unknown').length;
           return (
             <Card key={branch.id}>
               <CardHeader>
@@ -53,8 +54,8 @@ export function TopologyView() {
                   <CardTitle className="flex items-center gap-1.5"><IconNetwork className="size-4 text-primary" /> {branch.name}</CardTitle>
                   <CardDescription>{branch.warehouseId || 'No warehouse id'}</CardDescription>
                 </div>
-                <Badge variant={attention ? 'warning' : items.length ? 'success' : 'secondary'}>
-                  {attention ? 'attention' : items.length ? 'healthy' : 'empty'}
+                <Badge variant={attention ? 'warning' : items.length && measured > 0 ? 'success' : 'secondary'}>
+                  {attention ? 'attention' : items.length === 0 ? 'empty' : measured === 0 ? 'not measured' : 'healthy'}
                 </Badge>
               </CardHeader>
               <CardContent className="space-y-1.5 pt-3">
@@ -62,7 +63,7 @@ export function TopologyView() {
                   <div key={device.id} className="flex items-center gap-2 rounded-md border border-border/70 px-2 py-1.5">
                     <span className={cn('size-1.5 rounded-full', statusDot(device.status))} />
                     <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{device.name}</span>
-                    <span className="text-[10px] text-muted-foreground">{device.type}</span>
+                    <span className="text-[10px] text-muted-foreground">{deviceTypeLabel(device.type)}</span>
                   </div>
                 ))}
                 {items.length === 0 && <p className="py-3 text-center text-[11px] text-muted-foreground">No devices assigned</p>}
@@ -131,14 +132,14 @@ export function DiagnosticsView() {
         <p className="text-xs text-muted-foreground">Read-only checks against the local SQLite database and process state.</p>
         <Button size="sm" onClick={() => void load()} disabled={loading}><IconPlayerPlay className="size-4" /> {loading ? 'Checking…' : 'Re-run checks'}</Button>
       </div>
-      {error && <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">{error}</div>}
+      {error && <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">{error}</div>}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          { label: 'Checks passed', value: `${passed}/${checks.length}`, icon: IconCircleCheck, tone: 'text-emerald-300' },
-          { label: 'Issues', value: checks.length - passed, icon: IconAlertTriangle, tone: 'text-amber-300' },
-          { label: 'Uptime', value: status ? `${Math.floor(status.service.uptimeSeconds / 3600)}h` : '—', icon: IconActivity, tone: 'text-cyan-300' },
-          { label: 'Database', value: status?.database.integrity.toUpperCase() ?? '—', icon: IconServerBolt, tone: 'text-indigo-300' },
+          { label: 'Checks passed', value: `${passed}/${checks.length}`, icon: IconCircleCheck, tone: 'text-success' },
+          { label: 'Issues', value: checks.length - passed, icon: IconAlertTriangle, tone: 'text-warning' },
+          { label: 'Uptime', value: status ? `${Math.floor(status.service.uptimeSeconds / 3600)}h` : '—', icon: IconActivity, tone: 'text-primary' },
+          { label: 'Database', value: status?.database.integrity.toUpperCase() ?? '—', icon: IconServerBolt, tone: 'text-info' },
         ].map((kpi) => {
           const Icon = kpi.icon;
           return (
@@ -212,7 +213,7 @@ export function ReportsView() {
 
   const exportCsv = () => {
     const quote = (value: string) => `"${(/^\s*[=+\-@]/.test(value) ? "'" + value : value).replace(/"/g, '""')}"`;
-    const csv = '\uFEFF' + [['Device', 'Type', 'Branch', 'IP', 'Status', 'Updated'], ...rows.map((device) => [device.name, device.type, device.branch, device.ip, device.status, device.updated])]
+    const csv = '\uFEFF' + [['Device', 'Type', 'Branch', 'IP', 'Status', 'Updated'], ...rows.map((device) => [device.name, deviceTypeLabel(device.type), device.branch, device.ip, device.status, device.updated])]
       .map((row) => row.map(quote).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
@@ -241,7 +242,7 @@ export function ReportsView() {
                 {rows.slice(0, 150).map((device) => (
                   <TR key={device.id}>
                     <TD className="text-xs font-semibold">{device.name}</TD>
-                    <TD className="text-xs">{device.type}</TD>
+                    <TD className="text-xs">{deviceTypeLabel(device.type)}</TD>
                     <TD className="text-xs text-muted-foreground">{device.branch}</TD>
                     <TD><code className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{device.ip || '—'}</code></TD>
                     <TD><Badge variant={statusVariant(device.status)}>{device.status}</Badge></TD>
@@ -307,9 +308,9 @@ export function NotificationsView() {
 
 function PreviewNotice({ title, detail }: { title: string; detail: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">
+    <div className="flex items-start gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs text-success">
       <IconShieldCheck className="mt-0.5 size-4 shrink-0" />
-      <div><p className="font-semibold">{title}</p><p className="text-emerald-200/80">{detail}</p></div>
+      <div><p className="font-semibold">{title}</p><p className="text-success/90">{detail}</p></div>
     </div>
   );
 }

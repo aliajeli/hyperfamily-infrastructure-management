@@ -244,7 +244,7 @@ export function CamerasView() {
       { key: 'unknown', value: counts.unknown, label: 'UNKNOWN', tone: 'text-muted-foreground' },
     ];
     return (
-      <div className={cn('grid grid-cols-4 gap-2', size === 'lg' && 'gap-3')}>
+      <div className={cn('grid grid-cols-2 gap-2 min-[420px]:grid-cols-4', size === 'lg' && 'gap-3')}>
         {cells.map((cell) => (
           <div key={cell.key} className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5 text-center">
             <p className={cn('font-bold tabular-nums leading-none', value, cell.tone)}>{cell.value}</p>
@@ -284,7 +284,7 @@ export function CamerasView() {
         </div>
       )}
 
-      <div className="rounded-lg border border-indigo-400/30 bg-indigo-400/10 px-3 py-2 text-[11px] text-indigo-200">
+      <div className="rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-[11px] text-info">
         Channels and their online state are read live from each recorder with Hikvision ISAPI (read-only: device info,
         the proxy channel list and the channel status collection). Nothing is recorded from the video stream and no
         snapshot is downloaded. Passwords are entered in <b>Settings → Camera accounts</b>.
@@ -295,7 +295,7 @@ export function CamerasView() {
           <CardHeader>
             <div>
               <CardTitle className="flex items-center gap-1.5">
-                <IconVideo className="size-4 text-cyan-300" /> All cameras
+                <IconVideo className="size-4 text-primary" /> All cameras
               </CardTitle>
               <CardDescription>Every camera reported by every recorder, live where possible.</CardDescription>
             </div>
@@ -352,7 +352,7 @@ export function CamerasView() {
                   <CardHeader>
                     <div className="min-w-0">
                       <CardTitle className="flex items-center gap-1.5 truncate">
-                        <IconServer className="size-4 shrink-0 text-cyan-300" /> {source.deviceName}
+                        <IconServer className="size-4 shrink-0 text-primary" /> {source.deviceName}
                       </CardTitle>
                       <CardDescription className="truncate">
                         <code>{source.host || 'no management IP'}</code>
@@ -380,7 +380,7 @@ export function CamerasView() {
                     )}
 
                     {result?.reachable && result.channels.length === 0 && (
-                      <div className="space-y-1.5 rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
+                      <div className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11px] text-warning">
                         <p className="flex items-start gap-1.5 font-semibold">
                           <IconInfoCircle className="mt-0.5 size-3.5 shrink-0" />
                           The device answered but reported no cameras.
@@ -397,7 +397,7 @@ export function CamerasView() {
                             </li>
                           ))}
                         </ul>
-                        <p className="text-amber-200/80">
+                        <p className="text-warning/90">
                           If every path is rejected, the account needs the <b>Remote: Configure</b> and <b>Camera
                           Management</b> permissions on the device, and the recorder must have its inputs enabled.
                         </p>
@@ -405,7 +405,7 @@ export function CamerasView() {
                     )}
 
                     {result && !result.reachable && (
-                      <div className="flex items-start gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
+                      <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11px] text-warning">
                         <IconWifiOff className="mt-0.5 size-3.5 shrink-0" /> {result.error || 'Camera host unreachable.'}
                       </div>
                     )}
@@ -507,7 +507,7 @@ export function CamerasView() {
                                     {item.parse?.rootElement ? ` · root <${item.parse.rootElement}>` : ''}
                                     {item.parse?.elements !== undefined ? ` · ${item.parse.elements} elements` : ''}
                                   </p>
-                                  {item.parse?.error && <p className="text-amber-200">{item.parse.error}</p>}
+                                  {item.parse?.error && <p className="text-warning">{item.parse.error}</p>}
                                   {item.parse?.census && item.parse.census.length > 0 && (
                                     <p className="text-muted-foreground">
                                       {item.parse.census.map((entry) => `${entry.name}×${entry.count}`).join(', ')}
@@ -524,7 +524,7 @@ export function CamerasView() {
                           </details>
                         ))}
                         {diagnosis[source.deviceId].results.length === 0 && (
-                          <p className="text-[10px] text-amber-200">{diagnosis[source.deviceId].error}</p>
+                          <p className="text-[10px] text-warning">{diagnosis[source.deviceId].error}</p>
                         )}
                       </div>
                     )}

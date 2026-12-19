@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { IconChevronLeft, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconX } from '@tabler/icons-react';
 import { cn } from '@/lib/utils';
 import { navGroups } from './nav-config';
@@ -22,9 +22,19 @@ export function Sidebar({
 }) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ Workspace: true, Operations: true, System: true });
 
+  // Escape dismisses the mobile drawer, matching the overlay click.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen, onCloseMobile]);
+
   return (
     <>
-      {mobileOpen && <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={onCloseMobile} />}
+      {mobileOpen && <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={onCloseMobile} aria-hidden="true" />}
       <aside
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200',
@@ -39,7 +49,7 @@ export function Sidebar({
           {!collapsed && (
             <div className="min-w-0">
               <p className="truncate text-xs font-bold tracking-wide text-white">
-                HYPER<span className="text-cyan-400">FAMILY</span>
+                HYPER<span className="text-primary">FAMILY</span>
               </p>
               <p className="truncate text-[10px] tracking-[0.14em] text-sidebar-foreground/70">INFRASTRUCTURE</p>
             </div>
@@ -74,14 +84,26 @@ export function Sidebar({
                             onCloseMobile();
                           }}
                           title={collapsed ? item.label : undefined}
+                          aria-current={active ? 'page' : undefined}
                           className={cn(
-                            'group flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors',
+                            'group relative flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors',
                             collapsed && 'justify-center px-0',
                             active
                               ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm'
                               : 'text-sidebar-foreground hover:bg-sidebar-accent/50 hover:text-foreground',
                           )}
                         >
+                          {/* The active marker makes the current page obvious in every palette,
+                              including themes where the accent fill alone is subtle. */}
+                          {active && (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-sidebar-accent-foreground',
+                                collapsed && 'inset-y-2',
+                              )}
+                            />
+                          )}
                           <Icon className="size-[18px] shrink-0" stroke={1.7} />
                           {!collapsed && <span className="flex-1 truncate text-left">{item.label}</span>}
                           {!collapsed && item.badge && (

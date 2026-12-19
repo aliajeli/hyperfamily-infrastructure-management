@@ -93,7 +93,7 @@ export function SettingsView() {
           <Card>
             <CardHeader>
               <div>
-                <CardTitle className="flex items-center gap-1.5"><IconDatabase className="size-4 text-teal-300" /> Backups</CardTitle>
+                <CardTitle className="flex items-center gap-1.5"><IconDatabase className="size-4 text-primary" /> Backups</CardTitle>
                 <CardDescription>Verified SQLite snapshots kept on this machine</CardDescription>
               </div>
               <Button size="sm" onClick={() => void createBackup()} disabled={!!busy}>
@@ -129,7 +129,7 @@ export function SettingsView() {
           <Card>
             <CardHeader>
               <div>
-                <CardTitle className="flex items-center gap-1.5"><IconServer className="size-4 text-indigo-300" /> Service runtime</CardTitle>
+                <CardTitle className="flex items-center gap-1.5"><IconServer className="size-4 text-info" /> Service runtime</CardTitle>
                 <CardDescription>Local Windows Service and database state</CardDescription>
               </div>
               <Badge variant="success">{status?.database.integrity.toUpperCase() ?? '—'}</Badge>

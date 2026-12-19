@@ -109,7 +109,7 @@ export function AgentsSettings() {
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-1.5">
-              <IconKey className="size-4 text-cyan-300" /> Enrollment tokens
+              <IconKey className="size-4 text-primary" /> Enrollment tokens
             </CardTitle>
             <CardDescription>
               One token enrolls agents from client and POS machines for 24 hours. Revoke it as soon as the rollout is done.
@@ -191,7 +191,7 @@ export function AgentsSettings() {
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-1.5">
-              <IconRobot className="size-4 text-cyan-300" /> Enrolled agents
+              <IconRobot className="size-4 text-primary" /> Enrolled agents
             </CardTitle>
             <CardDescription>
               Clients and POS terminals that enrolled with a token. Agents answer only what this page asks for; they never
@@ -230,7 +230,7 @@ export function AgentsSettings() {
                     </div>
                   </div>
                   <span
-                    className={cn('mt-1 size-2 shrink-0 rounded-full', agent.online ? 'bg-emerald-400' : 'bg-zinc-500')}
+                    className={cn('mt-1 size-2 shrink-0 rounded-full', agent.online ? 'bg-success' : 'bg-muted-foreground')}
                     title={agent.online ? 'Online' : 'Offline'}
                     aria-label={agent.online ? 'Online' : 'Offline'}
                   />

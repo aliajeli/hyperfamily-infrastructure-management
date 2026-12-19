@@ -103,10 +103,10 @@ export function DashboardView() {
   };
 
   const stats = [
-    { label: 'Branches', value: branches.length, detail: 'Registered locations', icon: IconBuildingWarehouse, tone: 'text-cyan-300', ring: 'bg-cyan-400/10', target: 'Branches' as const },
-    { label: 'Devices', value: devices.length, detail: `${devices.filter((device) => device.ip).length} with management IP`, icon: IconDevicesPc, tone: 'text-indigo-300', ring: 'bg-indigo-400/10', target: 'Devices' as const },
-    { label: 'Reachable', value: reachable, detail: `${Math.max(0, checks.length - reachable - unreachable - probeErrors)} not checked`, icon: IconCircleCheck, tone: 'text-emerald-300', ring: 'bg-emerald-400/10', target: 'Monitoring' as const },
-    { label: 'Needs review', value: unreachable + probeErrors, detail: `${unreachable} no reply · ${probeErrors} error`, icon: IconAlertTriangle, tone: 'text-amber-300', ring: 'bg-amber-400/10', target: 'Monitoring' as const },
+    { label: 'Branches', value: branches.length, detail: 'Registered locations', icon: IconBuildingWarehouse, tone: 'text-primary', ring: 'bg-primary/10', target: 'Branches' as const },
+    { label: 'Devices', value: devices.length, detail: `${devices.filter((device) => device.ip).length} with management IP`, icon: IconDevicesPc, tone: 'text-info', ring: 'bg-info/10', target: 'Devices' as const },
+    { label: 'Reachable', value: reachable, detail: `${Math.max(0, checks.length - reachable - unreachable - probeErrors)} not checked`, icon: IconCircleCheck, tone: 'text-success', ring: 'bg-success/10', target: 'Monitoring' as const },
+    { label: 'Needs review', value: unreachable + probeErrors, detail: `${unreachable} no reply · ${probeErrors} error`, icon: IconAlertTriangle, tone: 'text-warning', ring: 'bg-warning/10', target: 'Monitoring' as const },
   ];
 
   const metrics = dashboard?.probeMetrics;
@@ -117,7 +117,7 @@ export function DashboardView() {
     <div className="dashboard-layout flex flex-col gap-3">
       <div className="dashboard-toolbar flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-emerald-400" />
+          <span className="size-1.5 rounded-full bg-success" />
           <span className="font-medium text-foreground">Live</span>
           {dashboard && <span className="hidden sm:inline">· updated {new Date(dashboard.serverTime).toLocaleTimeString()} · refresh 15s</span>}
         </div>
@@ -132,7 +132,7 @@ export function DashboardView() {
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200" role="alert">
+        <div className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning" role="alert">
           <IconAlertTriangle className="size-4 shrink-0" /> {error}
           <button className="ml-auto font-semibold underline" onClick={() => void load()}>Retry</button>
         </div>
@@ -142,7 +142,20 @@ export function DashboardView() {
         {stats.map((stat) => {
           const Icon = stat.icon;
           return (
-            <Card key={stat.label} className="dashboard-stat min-h-[104px] cursor-pointer transition-colors hover:border-primary/40" onClick={() => navigate({ page: stat.target })}>
+            <Card
+              key={stat.label}
+              className="dashboard-stat min-h-[104px] cursor-pointer transition-colors hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => navigate({ page: stat.target })}
+              role="button"
+              tabIndex={0}
+              aria-label={`${stat.label}: ${stat.detail}`}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  navigate({ page: stat.target });
+                }
+              }}
+            >
               <CardContent className="dashboard-stat-content flex h-full flex-col justify-between gap-2 p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{stat.label}</span>
@@ -162,7 +175,7 @@ export function DashboardView() {
         <Card className="dashboard-panel">
           <CardHeader className="dashboard-panel-header">
             <div>
-              <CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-cyan-300" /> Probe engine</CardTitle>
+              <CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-primary" /> Probe engine</CardTitle>
               <CardDescription>Shared ICMP queue for scheduled and manual runs</CardDescription>
             </div>
             <Badge variant={probeErrors ? 'warning' : 'success'}>{probeErrors ? 'Errors' : 'Healthy'}</Badge>
@@ -196,7 +209,7 @@ export function DashboardView() {
         <Card className="dashboard-panel">
           <CardHeader className="dashboard-panel-header">
             <div>
-              <CardTitle className="flex items-center gap-1.5"><IconActivity className="size-4 text-indigo-300" /> Monitoring policy</CardTitle>
+              <CardTitle className="flex items-center gap-1.5"><IconActivity className="size-4 text-info" /> Monitoring policy</CardTitle>
               <CardDescription>Probe cadence and router history retention</CardDescription>
             </div>
             <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'Monitoring' })}>Settings <IconArrowUpRight className="size-3.5" /></Button>
@@ -216,7 +229,7 @@ export function DashboardView() {
               ))}
             </div>
             <p className="text-[11px] text-muted-foreground">
-              {routerPolicy?.lastError ? <span className="text-amber-300">{routerPolicy.lastError}</span> : 'Last probe completed without errors.'}
+              {routerPolicy?.lastError ? <span className="text-warning">{routerPolicy.lastError}</span> : 'Last probe completed without errors.'}
             </p>
           </CardContent>
         </Card>
@@ -225,7 +238,7 @@ export function DashboardView() {
       <Card className="dashboard-panel">
         <CardHeader className="dashboard-panel-header">
           <div>
-            <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-teal-300" /> Branch connectivity</CardTitle>
+            <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-primary" /> Branch connectivity</CardTitle>
             <CardDescription>Ping latency and router status · select a branch for details</CardDescription>
           </div>
           <Badge variant="secondary">{branches.length} branches</Badge>

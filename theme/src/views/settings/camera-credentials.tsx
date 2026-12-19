@@ -191,7 +191,7 @@ export function CameraCredentials() {
                       Save tests the device first and only stores a password it accepts. The password is encrypted with the local service key and is never sent back to this page.
                     </p>
                     {testResult && !testResult.ok && (
-                      <div className="rounded-md border border-amber-400/30 bg-amber-400/10 p-2 text-[10px] text-amber-200 sm:col-span-3">
+                      <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-[10px] text-warning sm:col-span-3">
                         <p className="font-semibold">The device did not accept these credentials: {testResult.error}</p>
                         <div className="mt-1.5 flex gap-2">
                           <Button size="xs" variant="outline" onClick={() => void save(source, true)} disabled={rowBusy}>
@@ -199,7 +199,7 @@ export function CameraCredentials() {
                           </Button>
                           <Button size="xs" variant="ghost" onClick={() => setTestResult(null)}>Keep editing</Button>
                         </div>
-                        <p className="mt-1 text-amber-200/70">
+                        <p className="mt-1 text-warning/70">
                           Saving a password the device rejects leaves the Cameras page reporting an authentication failure.
                         </p>
                       </div>
@@ -208,7 +208,7 @@ export function CameraCredentials() {
                 )}
 
                 {result && !result.reachable && result.error && (
-                  <p className="mt-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[10px] text-amber-200">{result.error}</p>
+                  <p className="mt-2 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] text-warning">{result.error}</p>
                 )}
                 {result?.reachable && result.deviceInfo && (
                   <p className="mt-2 text-[10px] text-muted-foreground">

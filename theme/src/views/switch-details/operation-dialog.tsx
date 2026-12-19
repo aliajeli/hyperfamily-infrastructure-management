@@ -91,7 +91,7 @@ export function OperationDialog({ open, deviceId, action, interfaces, terminalSe
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="w-[min(94vw,720px)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <IconShieldCheck className="size-4 text-primary" />
