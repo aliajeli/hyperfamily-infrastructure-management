@@ -363,3 +363,46 @@
     padding: 0.75rem !important;
   }
 }
+
+
+/* Interaction and accessibility polish shared by every workspace page. */
+:where(button, [role='button'], [role='option'], input, select, textarea):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+::selection {
+  color: var(--primary-foreground);
+  background: color-mix(in srgb, var(--primary) 78%, transparent);
+}
+button,
+a,
+[role='button'],
+[role='option'] {
+  -webkit-tap-highlight-color: transparent;
+}
+button:disabled,
+[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+:where(input, select, textarea) {
+  accent-color: var(--primary);
+}
+:where(table) {
+  font-variant-numeric: tabular-nums;
+}
+:where(th) {
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  :where(button, [role='button'], [role='option']) {
+    min-height: 40px;
+  }
+  :where(input, select) {
+    min-height: 40px;
+  }
+}
+@media (max-width: 640px) {
+  :where(button, [role='button']) {
+    scroll-margin-block: 5rem;
+  }
+}
