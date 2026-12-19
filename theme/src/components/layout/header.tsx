@@ -162,7 +162,7 @@ export function Header({
         <Button
           variant="ghost"
           size="iconSm"
-          className="sm:hidden"
+          className="md:hidden"
           aria-label={mobileSearchOpen ? 'Close search' : 'Open search'}
           aria-expanded={mobileSearchOpen}
           onClick={() => {
@@ -253,7 +253,7 @@ export function Header({
         </div>
 
         {mobileSearchOpen && (
-          <div className="absolute left-3 right-3 top-[calc(100%+6px)] z-40 rounded-lg border border-border bg-popover p-2 shadow-xl sm:hidden">
+          <div className="absolute left-3 right-3 top-[calc(100%+6px)] z-40 rounded-lg border border-border bg-popover p-2 shadow-xl md:hidden">
             <div className="relative">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
