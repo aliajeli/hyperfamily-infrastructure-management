@@ -239,12 +239,12 @@ export function TerminalView() {
   return (
     <div className="flex flex-col gap-2">
       {/* The page is the tab strip; the card below is whatever tab is in front. */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-border pb-1">
+      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto border-b border-border pb-1">
         <button
           type="button"
           onClick={() => setShowHome(true)}
           className={cn(
-            'flex items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
+            'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
             showHome
               ? 'border-primary bg-primary/10 text-foreground'
               : 'border-transparent text-muted-foreground hover:bg-accent',
@@ -261,7 +261,7 @@ export function TerminalView() {
             <div
               key={tab.paneId}
               className={cn(
-                'group flex items-center gap-1 rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
+                'group flex shrink-0 items-center gap-1 whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
                 active
                   ? 'border-primary bg-primary/10 text-foreground'
                   : 'border-transparent text-muted-foreground hover:bg-accent',
@@ -288,7 +288,7 @@ export function TerminalView() {
           type="button"
           onClick={() => setShowHome(true)}
           title="Open another switch"
-          className="ml-auto flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <IconPlus className="size-3.5" /> New tab
         </button>
@@ -698,7 +698,7 @@ function SnippetList({
     );
   }
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className={cn("flex flex-col gap-0.5", compact && "max-h-[45vh] overflow-y-auto pr-1")}>
       {snippets.map((snippet) => (
         <div
           key={snippet.id}
