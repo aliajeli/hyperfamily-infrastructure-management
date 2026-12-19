@@ -106,6 +106,7 @@ export function SettingsView() {
                   Automatic backups {backups.schedule.enabled ? 'enabled' : 'disabled'} · {backups.schedule.frequency} at {backups.schedule.localTime} · keeping {backups.schedule.retentionCount} snapshots ({backups.schedule.timeZone})
                 </p>
               )}
+              <div className="w-full overflow-x-auto">
               <Table>
                 <THead><TR><TH>Created</TH><TH>Trigger</TH><TH>Size</TH><TH>Records</TH><TH className="text-right">Download</TH></TR></THead>
                 <TBody>
@@ -120,6 +121,7 @@ export function SettingsView() {
                   ))}
                 </TBody>
               </Table>
+              </div>
               {(backups?.items ?? []).length === 0 && <p className="p-6 text-center text-xs text-muted-foreground">No backups stored yet.</p>}
             </CardContent>
           </Card>
