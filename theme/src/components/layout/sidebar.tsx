@@ -34,8 +34,17 @@ export function Sidebar({
 
   return (
     <>
-      {mobileOpen && <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={onCloseMobile} aria-hidden="true" />}
+      {mobileOpen && (
+        <button
+          type="button"
+          className="fixed inset-0 z-30 cursor-default bg-black/60 lg:hidden"
+          onClick={onCloseMobile}
+          aria-label="Close navigation menu"
+          tabIndex={-1}
+        />
+      )}
       <aside
+        aria-label="Main navigation"
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200',
           collapsed ? 'w-[74px]' : 'w-[248px]',
@@ -64,7 +73,9 @@ export function Sidebar({
             <div key={group.title}>
               {!collapsed && (
                 <button
-                  className="mb-1 flex w-full items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-foreground/60"
+                  type="button"
+                  aria-expanded={Boolean(openGroups[group.title])}
+                  className="mb-1 flex min-h-9 w-full items-center justify-between rounded px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-foreground/70 transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                   onClick={() => setOpenGroups((state) => ({ ...state, [group.title]: !state[group.title] }))}
                 >
                   {group.title}
@@ -86,7 +97,7 @@ export function Sidebar({
                           title={collapsed ? item.label : undefined}
                           aria-current={active ? 'page' : undefined}
                           className={cn(
-                            'group relative flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors',
+                            'group relative flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors sm:min-h-9',
                             collapsed && 'justify-center px-0',
                             active
                               ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm'
@@ -130,7 +141,14 @@ export function Sidebar({
               </p>
             </div>
           )}
-          <Button variant="ghost" size="sm" className="w-full justify-center text-sidebar-foreground" onClick={onToggleCollapse}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-center text-sidebar-foreground"
+            onClick={onToggleCollapse}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+          >
             {collapsed ? <IconLayoutSidebarLeftExpand className="size-4" /> : <IconLayoutSidebarLeftCollapse className="size-4" />}
             {!collapsed && <span className="text-xs">Collapse</span>}
           </Button>
