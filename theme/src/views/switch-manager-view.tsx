@@ -61,6 +61,7 @@ export function SwitchManagerView() {
   const { navigate, notify } = useConsole();
   const [groups, setGroups] = useState<{ branchId: string; branchName: string; switches: ManagedSwitch[] }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [branch, setBranch] = useState('all');
@@ -77,6 +78,7 @@ export function SwitchManagerView() {
         setError(cause instanceof Error ? cause.message : 'The switch inventory could not be loaded.');
       } finally {
         setLoading(false);
+        setRefreshing(false);
       }
     },
     [],
@@ -142,7 +144,17 @@ export function SwitchManagerView() {
   /** A login typed on a card is used for the read that follows, not stored — *Save* stores it. */
 
   if (loading) {
-    return <p className="py-16 text-center text-xs text-muted-foreground">Loading switch inventory…</p>;
+    return (
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="status" aria-label="Loading switch inventory">
+        {Array.from({ length: 6 }).map((_, index) => (
+          <div key={index} className="flex min-h-36 flex-col gap-3 rounded-lg border border-border bg-card p-4">
+            <div className="h-4 w-2/5 animate-pulse rounded bg-muted" />
+            <div className="h-3 w-3/5 animate-pulse rounded bg-muted" />
+            <div className="mt-auto h-3 w-4/5 animate-pulse rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+    );
   }
 
   return (
@@ -186,19 +198,21 @@ export function SwitchManagerView() {
         </div>
         <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
           <Badge variant="secondary">{allSwitches.length} switches</Badge>
-          <Button size="sm" variant="outline" onClick={() => void load()}>
-            <IconRefresh className="size-4" /> Reload
+          <Button size="sm" variant="outline" onClick={() => void load()} disabled={refreshing} aria-busy={refreshing}>
+            <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Reloading…' : 'Reload'}
           </Button>
         </div>
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
-          <IconAlertTriangle className="size-4 shrink-0" /> {error}
+        <div className="flex items-start gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error" role="alert">
+          <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 flex-1">{error}</span>
+          <Button size="xs" variant="outline" onClick={() => void load()} disabled={refreshing}>Retry</Button>
         </div>
       )}
 
-      {allSwitches.length === 0 && (
+      {allSwitches.length === 0 && !error && (
         <Card>
           <CardHeader>
             <div>
@@ -227,7 +241,9 @@ export function SwitchManagerView() {
           <Card key={group.branchId} className="overflow-hidden">
             <button
               type="button"
-              className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-accent/30"
+              className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-accent/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-primary"
+              aria-expanded={!isCollapsed}
+              aria-controls={`switch-group-${group.branchId}`}
               onClick={() => setCollapsed((current) => ({ ...current, [group.branchId]: !isCollapsed }))}
             >
               <div className="flex min-w-0 items-center gap-2">
@@ -247,7 +263,7 @@ export function SwitchManagerView() {
             </button>
 
             {!isCollapsed && (
-              <div className="grid min-w-0 gap-2 border-t border-border/70 p-2 md:grid-cols-2 xl:grid-cols-3">
+              <div id={`switch-group-${group.branchId}`} className="grid min-w-0 gap-2 border-t border-border/70 p-2 md:grid-cols-2 xl:grid-cols-3">
                 {group.switches.map((entry) => (
                   /*
                     The whole card is the way in, and the gear is the only button on it.
