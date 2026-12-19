@@ -26,6 +26,8 @@ const LATENCY_DAYS = 1;
 export function BranchView({ branchId, tab }: { branchId: string; tab?: string }) {
   const { branches, devices, navigate, deleteBranch } = useConsole();
   const [history, setHistory] = useState<HistorySample[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState('');
   const [checking, setChecking] = useState(false);
   const [activeTab, setActiveTab] = useState(tab ?? 'overview');
   const [routerDetails, setRouterDetails] = useState(false);
@@ -38,12 +40,26 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
   useEffect(() => {
     if (!router) {
       setHistory([]);
+      setHistoryError('');
+      setHistoryLoading(false);
       return;
     }
     let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError('');
     api.monitoring.history(router.id, LATENCY_DAYS)
-      .then((rows) => !cancelled && setHistory(rows))
-      .catch(() => !cancelled && setHistory([]));
+      .then((rows) => {
+        if (!cancelled) setHistory(rows);
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setHistory([]);
+          setHistoryError(cause instanceof Error ? cause.message : 'Router history could not be loaded.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -68,12 +84,15 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
 
   const runCheck = async () => {
     setChecking(true);
+    setHistoryError('');
     try {
       const ids = branchDevices.filter((device) => device.ip.trim()).map((device) => device.id);
       if (ids.length && router) {
         await api.monitoring.check(ids);
         setHistory(await api.monitoring.history(router.id, LATENCY_DAYS));
       }
+    } catch (cause) {
+      setHistoryError(cause instanceof Error ? cause.message : 'The branch connectivity check failed.');
     } finally {
       setChecking(false);
     }
@@ -103,6 +122,13 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
           <Button variant="destructive" size="sm" onClick={() => void deleteBranch(branch)}><IconTrash className="size-4" /> Delete</Button>
         </div>
       </div>
+
+      {historyError && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          <span className="min-w-0 flex-1">{historyError}</span>
+          <Button size="xs" variant="outline" onClick={() => void runCheck()} disabled={checking}>Retry</Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
@@ -202,7 +228,8 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
                     </span>
                   </div>
                 ))}
-                {history.length === 0 && <p className="py-6 text-center text-muted-foreground">No samples stored for this router.</p>}
+                {historyLoading && <p role="status" className="py-6 text-center text-muted-foreground">Loading router history…</p>}
+                {!historyLoading && !historyError && history.length === 0 && <p className="py-6 text-center text-muted-foreground">No samples stored for this router.</p>}
               </div>
             </CardContent>
           </Card>
