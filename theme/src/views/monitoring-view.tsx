@@ -42,7 +42,7 @@ export function MonitoringView() {
           Probe cadence and retention are configured in{' '}
           <button className="font-semibold text-primary underline" onClick={() => navigate({ page: 'Settings' })}>Settings → Monitoring</button>.
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={() => void reload()}><IconRefresh className="size-4" /> Reload</Button>
           <Button size="sm" onClick={() => void runCheck()} disabled={busy}><IconActivity className="size-4" /> {busy ? 'Working…' : 'Run ICMP check'}</Button>
         </div>
@@ -51,7 +51,7 @@ export function MonitoringView() {
       <Card>
         <CardHeader><div><CardTitle>Latest probe results</CardTitle><CardDescription>{checks.length} devices with a stored result</CardDescription></div></CardHeader>
         <CardContent className="px-2 pb-2 pt-3">
-          <div className="max-h-[60vh] overflow-auto">
+          <div className="max-h-[60vh] w-full overflow-auto">
             <Table>
               <THead><TR><TH>Device</TH><TH>Branch</TH><TH>IP</TH><TH>Result</TH><TH>Latency</TH><TH>Checked</TH></TR></THead>
               <TBody>
