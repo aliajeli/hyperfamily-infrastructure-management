@@ -972,6 +972,9 @@ export const ciscoIosxe: Adapter = {
   },
 };
 
+/** @deprecated Use ciscoIosxe. Kept as a compatibility alias for existing integrations and tests. */
+export const ciscoIos: Adapter = ciscoIosxe;
+
 /* --------------------------------------------------------------------- generic */
 
 /**
