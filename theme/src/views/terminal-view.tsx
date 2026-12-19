@@ -643,6 +643,8 @@ function WorkspaceTab({
                         key={entry.deviceId}
                         type="button"
                         onClick={() => onOpen(entry.deviceId)}
+                        disabled={opening === entry.deviceId}
+                        aria-busy={opening === entry.deviceId}
                         title={entry.hasCredentials ? `Open ${entry.name} in a new tab` : 'No credentials stored for this switch yet'}
                         className={cn(
                           'group flex flex-col gap-0.5 rounded border px-2 py-1 text-left font-mono text-[10.5px] transition-colors',
@@ -811,18 +813,19 @@ function SnippetEditor({
       className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Snippet"
+      aria-labelledby="snippet-editor-title"
       onMouseDown={onCancel}
     >
       <div className="w-[min(94vw,560px)] rounded-xl border border-border bg-card p-4 shadow-lg" onMouseDown={(event) => event.stopPropagation()}>
         <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
           <IconBookmark className="size-4 text-primary" />
-          {draft.id ? 'Edit snippet' : 'New snippet'}
+          <span id="snippet-editor-title">{draft.id ? 'Edit snippet' : 'New snippet'}</span>
         </p>
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-col gap-1">
-            <Label className="text-[10px]">Name</Label>
+            <Label htmlFor="snippet-name" className="text-[10px]">Name</Label>
             <Input
+              id="snippet-name"
               value={draft.name}
               onChange={(event) => onChange({ ...draft, name: event.target.value })}
               className="h-7 text-[11px]"
@@ -831,8 +834,9 @@ function SnippetEditor({
             />
           </div>
           <div className="flex flex-col gap-1">
-            <Label className="text-[10px]">Commands — one per line, as many as you need</Label>
+            <Label htmlFor="snippet-commands" className="text-[10px]">Commands — one per line, as many as you need</Label>
             <textarea
+              id="snippet-commands"
               value={draft.body}
               onChange={(event) => onChange({ ...draft, body: event.target.value })}
               rows={6}
@@ -845,7 +849,7 @@ function SnippetEditor({
               {draft.body.split(/\r?\n/).filter((line) => line.trim()).length === 1 ? '' : 's'}
             </p>
           </div>
-          {error && <p className="text-[10px] text-error">{error}</p>}
+          {error && <p role="alert" className="text-[10px] text-error">{error}</p>}
           <div className="flex justify-end gap-1">
             <Button size="sm" variant="ghost" onClick={onCancel}>
               Cancel
