@@ -118,7 +118,7 @@ function Shell() {
           user={console.user}
           onSignOut={console.signOut}
         />
-        <main className="flex-1 p-4 lg:p-6">
+        <main data-page={route.page} className={cn('flex-1 p-4 lg:p-6', route.page === 'Dashboard' && 'dashboard-page')}>
           {console.error && (
             <div className="mb-3 flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
               <IconAlertTriangle className="size-4 shrink-0" /> {console.error}
