@@ -1009,7 +1009,7 @@ export function PortMap({ interfaces, macsByInterface, selection, onSelect, onOp
             <button
               type="button"
               aria-expanded={isOpen}
-              aria-controls={`port-group-${group.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+              aria-controls={isOpen ? `port-group-${group.key.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined}
               className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-primary"
               onClick={() => setOpenKey(isOpen ? null : group.key)}
             >
