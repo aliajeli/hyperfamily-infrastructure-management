@@ -163,3 +163,45 @@ Port snapshots include IOS-XE access/trunk mode, access/native/allowed/voice VLA
 The Switch Manager read now attempts additional read-only IOS-XE commands independently: EtherChannel summary, spanning-tree state/role, PoE power inline, port-security summary, CDP neighbors detail and LLDP neighbors detail. Parsed values are normalized to the port names in the primary interface table and stored in additive columns. A command rejected by a particular model does not erase the last successful optional observation; an accepted empty table clears stale values. Parser fixtures cover EtherChannel members, multi-VLAN STP, PoE wattage, port-security and CDP/LLDP records.
 
 Physical model/firmware acceptance and visual review remain pending. Parser fixtures are not evidence from a live switch.
+
+## Integrated development plan — 2026-12-19
+
+This plan supersedes the earlier "Next active milestone" ordering above. It reflects the current repository implementation and the explicit product scope: browser-only Windows-hosted application, Cisco IOS-XE switches, registered MikroTik routers through RouterOS API, configured Hikvision NVRs through ISAPI, and an optional Windows endpoint agent. Work remains on `develop`; each release candidate must pass the Web and Windows validation workflows.
+
+### Phase plan and acceptance criteria
+
+| Phase | Weight | Current progress | Scope and exit criteria |
+|---|---:|---:|---|
+| 0. Baseline and scope audit | 5% | 100% | Reconcile repository, architecture, existing APIs, UI routes, tests and release workflows. Keep Cisco IOS-XE as the only switch platform. |
+| 1. Cisco IOS-XE adapter consolidation | 10% | 90% | Remove unused HPE/Aruba/MikroTik switch adapters and RouterOS switch auto-detection; keep a clearly labelled read-only fallback for unrecognized banners; pass adapter, backend and Windows CI tests. Then confirm behavior against a physical IOS-XE switch. |
+| 2. Switch Manager and Terminal reliability | 20% | 65% | Complete command/session lifecycle, multi-line execution, interactive Telnet login, enable-mode handling, command/input serialization, session limits, output redaction, reconnect/replay, and reliable operation feedback. Acceptance includes regression tests and a physical Cisco SSH/Telnet session. |
+| 3. Inventory and device integrations | 15% | 60% | Complete registered-device workflows for Cisco switches, MikroTik RouterOS routers, Hikvision NVR/camera channels, and Windows Agent enrollment/heartbeat/request execution. Verify camera online/offline state, channel mapping and agent rollout on representative devices. |
+| 4. Monitoring and operational pages | 15% | 50% | Finish API-backed monitoring and history, SNMP trend presentation, router/device schedules, diagnostics, reports, topology and notification workflows. Any page not backed by real data must be explicitly labelled as preview rather than implying live monitoring. |
+| 5. Security and LAN access gate | 15% | 35% | Keep loopback-only until durable API-wide rate limiting, HTTPS/TLS, secure cookies, origin/CSRF validation, Windows Firewall restrictions, service identity and ProgramData ACLs are implemented and tested from a second LAN client. |
+| 6. Backup, recovery and update lifecycle | 10% | 75% | Preserve immutable releases and rollback behavior; verify backup manifests and hashes; complete controlled restore/restart, reboot recovery and legacy-import reconciliation on a disposable Windows workstation. |
+| 7. UI/UX and accessibility acceptance | 5% | 80% | Validate every page at desktop, compact laptop, tablet and narrow widths, across all seven themes; keyboard-only navigation, reduced motion, overflow and contrast checks. Compilation alone does not count as visual acceptance. |
+| 8. Production acceptance and release | 5% | 0% | Complete end-to-end installation, upgrade, rollback, reboot, backup/restore, second-client LAN, Cisco, router, NVR and agent acceptance; publish a production release only after evidence is recorded. |
+
+### Execution order
+
+1. Finish Phase 1 and publish only after both CI workflows pass.
+2. Work through Phase 2 as one cohesive Switch Manager/Terminal reliability stream. Fix root causes and add regression coverage before moving on.
+3. Complete Phase 3 integrations, preserving operator approval for configuration changes and keeping device passwords unchanged unless the operator explicitly changes stored application credentials.
+4. Replace or clearly mark the remaining demonstration-only operations pages in Phase 4.
+5. Implement the Phase 5 security gate before enabling LAN binding. Do not expose the current loopback service directly to the LAN.
+6. Complete Phase 6 recovery and installer acceptance, then Phase 7 visual/accessibility acceptance.
+7. Run Phase 8 against the actual Windows host and representative branch equipment before calling the product production-ready.
+
+### Audit findings to track
+
+- The application already has a modular NestJS API, SQLite migrations, browser UI, Windows Service host, update/rollback workflow, backups, SNMP polling, RouterOS client, Hikvision ISAPI client and Windows Agent foundation.
+- The Switch Manager source previously retained unused non-IOS-XE adapter implementations even though the supported adapter registry was Cisco IOS-XE only. Phase 1 removes that dead implementation and the legacy RouterOS switch-detection probe.
+- The topology screen currently describes its relationships as illustrative; it does not discover LLDP/CDP topology. The notifications screen derives alerts from current device statuses and stores read state locally; it is not yet a durable event/notification service. Reports currently export inventory data rather than a full operational report.
+- The Remote Desktop workspace is a preview; RDP and Winbox are not implemented. The Terminal workspace must use the dedicated operational Terminal implementation rather than a preview-only surface.
+- The LAN listener intentionally remains loopback-only. A successful local build or Windows CI run is not evidence that multi-client LAN access is secure.
+- Automated CI does not replace physical switch/NVR/router tests, a real Windows reboot, restore acceptance, or visual review in a browser.
+
+### Definition of done for each development response
+
+A work item is complete only when its code and documentation are committed to `develop`, relevant automated tests pass, regressions are addressed, and a release is verified against the exact commit. If CI fails, fix the failure before publishing. If physical or browser acceptance is unavailable, report it as an external acceptance gate rather than claiming 100%.
+
