@@ -122,12 +122,12 @@ export function CameraCredentials() {
               Username and password used by the service to read camera channels over Hikvision ISAPI. Stored encrypted on this machine.
             </CardDescription>
           </div>
-          <Button variant="outline" size="xs" onClick={() => void load()} disabled={loading}>
+          <Button variant="outline" size="xs" aria-label="Reload NVR accounts" onClick={() => void load()} disabled={loading}>
             <IconRefresh className={cn('size-3.5', loading && 'animate-spin')} /> Reload
           </Button>
         </CardHeader>
         <CardContent className="space-y-2 pt-3">
-          {error && <p className="rounded-md border border-error/30 bg-error/10 px-2 py-1.5 text-[11px] text-error">{error}</p>}
+          {error && <p role="alert" className="rounded-md border border-error/30 bg-error/10 px-2 py-1.5 text-[11px] text-error">{error}</p>}
 
           {!loading && sources.length === 0 && (
             <p className="py-6 text-center text-xs text-muted-foreground">
@@ -162,7 +162,7 @@ export function CameraCredentials() {
                       <IconKey className="size-3.5" /> {source.hasCredentials ? 'Change' : 'Set password'}
                     </Button>
                     {source.hasCredentials && (
-                      <Button variant="ghost" size="xs" className="text-error" onClick={() => void remove(source)} disabled={rowBusy}>
+                      <Button variant="ghost" size="xs" className="text-error" aria-label={`Remove stored password for ${source.deviceName}`} title={`Remove stored password for ${source.deviceName}`} onClick={() => void remove(source)} disabled={rowBusy}>
                         <IconTrash className="size-3.5" />
                       </Button>
                     )}
@@ -183,7 +183,7 @@ export function CameraCredentials() {
                       <Button size="xs" onClick={() => void save(source)} disabled={rowBusy || !username.trim() || !password}>
                         {rowBusy ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconCheck className="size-3.5" />} Save
                       </Button>
-                      <Button variant="ghost" size="xs" onClick={() => setEditing(null)}>
+                      <Button variant="ghost" size="xs" aria-label={`Cancel password edit for ${source.deviceName}`} onClick={() => setEditing(null)}>
                         <IconX className="size-3.5" />
                       </Button>
                     </div>
