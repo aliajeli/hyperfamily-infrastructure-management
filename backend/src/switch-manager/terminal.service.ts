@@ -40,6 +40,8 @@ type Runtime = {
   log: WriteStream | null;
   loggedBytes: number;
   channel: SshShellChannel | null;
+  /** Close the underlying SSH/Telnet transport as well as its interactive channel. */
+  transportClose?: () => void;
   pty: IPty | null;
   listeners: Set<(message: unknown) => void>;
   /** Prevents operator keystrokes from interleaving with a structured switch operation. */
@@ -330,6 +332,7 @@ export class TerminalService implements OnModuleInit {
     runtime.info.status = status;
     runtime.info.closeReason = reason;
     runtime.channel?.close();
+    runtime.transportClose?.();
     runtime.pty?.kill();
     runtime.log?.end();
     runtime.log = null;
@@ -366,6 +369,7 @@ export class TerminalService implements OnModuleInit {
       runtime.info.status = 'failed';
       runtime.info.closeReason = reason;
       runtime.channel?.close();
+      runtime.transportClose?.();
       runtime.pty?.kill();
       runtime.log?.end();
       runtime.log = null;
@@ -636,7 +640,29 @@ export class TerminalService implements OnModuleInit {
         .run(session.hostKey.base64, session.hostKey.algorithm, deviceId);
     }
 
-    const channel = await session.shell(columns, rows);
+    runtime.transportClose = () => session.close();
+    let channel: SshShellChannel;
+    try {
+      channel = await session.shell(columns, rows);
+    } catch (error) {
+      // A transport that authenticated but could not open a shell is still a failed
+      // session; close the underlying client and its log before returning the error.
+      runtime.transportClose();
+      runtime.log?.end();
+      const message =
+        error instanceof SshError || error instanceof TelnetError
+          ? error.message
+          : `The ${target.protocol.toUpperCase()} shell could not be opened: ${error instanceof Error ? error.message : String(error)}`;
+      info.status = 'failed';
+      info.closeReason = message;
+      this.db.connection
+        .prepare(
+          `INSERT INTO terminal_sessions (id, kind, device_id, title, protocol, host, port, actor_user_id, status, close_reason, client_ip, log_path)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(info.id, 'ssh', deviceId, info.title, target.protocol, target.ip, target.port, actor.id, 'failed', message, clientIp, '');
+      throw new BadRequestException(message);
+    }
     runtime.channel = channel;
     runtime.info.status = 'open';
     const openedChannel = channel;
