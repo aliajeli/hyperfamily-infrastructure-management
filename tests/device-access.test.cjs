@@ -68,7 +68,7 @@ test('invalid file names and non-PE content are rejected without changing the co
     /Select winbox\.exe or winbox64\.exe/i,
   );
   await assert.rejects(
-    service.uploadWinbox({ originalname: 'winbox.exe', buffer: Buffer.from('not a Windows executable') }, actor),
+    service.uploadWinbox({ originalname: 'winbox.exe', buffer: Buffer.alloc(128, 0x41) }, actor),
     /valid Windows executable/i,
   );
   assert.equal(service.settings().winboxPath, before);

@@ -25,7 +25,7 @@ export function DeviceAccessSettings() {
  return <div className="space-y-3">
   {error&&<p role="alert" className="rounded border border-error/30 bg-error/10 p-2 text-xs text-error">{error}</p>}
   {notice&&<p role="status" className="rounded border border-success/30 bg-success/10 p-2 text-xs">{notice}</p>}
-  <Card><CardHeader><div><CardTitle>Winbox application</CardTitle><CardDescription>Select the Winbox executable on this Windows workstation. The selection is stored per Windows user, not on the server.</CardDescription></div></CardHeader>
+  <Card><CardHeader><div><CardTitle>Winbox application</CardTitle><CardDescription>Select the Winbox executable from this PC. HyperFamily stores a managed local copy for the Windows launcher.</CardDescription></div></CardHeader>
    <CardContent className="space-y-2 pt-3">
     <div className="flex flex-wrap items-center gap-2">
      <Button size="sm" onClick={browseWinbox} disabled={winboxBusy}><IconFolderOpen className="size-3.5"/> {winboxBusy?'Uploading…':'Browse for Winbox'}</Button>
