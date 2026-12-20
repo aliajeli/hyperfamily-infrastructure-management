@@ -800,6 +800,8 @@ test('telnet: a command timeout closes the unframed stream and blocks queued com
 
     assert.equal(timedOut.failed, 'timeout');
     assert.equal(blocked.failed, 'timeout');
+    // Let the mock's delayed handler run even though the client has already retired the socket.
+    await new Promise((resolve) => setTimeout(resolve, 400));
     // The second command must never be written into the response window of the first.
     assert.deepEqual(device.state.input.slice(2), ['show version']);
   } finally {
