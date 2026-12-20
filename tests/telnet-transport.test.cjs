@@ -744,3 +744,36 @@ test('telnet: a manual session over a device that refuses the login stays a plai
     await device.close();
   }
 });
+
+
+test('telnet: concurrent exec calls are serialized on the single command stream', async () => {
+  const device = await startTelnetSwitch({ enableSecret: 'enable-secret' });
+  const { openTelnetSession } = dist('telnet.client.js');
+  let session;
+  try {
+    session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      readyTimeoutMs: 15000,
+    });
+
+    const [version, interfaces] = await Promise.all([
+      session.exec('show version', 10000),
+      session.exec('show interfaces status', 10000),
+    ]);
+
+    assert.match(version.output, /Cisco IOS Software/);
+    assert.doesNotMatch(version.output, /Port\s+Name\s+Status/);
+    assert.match(interfaces.output, /Port\s+Name\s+Status/);
+    assert.doesNotMatch(interfaces.output, /Cisco IOS Software/);
+    assert.deepEqual(device.state.input.slice(2), [
+      'show version',
+      'show interfaces status',
+    ]);
+  } finally {
+    session?.close();
+    await device.close();
+  }
+});
