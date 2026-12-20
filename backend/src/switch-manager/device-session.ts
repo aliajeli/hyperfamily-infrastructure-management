@@ -121,6 +121,13 @@ export async function openDeviceRunner(
    */
   const startShell = async (): Promise<DeviceRunner> => {
     const channel = await openShell();
+    /** A shell is one prompt-driven stream: only one command may own its output at a time. */
+    let commandTail: Promise<void> = Promise.resolve();
+    const exec = (command: string, timeoutMs = 20_000): Promise<ExecResult> => {
+      const result = commandTail.then(() => runInShell(channel, command, prompt, timeoutMs));
+      commandTail = result.then(() => undefined, () => undefined);
+      return result;
+    };
     /**
      * Telnet has already done the `enable` step.
      *
@@ -134,7 +141,7 @@ export async function openDeviceRunner(
       privilege?: { connected: boolean; enableAttempted: boolean; output: string };
     }).privilege;
     if (telnetPrivilege?.enableAttempted || telnetPrivilege?.connected) {
-      const exec = (command: string, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs);
+      
       if (telnetPrivilege.connected) {
         for (const command of options.prepareCommands ?? []) {
           await exec(command, 8_000).catch(() => null);
@@ -171,7 +178,7 @@ export async function openDeviceRunner(
      * Prompt-only privilege is sufficient for generic shells, but Cisco can show `#` at level 8.
      * Callers that require IOS configuration privileges ask for the numeric level check above.
      */
-    const exec = (command: string, timeoutMs = 20_000) => runInShell(channel, command, prompt, timeoutMs);
+    
     if (privileged) {
       for (const command of options.prepareCommands ?? []) {
         await exec(command, 8_000).catch(() => null);
