@@ -647,7 +647,7 @@ export class TerminalService implements OnModuleInit {
     } catch (error) {
       // A transport that authenticated but could not open a shell is still a failed
       // session; close the underlying client and its log before returning the error.
-      runtime.transportClose();
+      runtime.transportClose?.();
       runtime.log?.end();
       const message =
         error instanceof SshError || error instanceof TelnetError
