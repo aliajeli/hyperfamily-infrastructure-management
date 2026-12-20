@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { api, deviceTypeLabel } from '@/lib/api';
+import { deviceTypeLabel } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
