@@ -123,8 +123,20 @@ export async function openDeviceRunner(
     const channel = await openShell();
     /** A shell is one prompt-driven stream: only one command may own its output at a time. */
     let commandTail: Promise<void> = Promise.resolve();
+    let shellDesynchronized = false;
     const exec = (command: string, timeoutMs = 20_000): Promise<ExecResult> => {
-      const result = commandTail.then(() => runInShell(channel, command, prompt, timeoutMs));
+      const result = commandTail.then(async () => {
+        if (shellDesynchronized) return { output: '', exitCode: null, failed: 'timeout' as const };
+        const response = await runInShell(channel, command, prompt, timeoutMs);
+        if (response.failed === 'timeout') {
+          // A prompt-driven shell has no framing after a timeout. Retire the transport
+          // instead of letting late output be mistaken for the next command's response.
+          shellDesynchronized = true;
+          channel.close();
+          session.close();
+        }
+        return response;
+      });
       commandTail = result.then(() => undefined, () => undefined);
       return result;
     };
