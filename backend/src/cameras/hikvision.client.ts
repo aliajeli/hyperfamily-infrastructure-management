@@ -54,36 +54,73 @@ const MAX_BODY = 512 * 1024;
 const url = (host: string, secure: boolean, path: string) =>
   `${secure ? 'https' : 'http'}://${host}${path}`;
 
+/** Read a response incrementally, enforcing the byte limit before buffering the full body. */
+async function readBoundedBody(response: Response, signal: AbortSignal): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      let abortListener: (() => void) | undefined;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        abortListener = () => reject(new HikvisionError('The camera request timed out.', 'network'));
+        if (signal.aborted) abortListener();
+        else signal.addEventListener('abort', abortListener, { once: true });
+      });
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await Promise.race([reader.read(), aborted]);
+      } finally {
+        if (abortListener) signal.removeEventListener('abort', abortListener);
+      }
+      if (result.done) break;
+      total += result.value.byteLength;
+      if (total > MAX_BODY) {
+        await reader.cancel().catch(() => undefined);
+        throw new HikvisionError('The device response was unexpectedly large.', 'protocol');
+      }
+      chunks.push(result.value);
+    }
+    return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total).toString('utf8');
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+type IsapiReply = { status: number; ok: boolean; headers: Headers; body: string };
+
+/** Keep the timeout active until the complete, bounded response body is consumed. */
+async function requestIsapi(target: string, authorization?: string): Promise<IsapiReply> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetch(target, {
+      headers: authorization ? { authorization } : {},
+      signal: controller.signal,
+      redirect: 'error',
+    });
+    const body = await readBoundedBody(response, controller.signal);
+    return { status: response.status, ok: response.ok, headers: response.headers, body };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** One authenticated GET against the device. */
 async function isapiGet(host: string, secure: boolean, path: string, user: string, password: string): Promise<string> {
   const target = url(host, secure, path);
-  const attempt = async (authorization?: string) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    try {
-      return await fetch(target, {
-        headers: authorization ? { authorization } : {},
-        signal: controller.signal,
-        redirect: 'error',
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  let response = await attempt();
+  let response = await requestIsapi(target);
   if (response.status === 401) {
     const challenge = response.headers.get('www-authenticate') ?? '';
     if (!challenge.toLowerCase().startsWith('digest')) {
       throw new HikvisionError('The device did not offer digest authentication.', 'auth');
     }
-    response = await attempt(buildDigestHeader(parseDigestChallenge(challenge), 'GET', path, user, password));
+    response = await requestIsapi(target, buildDigestHeader(parseDigestChallenge(challenge), 'GET', path, user, password));
   }
   if (response.status === 401 || response.status === 403) throw new HikvisionError('Camera credentials were rejected.', 'auth');
   if (!response.ok) throw new HikvisionError(`The device answered HTTP ${response.status}.`, 'protocol');
-  const text = await response.text();
-  if (text.length > MAX_BODY) throw new HikvisionError('The device response was unexpectedly large.', 'protocol');
-  return text;
+  return response.body;
 }
 
 export async function fetchDeviceInfo(host: string, secure: boolean, user: string, password: string): Promise<DeviceInfo> {
@@ -136,27 +173,14 @@ type Fetched = { ok: true; body: string; status: number; contentType: string }
 /** One GET that reports the HTTP status and content type instead of throwing. */
 async function isapiGetDetailed(host: string, secure: boolean, path: string, user: string, password: string): Promise<Fetched> {
   const target = url(host, secure, path);
-  const attempt = async (authorization?: string) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    try {
-      return await fetch(target, {
-        headers: authorization ? { authorization } : {},
-        signal: controller.signal,
-        redirect: 'error',
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
   try {
-    let response = await attempt();
+    let response = await requestIsapi(target);
     if (response.status === 401) {
       const challenge = response.headers.get('www-authenticate') ?? '';
       if (!challenge.toLowerCase().startsWith('digest')) {
         return { ok: false, status: 401, contentType: '', error: 'The device did not offer digest authentication.', kind: 'auth' };
       }
-      response = await attempt(buildDigestHeader(parseDigestChallenge(challenge), 'GET', path, user, password));
+      response = await requestIsapi(target, buildDigestHeader(parseDigestChallenge(challenge), 'GET', path, user, password));
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (response.status === 401 || response.status === 403) {
@@ -169,14 +193,9 @@ async function isapiGetDetailed(host: string, secure: boolean, path: string, use
       };
     }
     if (!response.ok) {
-      await response.arrayBuffer().catch(() => undefined);
       return { ok: false, status: response.status, contentType, error: `The device answered HTTP ${response.status}.`, kind: 'protocol' };
     }
-    const text = await response.text();
-    if (text.length > MAX_BODY) {
-      return { ok: false, status: response.status, contentType, error: 'The device response was unexpectedly large.', kind: 'protocol' };
-    }
-    return { ok: true, body: text, status: response.status, contentType };
+    return { ok: true, body: response.body, status: response.status, contentType };
   } catch (error) {
     const failure = classify(error);
     return { ok: false, status: 0, contentType: '', error: failure.message, kind: failure.kind };
