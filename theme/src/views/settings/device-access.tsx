@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { IconDeviceDesktop, IconKey, IconRefresh, IconTrash } from '@tabler/icons-react';
+import { IconDeviceDesktop, IconFolderOpen, IconKey, IconRefresh, IconTrash } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,22 +10,22 @@ import { api } from '@/lib/api';
 type Credential = { id:string; name:string; username:string; domain:string; assigned_count:number };
 type AccessDevice = { id:string; name:string; device_type:string; management_ip:string; port:number; credential_id:string|null; credential_name:string|null };
 export function DeviceAccessSettings() {
- const [path,setPath]=useState(''); const [credentials,setCredentials]=useState<Credential[]>([]); const [devices,setDevices]=useState<AccessDevice[]>([]);
+ const [credentials,setCredentials]=useState<Credential[]>([]); const [devices,setDevices]=useState<AccessDevice[]>([]);
  const [name,setName]=useState(''); const [username,setUsername]=useState(''); const [password,setPassword]=useState(''); const [domain,setDomain]=useState('');
  const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [notice,setNotice]=useState('');
- const load=async()=>{const [s,c,d]=await Promise.all([api.deviceAccess.settings(),api.deviceAccess.credentials(),api.deviceAccess.devices()]);setPath(s.winboxPath);setCredentials(c);setDevices(d);};
+ const load=async()=>{const [c,d]=await Promise.all([api.deviceAccess.credentials(),api.deviceAccess.devices()]);setCredentials(c);setDevices(d);};
  useEffect(()=>{void load().catch(e=>setError(e instanceof Error?e.message:'Could not load Device Access settings.'));},[]);
- const savePath=async()=>{setBusy(true);setError('');try{await api.deviceAccess.saveSettings(path);setNotice('Winbox path saved.');}catch(e){setError(e instanceof Error?e.message:'Could not save path.');}finally{setBusy(false);}};
+ const browseWinbox=()=>{setError('');setNotice('Windows will open a file picker. Select winbox.exe or winbox64.exe; the path is saved for this Windows user.');window.location.href='hyperfamily-winbox-config://browse';};
  const addCredential=async()=>{setBusy(true);setError('');try{await api.deviceAccess.createCredential({name,username,password,domain});setName('');setUsername('');setPassword('');setDomain('');await load();setNotice('Credential saved encrypted.');}catch(e){setError(e instanceof Error?e.message:'Could not save credential.');}finally{setBusy(false);}};
  const saveDevice=async(d:AccessDevice,port:number,credentialId:string|null)=>{try{await api.deviceAccess.saveDevice(d.id,{port,credentialId});await load();}catch(e){setError(e instanceof Error?e.message:'Could not save device access.');}};
  const removeCredential=async(id:string)=>{if(!window.confirm('Delete this credential?'))return;try{await api.deviceAccess.deleteCredential(id);await load();}catch(e){setError(e instanceof Error?e.message:'Could not delete credential.');}};
  return <div className="space-y-3">
   {error&&<p role="alert" className="rounded border border-error/30 bg-error/10 p-2 text-xs text-error">{error}</p>}
   {notice&&<p role="status" className="rounded border border-success/30 bg-success/10 p-2 text-xs">{notice}</p>}
-  <Card><CardHeader><div><CardTitle>Winbox application</CardTitle><CardDescription>Path on each workstation must match this configured path. Install the protocol launcher on each Windows user profile.</CardDescription></div></CardHeader>
-   <CardContent className="space-y-2 pt-3"><Label htmlFor="winbox-path">Executable path</Label><Input id="winbox-path" value={path} onChange={e=>setPath(e.target.value)} placeholder="C:\\Tools\\Winbox\\winbox64.exe"/>
-    <div className="flex flex-wrap gap-2"><Button size="sm" onClick={()=>void savePath()} disabled={busy}>Save path</Button><Button size="sm" variant="outline" onClick={()=>void load()}><IconRefresh className="size-3.5"/> Reload</Button></div>
-    <p className="text-[11px] text-muted-foreground">Supported filenames: winbox.exe and winbox64.exe. Browser-based file pickers cannot read a local executable path, so enter the path manually.</p>
+  <Card><CardHeader><div><CardTitle>Winbox application</CardTitle><CardDescription>Select the Winbox executable on this Windows workstation. The selection is stored per Windows user, not on the server.</CardDescription></div></CardHeader>
+   <CardContent className="space-y-2 pt-3">
+    <div className="flex flex-wrap items-center gap-2"><Button size="sm" onClick={browseWinbox}><IconFolderOpen className="size-3.5"/> Browse for Winbox</Button><Button size="sm" variant="outline" onClick={()=>void load()}><IconRefresh className="size-3.5"/> Reload</Button></div>
+    <p className="text-[11px] text-muted-foreground">Choose winbox.exe or winbox64.exe in the native Windows file picker. Browse requires the HyperFamily Winbox protocol launcher to be installed for your Windows user. Repeat this once on each workstation that will launch Winbox.</p>
    </CardContent>
   </Card>
   <Card><CardHeader><div><CardTitle className="flex items-center gap-1.5"><IconKey className="size-4 text-primary"/> Credential Manager</CardTitle><CardDescription>Shared credentials; passwords are encrypted and never returned to the browser.</CardDescription></div></CardHeader>

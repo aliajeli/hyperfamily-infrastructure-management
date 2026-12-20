@@ -35,6 +35,7 @@ Source: "..\scripts\install-versioned-release.ps1"; DestDir: "{app}\scripts"; Fl
 Source: "..\scripts\install-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\hyperfamily-winbox-launcher.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\scripts\hyperfamily-winbox-configure.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\install-winbox-protocol.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -68,6 +69,12 @@ begin
     if ExitCode <> 0 then
       RaiseException('HyperFamily installation failed (PowerShell exit code ' + IntToStr(ExitCode) +
         '). Setup log: ' + ExpandConstant('{log}'));
+    ScriptPath := ExpandConstant('{app}\scripts\install-winbox-protocol.ps1');
+    if not RunPowerShell(ScriptPath, '', ExitCode) then
+      RaiseException('Could not register the HyperFamily Winbox protocols.');
+    if ExitCode <> 0 then
+      RaiseException('HyperFamily Winbox protocol registration failed (PowerShell exit code ' +
+        IntToStr(ExitCode) + ').');
   end;
 end;
 
