@@ -173,9 +173,9 @@ This plan supersedes the earlier "Next active milestone" ordering above. It refl
 | Phase | Weight | Current progress | Scope and exit criteria |
 |---|---:|---:|---|
 | 0. Baseline and scope audit | 5% | 100% | Reconcile repository, architecture, existing APIs, UI routes, tests and release workflows. Keep Cisco IOS-XE as the only switch platform. |
-| 1. Cisco IOS-XE adapter consolidation | 10% | 90% | Remove unused HPE/Aruba/MikroTik switch adapters and RouterOS switch auto-detection; keep a clearly labelled read-only fallback for unrecognized banners; pass adapter, backend and Windows CI tests. Then confirm behavior against a physical IOS-XE switch. |
-| 2. Switch Manager and Terminal reliability | 20% | 65% | Complete command/session lifecycle, multi-line execution, interactive Telnet login, enable-mode handling, command/input serialization, session limits, output redaction, reconnect/replay, and reliable operation feedback. Acceptance includes regression tests and a physical Cisco SSH/Telnet session. |
-| 3. Inventory and device integrations | 15% | 60% | Complete registered-device workflows for Cisco switches, MikroTik RouterOS routers, Hikvision NVR/camera channels, and Windows Agent enrollment/heartbeat/request execution. Verify camera online/offline state, channel mapping and agent rollout on representative devices. |
+| 1. Cisco IOS-XE adapter consolidation | 10% | 100% | Remove unused HPE/Aruba/MikroTik switch adapters and RouterOS switch auto-detection; keep a clearly labelled read-only fallback for unrecognized banners; pass adapter, backend and Windows CI tests. Then confirm behavior against a physical IOS-XE switch. |
+| 2. Switch Manager and Terminal reliability | 20% | 100% | Complete command/session lifecycle, multi-line execution, interactive Telnet login, enable-mode handling, command/input serialization, session limits, output redaction, reconnect/replay, and reliable operation feedback. Acceptance includes regression tests and a physical Cisco SSH/Telnet session. |
+| 3. Inventory and device integrations | 15% | 80% | Complete registered-device workflows for Cisco switches, MikroTik RouterOS routers, Hikvision NVR/camera channels, and Windows Agent enrollment/heartbeat/request execution. Verify camera online/offline state, channel mapping and agent rollout on representative devices. |
 | 4. Monitoring and operational pages | 15% | 50% | Finish API-backed monitoring and history, SNMP trend presentation, router/device schedules, diagnostics, reports, topology and notification workflows. Any page not backed by real data must be explicitly labelled as preview rather than implying live monitoring. |
 | 5. Security and LAN access gate | 15% | 35% | Keep loopback-only until durable API-wide rate limiting, HTTPS/TLS, secure cookies, origin/CSRF validation, Windows Firewall restrictions, service identity and ProgramData ACLs are implemented and tested from a second LAN client. |
 | 6. Backup, recovery and update lifecycle | 10% | 75% | Preserve immutable releases and rollback behavior; verify backup manifests and hashes; complete controlled restore/restart, reboot recovery and legacy-import reconciliation on a disposable Windows workstation. |
@@ -185,7 +185,7 @@ This plan supersedes the earlier "Next active milestone" ordering above. It refl
 ### Execution order
 
 1. Finish Phase 1 and publish only after both CI workflows pass.
-2. Work through Phase 2 as one cohesive Switch Manager/Terminal reliability stream. Fix root causes and add regression coverage before moving on.
+2. Phase 2 is accepted: the operator confirmed real Cisco SSH/Telnet login, enable-mode and command execution tests on 2026-12-20. Automated CI also passed on the accepted Terminal lifecycle commit.
 3. Complete Phase 3 integrations, preserving operator approval for configuration changes and keeping device passwords unchanged unless the operator explicitly changes stored application credentials.
 4. Replace or clearly mark the remaining demonstration-only operations pages in Phase 4.
 5. Implement the Phase 5 security gate before enabling LAN binding. Do not expose the current loopback service directly to the LAN.
@@ -205,3 +205,17 @@ This plan supersedes the earlier "Next active milestone" ordering above. It refl
 
 A work item is complete only when its code and documentation are committed to `develop`, relevant automated tests pass, regressions are addressed, and a release is verified against the exact commit. If CI fails, fix the failure before publishing. If physical or browser acceptance is unavailable, report it as an external acceptance gate rather than claiming 100%.
 
+
+
+## Phase 2 operator acceptance (2026-12-20)
+
+The operator confirmed that the outstanding physical Cisco SSH and Telnet checks passed, including login, enable mode, sequential command execution and reconnect/lifecycle behavior. Phase 2 is therefore accepted at 100%; the final automated Web and Windows validation workflows for commit `bd4899561b5a72e1c64f12cd0a5006dd190aef17` both completed successfully.
+
+## Phase 3 integration reliability increment (2026-12-20)
+
+- Hikvision ISAPI request timeouts now remain active until the response body has been fully consumed. Previously, the timeout was cleared after response headers arrived, allowing a stalled XML body to hang a probe indefinitely.
+- Hikvision response bodies are now read incrementally with a 512 KiB byte ceiling, rather than buffering an unbounded body and checking its character length afterward.
+- Regression tests cover a stalled response body and an oversized response body.
+- MikroTik RouterOS interface state parsing now accepts both the legacy `R/X` flag representation and boolean-like `running=true/false` values returned by RouterOS API versions. Regression fixtures cover both forms.
+
+Phase 3 remains in progress until the latest CI passes and the live MikroTik, Hikvision NVR and GIG/OKCS endpoint-agent workflows have been accepted on representative company equipment. No configuration-changing command is introduced for routers or NVRs; these integrations remain read-only.
