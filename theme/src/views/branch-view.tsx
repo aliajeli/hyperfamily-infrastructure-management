@@ -7,7 +7,6 @@ import {
   IconNetwork,
   IconPencil,
   IconPhone,
-  IconRouter,
   IconTrash,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -19,7 +18,6 @@ import { api, deviceTypeLabel, type HistorySample } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
-import { RouterDetailsDialog } from '@/views/router-details-dialog';
 
 const LATENCY_DAYS = 1;
 
@@ -30,7 +28,6 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
   const [historyError, setHistoryError] = useState('');
   const [checking, setChecking] = useState(false);
   const [activeTab, setActiveTab] = useState(tab ?? 'overview');
-  const [routerDetails, setRouterDetails] = useState(false);
 
   const branch = branches.find((item) => item.id === branchId);
   const branchDevices = useMemo(() => devices.filter((device) => device.branch === branch?.name), [devices, branch]);
@@ -114,8 +111,8 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
             <IconActivity className="size-4" /> {checking ? 'Checking…' : 'Run ICMP check'}
           </Button>
           {router && (
-            <Button variant="outline" size="sm" onClick={() => setRouterDetails(true)}>
-              <IconRouter className="size-4" /> Router details
+            <Button variant="outline" size="sm" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(router.id)}/launch`)}>
+              Open Router
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={() => navigate({ page: 'BranchEditor', branchId: branch.id })}><IconPencil className="size-4" /> Edit</Button>
@@ -255,14 +252,6 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
         </TabsContent>
       </Tabs>
 
-      {router && (
-        <RouterDetailsDialog
-          open={routerDetails}
-          deviceId={router.id}
-          deviceName={router.name}
-          onClose={() => setRouterDetails(false)}
-        />
-      )}
     </div>
   );
 }

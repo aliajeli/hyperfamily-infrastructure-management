@@ -80,7 +80,7 @@ export function DevicesView() {
                         port map, which is where a read fills them in.
                       */}
                       {['router', 'access point'].includes(device.type.toLowerCase()) && (
-                        <Button variant="outline" size="xs" onClick={() => void api.deviceAccess.launch(device.id).then((result) => { window.location.href = result.uri; }).catch((error) => window.alert(error instanceof Error ? error.message : 'Winbox could not be opened.'))}>Open in Winbox</Button>
+                        <Button variant="outline" size="xs" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(device.id)}/launch`)}>Open in Winbox</Button>
                       )}
                       {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
