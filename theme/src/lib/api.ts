@@ -35,7 +35,8 @@ type RequestInitWithAuth = RequestInit & { skipAuthRedirect?: boolean };
 async function request<T>(path: string, options: RequestInitWithAuth = {}): Promise<T> {
   const { skipAuthRedirect, ...init } = options;
   const headers = new Headers(init.headers);
-  if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+  if (init.body !== undefined && !isFormData && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
   try {
     /*
@@ -1030,6 +1031,7 @@ export const api = {
   deviceAccess: {
     settings: () => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings'),
     saveSettings: (winboxPath:string) => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings', json('PUT',{winboxPath})),
+    uploadWinbox: (file:File) => { const data=new FormData(); data.append('file',file,file.name); return request<{winboxPath:string;configured:boolean;fileName:string;size:number;sha256:string}>('/api/v1/device-access/winbox',{method:'POST',body:data}); },
     devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null}[]>('/api/v1/device-access/devices'),
     saveDevice: (id:string,input:{port:number;credentialId:string|null}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),

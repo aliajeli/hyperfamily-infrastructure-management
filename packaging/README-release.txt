@@ -11,7 +11,17 @@ Install:
 
 The service is intentionally bound to loopback. LAN access is disabled until the security
 and HTTPS acceptance gates are complete. Branch/device inventory is persisted in SQLite.
-Router and access-point availability is measured with ICMP. Winbox is opened through a per-user Windows URI handler. To enable it on a workstation, copy hyperfamily-winbox-launcher.ps1 and install-winbox-protocol.ps1 from the installed scripts folder to that workstation, then run install-winbox-protocol.ps1 in the interactive user's PowerShell session. Configure the Winbox executable path in Settings > Device Access. The configured executable path must exist on each workstation.
+
+Winbox:
+- Open Settings > Device Access and click Browse for Winbox.
+- The browser opens its standard file chooser. Select winbox.exe or winbox64.exe.
+- The selected file is validated and copied into %ProgramData%\HyperFamily\Infrastructure\winbox.
+  The original file is not modified. The browser does not disclose the source file's absolute
+  path, so HyperFamily keeps an application-managed local copy.
+- The installer registers the hyperfamily-winbox URI handler machine-wide. Open in Winbox
+  starts the configured executable in the interactive desktop session.
+- Because the service currently listens only on 127.0.0.1, the browser and service must run
+  on the same PC.
 
 Monitoring jobs, topology and remote-desktop screens remain limited by their documented acceptance gates.
 

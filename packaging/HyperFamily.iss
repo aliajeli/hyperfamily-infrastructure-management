@@ -35,7 +35,6 @@ Source: "..\scripts\install-versioned-release.ps1"; DestDir: "{app}\scripts"; Fl
 Source: "..\scripts\install-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\hyperfamily-winbox-launcher.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\hyperfamily-winbox-configure.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\install-winbox-protocol.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
 

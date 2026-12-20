@@ -79,6 +79,20 @@ jobs:
             Write-Host "::error title=Unit tests failed::$safe"
             exit $code
           }
+      - name: Validate Winbox URI handler registration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & scripts/install-winbox-protocol.ps1 -Scope CurrentUser
+          $urlProtocol = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\hyperfamily-winbox' -Name 'URL Protocol').'URL Protocol'
+          $command = (Get-Item -LiteralPath 'HKCU:\Software\Classes\hyperfamily-winbox\shell\open\command').GetValue('')
+          if ($urlProtocol -ne '') { throw 'Winbox URL Protocol marker was not registered.' }
+          if ($command -notlike '*hyperfamily-winbox-launcher.ps1*' -or $command -notlike '*"%1"*') { throw "Winbox URI handler command is invalid: $command" }
+          if (-not (Test-Path -LiteralPath 'scripts/hyperfamily-winbox-launcher.ps1' -PathType Leaf)) { throw 'Winbox launcher script is missing.' }
+          $iss = Get-Content -LiteralPath 'packaging/HyperFamily.iss' -Raw
+          if ($iss -notmatch 'install-winbox-protocol\.ps1' -or $iss -notmatch 'hyperfamily-winbox-launcher\.ps1') { throw 'Installer is missing its Winbox launcher protocol files.' }
+          Write-Host 'Winbox URI handler registration and installer references validated.'
+
       - name: Publish production Node dependencies
         shell: pwsh
         run: npm prune --omit=dev
