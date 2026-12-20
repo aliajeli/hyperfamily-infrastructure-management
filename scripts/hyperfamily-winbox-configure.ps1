@@ -1,13 +1,35 @@
 $ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
   $dialog = New-Object System.Windows.Forms.OpenFileDialog
   $dialog.Title = 'Select MikroTik Winbox executable'
   $dialog.Filter = 'Winbox executable (winbox.exe;winbox64.exe)|winbox.exe;winbox64.exe|Executable files (*.exe)|*.exe'
   $dialog.CheckFileExists = $true
   $dialog.Multiselect = $false
   $dialog.RestoreDirectory = $true
-  if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  $dialog.DereferenceLinks = $true
+
+  # Use a visible top-most owner so the picker is not hidden behind the browser.
+  $owner = New-Object System.Windows.Forms.Form
+  $owner.TopMost = $true
+  $owner.ShowInTaskbar = $false
+  $owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
+  $owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+  $owner.Size = New-Object System.Drawing.Size(1,1)
+  $owner.Opacity = 0.01
+  $owner.Show()
+  $owner.Activate()
+
+  try {
+    $result = $dialog.ShowDialog($owner)
+  } finally {
+    $owner.Close()
+    $owner.Dispose()
+    $dialog.Dispose()
+  }
+
+  if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
     $fileName = [IO.Path]::GetFileName($dialog.FileName)
     if ($fileName -notmatch '^winbox(64)?\.exe$') {
       [System.Windows.Forms.MessageBox]::Show('Select winbox.exe or winbox64.exe.', 'HyperFamily Winbox', 'OK', 'Warning') | Out-Null
@@ -19,7 +41,11 @@ try {
     [System.Windows.Forms.MessageBox]::Show('Winbox path saved for the current Windows user.', 'HyperFamily Winbox', 'OK', 'Information') | Out-Null
   }
 } catch {
-  Add-Type -AssemblyName PresentationFramework
-  [System.Windows.MessageBox]::Show($_.Exception.Message, 'HyperFamily Winbox', 'OK', 'Error') | Out-Null
+  try {
+    Add-Type -AssemblyName PresentationFramework
+    [System.Windows.MessageBox]::Show($_.Exception.Message, 'HyperFamily Winbox', 'OK', 'Error') | Out-Null
+  } catch {
+    Write-Error $_.Exception.Message
+  }
   exit 1
 }

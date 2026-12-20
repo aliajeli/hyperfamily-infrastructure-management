@@ -15,7 +15,7 @@ export function DeviceAccessSettings() {
  const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [notice,setNotice]=useState('');
  const load=async()=>{const [c,d]=await Promise.all([api.deviceAccess.credentials(),api.deviceAccess.devices()]);setCredentials(c);setDevices(d);};
  useEffect(()=>{void load().catch(e=>setError(e instanceof Error?e.message:'Could not load Device Access settings.'));},[]);
- const browseWinbox=()=>{setError('');setNotice('Windows will open a file picker. Select winbox.exe or winbox64.exe; the path is saved for this Windows user.');window.location.href='hyperfamily-winbox-config://browse';};
+ const browseWinbox=()=>{setError('');setNotice('If prompted, allow HyperFamily to open the Windows file picker.');window.location.href='hyperfamily-winbox-config://browse';};
  const addCredential=async()=>{setBusy(true);setError('');try{await api.deviceAccess.createCredential({name,username,password,domain});setName('');setUsername('');setPassword('');setDomain('');await load();setNotice('Credential saved encrypted.');}catch(e){setError(e instanceof Error?e.message:'Could not save credential.');}finally{setBusy(false);}};
  const saveDevice=async(d:AccessDevice,port:number,credentialId:string|null)=>{try{await api.deviceAccess.saveDevice(d.id,{port,credentialId});await load();}catch(e){setError(e instanceof Error?e.message:'Could not save device access.');}};
  const removeCredential=async(id:string)=>{if(!window.confirm('Delete this credential?'))return;try{await api.deviceAccess.deleteCredential(id);await load();}catch(e){setError(e instanceof Error?e.message:'Could not delete credential.');}};
