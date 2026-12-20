@@ -205,7 +205,7 @@ function startTelnetSwitch(options = {}) {
       while (newline !== -1) {
         const line = pending.slice(0, newline).trim();
         pending = pending.slice(newline + (pending[newline] === '\r' && pending[newline + 1] === '\n' ? 2 : 1));
-        if (line) handle(line);
+        if (line) dispatch(line);
         // A real CLI answers an empty line by printing its prompt again, which is
         // how a client nudges a screen that is waiting.
         // Only an idle, logged-in CLI answers an empty line with its prompt. A device
@@ -460,6 +460,15 @@ function startTelnetSwitch(options = {}) {
       }
       socket.write('% Invalid input detected at \'^\' marker.\r\n');
       prompt();
+    };
+
+    /** Delay one named command to exercise timeout and stream-desynchronization handling. */
+    const dispatch = (line) => {
+      if (line === options.delayCommand) {
+        setTimeout(() => handle(line), Math.max(0, Number(options.commandDelayMs ?? 0)));
+      } else {
+        handle(line);
+      }
     };
 
     socket.on('error', () => undefined);
