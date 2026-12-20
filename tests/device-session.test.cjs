@@ -375,3 +375,32 @@ test.describe('the prompt a screen is showing', () => {
     assert.equal(promptFromScreen('').test('Switch#'), true);
   });
 });
+
+test.it('serializes concurrent commands on one prompt-driven shell', async () => {
+  const mock = await startTelnetSwitch({ enableSecret: ENABLE_SECRET });
+  servers.push(mock);
+  const { session } = await openTransport({
+    host: '127.0.0.1',
+    port: mock.port,
+    protocol: 'telnet',
+    username: 'admin',
+    password: 'switch-pass',
+    hostKey: null,
+    enableSecret: ENABLE_SECRET,
+  });
+  sessions.push(session);
+  const runner = await openDeviceRunner(session, 'shell', undefined, { enableSecret: ENABLE_SECRET });
+  try {
+    const [version, interfaces] = await Promise.all([
+      runner.exec('show version', 10_000),
+      runner.exec('show interfaces status', 10_000),
+    ]);
+    assert.match(version.output, /Cisco IOS Software/);
+    assert.doesNotMatch(version.output, /Port\s+Name\s+Status/);
+    assert.match(interfaces.output, /Port\s+Name\s+Status/);
+    assert.doesNotMatch(interfaces.output, /Cisco IOS Software/);
+    assert.deepEqual(mock.state.input.slice(4), ['show version', 'show interfaces status']);
+  } finally {
+    runner.close();
+  }
+});
