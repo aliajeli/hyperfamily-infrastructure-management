@@ -1027,6 +1027,17 @@ export const api = {
    * switch answer over SNMP. The community string is sent per request and is
    * never stored, so it cannot leak from the browser's storage.
    */
+  deviceAccess: {
+    settings: () => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings'),
+    saveSettings: (winboxPath:string) => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings', json('PUT',{winboxPath})),
+    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null}[]>('/api/v1/device-access/devices'),
+    saveDevice: (id:string,input:{port:number;credentialId:string|null}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
+    launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
+    credentials: () => request<{id:string;name:string;username:string;domain:string;assigned_count:number}[]>('/api/v1/device-access/credentials'),
+    createCredential: (input:{name:string;username:string;password:string;domain:string}) => request('/api/v1/device-access/credentials',json('POST',input)),
+    updateCredential: (id:string,input:Record<string,string>) => request('/api/v1/device-access/credentials/'+encodeURIComponent(id),json('PUT',input)),
+    deleteCredential: (id:string) => request('/api/v1/device-access/credentials/'+encodeURIComponent(id),json('DELETE')),
+  },
   ports: {
     list: (deviceId: string) =>
       request<SwitchPort[]>(`/api/v1/devices/${encodeURIComponent(deviceId)}/ports`),

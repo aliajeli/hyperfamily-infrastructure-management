@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import { RouterDetailsDialog } from '@/views/router-details-dialog';
 import { IconDeviceDesktop, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -7,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { deviceTypeLabel } from '@/lib/api';
+import { api, deviceTypeLabel } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
@@ -19,7 +18,6 @@ export function DevicesView() {
   const [branch, setBranch] = useState('all');
   const [status, setStatus] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [selectedRouter, setSelectedRouter] = useState<{ id: string; name: string } | null>(null);
 
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
@@ -81,8 +79,8 @@ export function DevicesView() {
                         Reported: the separate ports page is gone; the ports live on the switch's
                         port map, which is where a read fills them in.
                       */}
-                      {device.type.toLowerCase() === 'router' && (
-                        <Button variant="outline" size="xs" onClick={() => setSelectedRouter({ id: device.id, name: device.name })}>Router API</Button>
+                      {['router', 'access point'].includes(device.type.toLowerCase()) && (
+                        <Button variant="outline" size="xs" onClick={() => void api.deviceAccess.launch(device.id).then((result) => { window.location.href = result.uri; }).catch((error) => window.alert(error instanceof Error ? error.message : 'Winbox could not be opened.'))}>Open in Winbox</Button>
                       )}
                       {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
@@ -104,14 +102,7 @@ export function DevicesView() {
           )}
         </CardContent>
       </Card>
-      {selectedRouter && (
-        <RouterDetailsDialog
-          open={Boolean(selectedRouter)}
-          deviceId={selectedRouter.id}
-          deviceName={selectedRouter.name}
-          onClose={() => setSelectedRouter(null)}
-        />
-      )}
+
     </div>
   );
 }

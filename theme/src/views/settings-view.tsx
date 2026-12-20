@@ -19,6 +19,7 @@ import { MonitoringSettings } from '@/views/settings/monitoring-settings';
 import { UpdatesSettings } from '@/views/settings/updates';
 import { CameraCredentials } from '@/views/settings/camera-credentials';
 import { AgentsSettings } from '@/views/settings/agents';
+import { DeviceAccessSettings } from '@/views/settings/device-access';
 
 const fmtBytes = (value: number) =>
   value >= 1073741824 ? `${(value / 1073741824).toFixed(2)} GB` : value >= 1048576 ? `${(value / 1048576).toFixed(1)} MB` : `${Math.round(value / 1024)} KB`;
@@ -77,6 +78,7 @@ export function SettingsView() {
         <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="monitoring"><IconSettings className="size-3.5" /> Monitoring</TabsTrigger>
           <TabsTrigger value="cameras"><IconDeviceCctv className="size-3.5" /> Camera accounts</TabsTrigger>
+          <TabsTrigger value="device-access">Device Access</TabsTrigger>
           <TabsTrigger value="updates"><IconCloudDownload className="size-3.5" /> Updates</TabsTrigger>
           <TabsTrigger value="agents"><IconRobot className="size-3.5" /> Agents</TabsTrigger>
           <TabsTrigger value="backups"><IconDatabase className="size-3.5" /> Backups</TabsTrigger>
@@ -89,6 +91,10 @@ export function SettingsView() {
 
         <TabsContent value="cameras" className="mt-3">
           <CameraCredentials />
+        </TabsContent>
+
+        <TabsContent value="device-access" className="mt-3">
+          <DeviceAccessSettings />
         </TabsContent>
 
         <TabsContent value="agents" className="mt-3">

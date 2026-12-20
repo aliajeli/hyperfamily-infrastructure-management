@@ -14,8 +14,8 @@ import { SystemModule } from './system/system.module';
 import { CamerasModule } from './cameras/cameras.module';
 import { SwitchTablesModule } from './switch-tables/switch-tables.module';
 import { SwitchManagerModule } from './switch-manager/switch-manager.module';
-import { RoutersModule } from './routers/routers.module';
 import { AgentsModule } from './agents/agents.module';
+import { DeviceAccessModule } from './device-access/device-access.module';
 
 @Module({
   imports: [
@@ -29,8 +29,8 @@ import { AgentsModule } from './agents/agents.module';
     CamerasModule,
     SwitchTablesModule,
     SwitchManagerModule,
-    RoutersModule,
     AgentsModule,
+    DeviceAccessModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],
