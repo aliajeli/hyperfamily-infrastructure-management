@@ -266,6 +266,7 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
       return;
     }
     let cancelled = false;
+    let terminalEnded = false;
     let retry: number | undefined;
 
     const connect = () => {
@@ -312,13 +313,25 @@ export function TerminalPane({ session, active, theme, fontSize, onClose, onFocu
         } else if (message.type === 'error' && message.message) {
           write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`);
         } else if (message.type === 'exit') {
+          // The backend has ended this session, not merely this websocket. Do not
+          // reconnect to a session that can no longer be attached.
+          terminalEnded = true;
           setState('closed');
           setReason(message.reason ?? '');
           write(`\r\n\x1b[90m[session closed${message.reason ? `: ${message.reason}` : ''}]\x1b[0m\r\n`);
+          ws.close(1000, 'Terminal session ended');
         }
       };
-      ws.onclose = () => {
-        if (cancelled) return;
+      ws.onclose = (event) => {
+        if (cancelled || terminalEnded) return;
+        // Policy close means the session is unavailable (closed, expired or no longer
+        // owned). Retrying it forever only creates a websocket reconnect loop.
+        if (event.code === 1008) {
+          terminalEnded = true;
+          setState('failed');
+          setReason(event.reason || 'The terminal session is no longer available.');
+          return;
+        }
         setState((current) => (current === 'closed' ? current : 'connecting'));
         // Back off during switch reboot or a transient network outage.
         const baseDelay = Math.min(30_000, 750 * 2 ** Math.min(retryCount.current, 5));
