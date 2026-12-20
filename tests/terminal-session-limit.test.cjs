@@ -52,6 +52,7 @@ test.describe('Terminal session capacity', () => {
       log: { end: () => { calls.logEnded = true; } },
       loggedBytes: 0,
       channel: { close: () => { calls.channelClosed = true; } },
+      transportClose: () => { calls.transportClosed = true; },
       pty: { kill: () => { calls.ptyKilled = true; } },
       listeners: new Set(),
       lastActivityMs: Date.now(),
@@ -73,6 +74,7 @@ test.describe('Terminal session capacity', () => {
     assert.equal(service.sessions.has('old-0'), false);
     assert.equal(service.sessions.has('fresh'), true);
     assert.equal(calls.channelClosed, true);
+    assert.equal(calls.transportClosed, true);
     assert.equal(calls.ptyKilled, true);
     assert.equal(calls.logEnded, true);
   });
@@ -90,6 +92,7 @@ test.describe('Terminal session capacity', () => {
     assert.equal(service.sessions.has('rejected'), false);
     assert.equal(rejected.info.status, 'failed');
     assert.equal(calls.channelClosed, true);
+    assert.equal(calls.transportClosed, true);
     assert.equal(calls.ptyKilled, true);
     assert.equal(calls.logEnded, true);
   });
