@@ -404,3 +404,32 @@ test.it('serializes concurrent commands on one prompt-driven shell', async () =>
     runner.close();
   }
 });
+
+test.it('retires a prompt-driven shell after a command timeout', async () => {
+  const mock = await startTelnetSwitch({
+    enableSecret: ENABLE_SECRET,
+    delayCommand: 'show version',
+    commandDelayMs: 350,
+  });
+  servers.push(mock);
+  const { session } = await openTransport({
+    host: '127.0.0.1',
+    port: mock.port,
+    protocol: 'telnet',
+    username: 'admin',
+    password: 'switch-pass',
+    hostKey: null,
+    enableSecret: ENABLE_SECRET,
+  });
+  sessions.push(session);
+  const runner = await openDeviceRunner(session, 'shell', undefined, { enableSecret: ENABLE_SECRET });
+  const [timedOut, blocked] = await Promise.all([
+    runner.exec('show version', 100),
+    runner.exec('show interfaces status', 1000),
+  ]);
+  assert.equal(timedOut.failed, 'timeout');
+  assert.equal(blocked.failed, 'timeout');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(mock.state.input.slice(4), ['show version']);
+  runner.close();
+});
