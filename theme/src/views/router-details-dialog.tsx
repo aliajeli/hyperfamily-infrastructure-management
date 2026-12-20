@@ -240,7 +240,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
                 <div className="space-y-1"><Label htmlFor="router-api-mode" className="text-[11px]">Connection type</Label><select id="router-api-mode" value={secure ? 'tls' : 'plain'} onChange={(event) => { const next = event.target.value === 'tls'; setPort((current) => current === (secure ? '8729' : '8728') ? (next ? '8729' : '8728') : current); setSecure(next); }} className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"><option value="plain">API (TCP)</option><option value="tls">API-SSL (TLS)</option></select></div>
               </div>
               <div className="mt-2 flex items-center gap-2">
-                <Button size="sm" onClick={() => void saveAndConnect() disabled={busy !== ''}>
+                <Button size="sm" onClick={() => void saveAndConnect()} disabled={busy !== ''}>
                   {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />}
                   Save and read the router
                 </Button>
