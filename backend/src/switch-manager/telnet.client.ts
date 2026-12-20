@@ -258,6 +258,8 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     const dataHandlers: ((chunk: string) => void)[] = [];
     /** Readers of the same filtered stream, used by `exec` so it never sees IAC bytes. */
     const execTextHandlers = new Set<(chunk: string) => void>();
+    /** Serialize command transactions: Telnet has one byte stream and one prompt. */
+    let execTail: Promise<void> = Promise.resolve();
     const closeHandlers: ((reason: string) => void)[] = [];
     let loggedIn = false;
     /** Which credential step the handshake is at; a step is answered once per attempt. */
@@ -1173,8 +1175,12 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
        */
       waitingForAccount: () => waitingForTypedAccount,
       loginFailure: () => (settled && !loggedIn ? loginFailureText || 'The login did not complete.' : ''),
-      exec: (command, timeoutMs = 20_000) =>
-        execOnStream(writeLine, execTextHandlers, command, timeoutMs),
+      exec: (command, timeoutMs = 20_000) => {
+        const result = execTail.then(() => execOnStream(writeLine, execTextHandlers, command, timeoutMs));
+        // A failed command must not poison the queue; the next command still gets its turn.
+        execTail = result.then(() => undefined, () => undefined);
+        return result;
+      },
       shell: async (columns) => {
         // NAWS is offered, not assumed: a device that did not agree to it would
         // read the sub-negotiation as garbage. The window size is therefore not
