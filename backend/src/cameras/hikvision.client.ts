@@ -84,6 +84,9 @@ async function readBoundedBody(response: Response, signal: AbortSignal): Promise
     }
     return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total).toString('utf8');
   } finally {
+    // A timeout can win the race while reader.read() is still pending. Cancel
+    // before releasing the lock so the pending read is settled cleanly.
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
