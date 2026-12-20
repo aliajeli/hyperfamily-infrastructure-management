@@ -12,6 +12,8 @@ export type RouterSource = {
   deviceName: string;
   branchName: string;
   host: string;
+  port: number;
+  secure: boolean;
   hasCredentials: boolean;
   lastCheckedAt: string | null;
 };
@@ -72,7 +74,7 @@ export class RoutersService {
   /** Router devices and whether an API account is stored for them. */
   listSources(): RouterSource[] {
     const rows = this.db.connection
-      .prepare(`SELECT d.id, d.name, d.management_ip, b.name AS branch_name, c.username, c.password_ciphertext,
+      .prepare(`SELECT d.id, d.name, d.management_ip, b.name AS branch_name, c.username, c.password_ciphertext, c.api_port, c.api_secure,
                        (SELECT last_checked_at FROM monitoring_checks m WHERE m.device_id = d.id) AS last_checked_at
         FROM devices d
         JOIN branches b ON b.id = d.branch_id
@@ -81,19 +83,21 @@ export class RoutersService {
         ORDER BY b.name COLLATE NOCASE, d.name COLLATE NOCASE`)
       .all() as {
         id: string; name: string; management_ip: string; branch_name: string;
-        username: string | null; password_ciphertext: string | null; last_checked_at: string | null;
+        username: string | null; password_ciphertext: string | null; api_port: number | null; api_secure: number | null; last_checked_at: string | null;
       }[];
     return rows.map((row) => ({
       deviceId: row.id,
       deviceName: row.name,
       branchName: row.branch_name,
       host: row.management_ip,
+      port: row.api_port ?? (row.api_secure ? 8729 : 8728),
+      secure: row.api_secure === 1,
       hasCredentials: Boolean(row.username) && Boolean(row.password_ciphertext),
       lastCheckedAt: row.last_checked_at,
     }));
   }
 
-  saveCredentials(deviceId: string, username: string, password: string, actorId: string) {
+  saveCredentials(deviceId: string, username: string, password: string, actorId: string, port = 8728, secure = false) {
     const device = this.db.connection
       .prepare('SELECT id, device_type FROM devices WHERE id = ?')
       .get(deviceId) as { id: string; device_type: string } | undefined;
@@ -103,15 +107,30 @@ export class RoutersService {
     }
     if (!/^[0-9a-zA-Z._-]{1,64}$/.test(username)) throw new BadRequestException('Username is not valid.');
     if (password.length > 200) throw new BadRequestException('Password is too long.');
+    this.validateConnection(port, secure);
     const sealed = sealSecret(password);
     this.db.connection
-      .prepare(`INSERT INTO router_credentials (device_id, username, password_ciphertext, password_iv, password_tag, updated_at)
-        VALUES (?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      .prepare(`INSERT INTO router_credentials (device_id, username, password_ciphertext, password_iv, password_tag, api_port, api_secure, updated_at)
+        VALUES (?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         ON CONFLICT(device_id) DO UPDATE SET username=excluded.username, password_ciphertext=excluded.password_ciphertext,
-          password_iv=excluded.password_iv, password_tag=excluded.password_tag, updated_at=excluded.updated_at`)
-      .run(deviceId, username, sealed.ciphertext, sealed.iv, sealed.tag);
+          password_iv=excluded.password_iv, password_tag=excluded.password_tag, api_port=excluded.api_port,
+          api_secure=excluded.api_secure, updated_at=excluded.updated_at`)
+      .run(deviceId, username, sealed.ciphertext, sealed.iv, sealed.tag, port, secure ? 1 : 0);
     this.audit(actorId, 'router.credentials_saved', deviceId, { username });
-    return { deviceId, hasCredentials: Boolean(username && sealed.ciphertext) };
+    return { deviceId, hasCredentials: Boolean(username && sealed.ciphertext), port, secure };
+  }
+
+  updateConnection(deviceId: string, port: number, secure: boolean, actorId: string) {
+    this.validateConnection(port, secure);
+    const result = this.db.connection.prepare(`UPDATE router_credentials SET api_port = ?, api_secure = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE device_id = ?`).run(port, secure ? 1 : 0, deviceId);
+    if (result.changes === 0) throw new BadRequestException('Save the RouterOS API credentials before changing connection settings.');
+    this.audit(actorId, 'router.connection_updated', deviceId, { port, secure });
+    return { deviceId, port, secure };
+  }
+
+  private validateConnection(port: number, secure: boolean): void {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('API port must be an integer from 1 to 65535.');
+    if (typeof secure !== 'boolean') throw new BadRequestException('Connection type is invalid.');
   }
 
   clearCredentials(deviceId: string, actorId: string) {
@@ -143,7 +162,7 @@ export class RoutersService {
     const started = Date.now();
     let connection: RouterOsConnection | null = null;
     try {
-      connection = await RouterOsConnection.open({ host: source.host });
+      connection = await RouterOsConnection.open({ host: source.host, port: stored?.api_port ?? (stored?.api_secure ? 8729 : 8728), secure: stored?.api_secure === 1 });
       await connection.login(resolvedUser, resolvedPassword);
       const resources = await connection.command('/system/resource/print');
       return {
@@ -245,7 +264,7 @@ export class RoutersService {
   private credentialRow(deviceId: string) {
     return this.db.connection
       .prepare('SELECT * FROM router_credentials WHERE device_id = ?')
-      .get(deviceId) as { device_id: string; username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
+      .get(deviceId) as { device_id: string; username: string; password_ciphertext: string; password_iv: string; password_tag: string; api_port: number | null; api_secure: number | null } | undefined;
   }
 
   /** Open one authenticated, read-only session for a registered router. */
@@ -267,7 +286,7 @@ export class RoutersService {
     }
     let connection: RouterOsConnection;
     try {
-      connection = await RouterOsConnection.open({ host: source.host });
+      connection = await RouterOsConnection.open({ host: source.host, port: credential.api_port ?? (credential.api_secure ? 8729 : 8728), secure: credential.api_secure === 1 });
     } catch (error) {
       throw this.asHttp(error);
     }

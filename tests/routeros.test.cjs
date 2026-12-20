@@ -362,7 +362,10 @@ test('service reads identity, resources, addresses and interfaces from the mock 
   process.env.HYPERFAMILY_ROUTEROS_PORT = String(mock.port);
   try {
     const service = serviceOf(fixture.db);
-    service.saveCredentials(fixture.routerId, 'admin', 'secret123456', fixture.actorId);
+    service.saveCredentials(fixture.routerId, 'admin', 'secret123456', fixture.actorId, mock.port, false);
+    const configured = service.listSources().find((item) => item.deviceId === fixture.routerId);
+    assert.equal(configured.port, mock.port, 'the custom port is persisted per router');
+    assert.equal(configured.secure, false);
 
     const info = await service.info(fixture.routerId);
     assert.equal(info.identity, 'core-router');

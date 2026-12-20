@@ -1141,11 +1141,10 @@ export const api = {
         `/api/v1/routers/${encodeURIComponent(deviceId)}/test`,
         json('POST', { ...(username ? { username } : {}), ...(password !== undefined ? { password } : {}) }),
       ),
-    saveCredentials: (deviceId: string, username: string, password: string) =>
-      request<{ deviceId: string; hasCredentials: boolean }>(
-        `/api/v1/routers/${encodeURIComponent(deviceId)}/credentials`,
-        json('PUT', { username, password }),
-      ),
+    saveCredentials: (deviceId: string, username: string, password: string, port: number, secure: boolean) =>
+      request<{ deviceId: string; hasCredentials: boolean; port: number; secure: boolean }>(`/api/v1/routers/${encodeURIComponent(deviceId)}/credentials`, json('PUT', { username, password, port, secure })),
+    updateConnection: (deviceId: string, port: number, secure: boolean) =>
+      request<{ deviceId: string; port: number; secure: boolean }>(`/api/v1/routers/${encodeURIComponent(deviceId)}/connection`, json('PUT', { port, secure })),
     clearCredentials: (deviceId: string) =>
       request<{ deviceId: string; hasCredentials: boolean }>(
         `/api/v1/routers/${encodeURIComponent(deviceId)}/credentials`,

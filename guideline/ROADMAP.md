@@ -219,3 +219,10 @@ The operator confirmed that the outstanding physical Cisco SSH and Telnet checks
 - MikroTik RouterOS interface state parsing now accepts both the legacy `R/X` flag representation and boolean-like `running=true/false` values returned by RouterOS API versions. Regression fixtures cover both forms.
 
 Phase 3 remains in progress until the latest CI passes and the live MikroTik, Hikvision NVR and GIG/OKCS endpoint-agent workflows have been accepted on representative company equipment. No configuration-changing command is introduced for routers or NVRs; these integrations remain read-only.
+
+
+## Per-router RouterOS API connection settings
+
+The Router Details workflow stores an independent API port and transport mode for each registered MikroTik router. TCP API defaults to 8728 and API-SSL to 8729. Operators can set a custom port (1–65535), choose API or API-SSL, save settings and test the connection without changing router configuration. Existing encrypted credentials are retained when only connection settings are updated. Migration 0030 adds the settings without rebuilding existing credential rows.
+
+Status: IMPLEMENTED IN SOURCE; automated CI and physical MikroTik acceptance pending.

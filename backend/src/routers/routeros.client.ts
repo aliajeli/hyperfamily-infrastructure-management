@@ -35,8 +35,8 @@ export class RouterOsError extends Error {
 }
 
 /** Default RouterOS API ports: plain and API-over-TLS. */
-export const ROUTEROS_PORT = 8291;
-export const ROUTEROS_TLS_PORT = 8292;
+export const ROUTEROS_PORT = 8728;
+export const ROUTEROS_TLS_PORT = 8729;
 const CONNECT_TIMEOUT_MS = 8_000;
 const IDLE_TIMEOUT_MS = 10_000;
 /** Upper bound on one reply, so a misbehaving device cannot exhaust memory. */
@@ -187,12 +187,13 @@ export class RouterOsConnection {
   static open(options: RouterOsConnectionOptions): Promise<RouterOsConnection> {
     const timeoutMs = options.timeoutMs ?? CONNECT_TIMEOUT_MS;
     const secure = options.secure === true;
-    // A non-default API port is set once for the installation (or the test
-    // fixture) with HYPERFAMILY_ROUTEROS_PORT; per-device ports are not part
-    // of the inventory, so the default stays the RouterOS standard.
-    const port = options.port
-      ?? Number(process.env.HYPERFAMILY_ROUTEROS_PORT ?? (secure ? ROUTEROS_TLS_PORT : ROUTEROS_PORT))
-      ?? (secure ? ROUTEROS_TLS_PORT : ROUTEROS_PORT);
+    // Explicit per-device settings take precedence. Keep the environment override
+    // only as a backwards-compatible fallback for callers without one.
+    const configuredPort = process.env.HYPERFAMILY_ROUTEROS_PORT;
+    const port = options.port ?? (configuredPort ? Number(configuredPort) : (secure ? ROUTEROS_TLS_PORT : ROUTEROS_PORT));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return Promise.reject(new RouterOsError('The configured RouterOS API port is invalid.', 'protocol'));
+    }
     return new Promise((resolve, reject) => {
       const onError = (error: Error): void => {
         clearTimeout(timer);

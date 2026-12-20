@@ -58,6 +58,9 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
   const [hasCredentials, setHasCredentials] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [port, setPort] = useState('8728');
+  const [secure, setSecure] = useState(false);
+  const [connectionDirty, setConnectionDirty] = useState(false);
   const [info, setInfo] = useState<RouterInfo | null>(null);
   const [interfaces, setInterfaces] = useState<RouterInterfaceRow[]>([]);
   const [busy, setBusy] = useState<'load' | 'save' | 'test' | 'clear' | ''>('');
@@ -71,6 +74,9 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
       const sources = await api.routers.sources();
       const source = sources.find((item) => item.deviceId === deviceId);
       setHasCredentials(Boolean(source?.hasCredentials));
+      setPort(String(source?.port ?? (source?.secure ? 8729 : 8728)));
+      setSecure(Boolean(source?.secure));
+      setConnectionDirty(false);
       if (!source?.hasCredentials) {
         setInfo(null);
         setInterfaces([]);
@@ -92,7 +98,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
   useEffect(() => {
     if (!open) {
       setUsername('');
-      setPassword('');
+      setPassword(''); setPort('8728'); setSecure(false); setConnectionDirty(false);
       setInfo(null);
       setInterfaces([]);
       setError('');
@@ -112,7 +118,9 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
     setError('');
     setNotice('');
     try {
-      await api.routers.saveCredentials(deviceId, username.trim(), password);
+      const apiPort = Number(port);
+      if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) { setError('API port must be an integer from 1 to 65535.'); setBusy(''); return; }
+      await api.routers.saveCredentials(deviceId, username.trim(), password, apiPort, secure);
       setPassword('');
       setNotice('Credentials stored encrypted. Reading the router…');
       const [routerInfo, interfaceList] = await Promise.all([
@@ -120,6 +128,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
         api.routers.interfaces(deviceId),
       ]);
       setHasCredentials(true);
+      setConnectionDirty(false);
       setInfo(routerInfo);
       setInterfaces(interfaceList.interfaces);
       setNotice('');
@@ -129,6 +138,19 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
     } finally {
       setBusy('');
     }
+  };
+
+  const saveConnection = async () => {
+    const apiPort = Number(port);
+    if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) { setError('API port must be an integer from 1 to 65535.'); return; }
+    setBusy('save'); setError(''); setNotice('');
+    try {
+      await api.routers.updateConnection(deviceId, apiPort, secure);
+      setConnectionDirty(false);
+      const [routerInfo, interfaceList] = await Promise.all([api.routers.info(deviceId), api.routers.interfaces(deviceId)]);
+      setInfo(routerInfo); setInterfaces(interfaceList.interfaces); setNotice('Connection settings saved and router read successfully.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Connection settings could not be saved.'); }
+    finally { setBusy(''); }
   };
 
   const test = async () => {
@@ -203,7 +225,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
             <div className="rounded-lg border border-border bg-secondary/30 p-3">
               <p className="text-xs font-semibold">RouterOS API account</p>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                Stored encrypted in the central database and used only for read-only queries against {info?.host || 'this router'}.
+                Stored encrypted in the central database and used only for read-only queries. Enter the API port and connection type enabled on the MikroTik.
               </p>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 <div className="space-y-1">
@@ -214,9 +236,11 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
                   <Label htmlFor="router-password" className="text-[11px]">Password</Label>
                   <Input id="router-password" type="password" value={password} autoComplete="new-password" onChange={(event) => setPassword(event.target.value)} placeholder="RouterOS password" />
                 </div>
+                <div className="space-y-1"><Label htmlFor="router-api-port" className="text-[11px]">API port</Label><Input id="router-api-port" type="number" min={1} max={65535} value={port} onChange={(event) => setPort(event.target.value)} placeholder="8728" /></div>
+                <div className="space-y-1"><Label htmlFor="router-api-mode" className="text-[11px]">Connection type</Label><select id="router-api-mode" value={secure ? 'tls' : 'plain'} onChange={(event) => { const next = event.target.value === 'tls'; setPort((current) => current === (secure ? '8729' : '8728') ? (next ? '8729' : '8728') : current); setSecure(next); }} className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"><option value="plain">API (TCP)</option><option value="tls">API-SSL (TLS)</option></select></div>
               </div>
               <div className="mt-2 flex items-center gap-2">
-                <Button size="sm" onClick={() => void saveAndConnect()} disabled={busy !== ''}>
+                <Button size="sm" onClick={() => void saveAndConnect() disabled={busy !== ''}>
                   {busy === 'save' ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />}
                   Save and read the router
                 </Button>
@@ -225,6 +249,8 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
           )}
 
           {hasCredentials && (
+            <>
+            <div className="rounded-lg border border-border bg-secondary/30 p-3"><p className="text-xs font-semibold">RouterOS API connection</p><div className="mt-2 grid gap-2 sm:grid-cols-2"><div className="space-y-1"><Label htmlFor="router-api-port-existing" className="text-[11px]">API port</Label><Input id="router-api-port-existing" type="number" min={1} max={65535} value={port} onChange={(event) => { setPort(event.target.value); setConnectionDirty(true); }} /></div><div className="space-y-1"><Label htmlFor="router-api-mode-existing" className="text-[11px]">Connection type</Label><select id="router-api-mode-existing" value={secure ? 'tls' : 'plain'} onChange={(event) => { const next = event.target.value === 'tls'; setPort((current) => current === (secure ? '8729' : '8728') ? (next ? '8729' : '8728') : current); setSecure(next); setConnectionDirty(true); }} className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"><option value="plain">API (TCP)</option><option value="tls">API-SSL (TLS)</option></select></div></div><div className="mt-2"><Button size="sm" variant="outline" onClick={() => void saveConnection()} disabled={busy !== '' || !connectionDirty}>Save connection settings</Button></div></div>
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => void load()} disabled={busy !== ''}>
                 {busy === 'load' ? <IconLoader2 className="size-4 animate-spin" /> : <IconRefresh className="size-4" />} Refresh
@@ -237,6 +263,7 @@ export function RouterDetailsDialog({ open, deviceId, deviceName, onClose }: Pro
               </Button>
               {busy === 'load' && !info && <span className="text-[11px] text-muted-foreground">Reading the router…</span>}
             </div>
+            </>
           )}
 
           {info && (

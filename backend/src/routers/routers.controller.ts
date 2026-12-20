@@ -4,7 +4,7 @@ import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
 import { RoutersService } from './routers.service';
 
-const CREDENTIAL_FIELDS = ['username', 'password'] as const;
+const CREDENTIAL_FIELDS = ['username', 'password', 'port', 'secure'] as const;
 
 const actorOf = (request: Request): string =>
   (request as Request & { user?: { id?: string } }).user?.id ?? '';
@@ -52,7 +52,13 @@ export class RoutersController {
   @Put(':deviceId/credentials')
   saveCredentials(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
     const input = parseInputObject(body, CREDENTIAL_FIELDS);
-    return this.routers.saveCredentials(deviceId, String(input.username ?? ''), String(input.password ?? ''), actorOf(request));
+    return this.routers.saveCredentials(deviceId, String(input.username ?? ''), String(input.password ?? ''), actorOf(request), Number(input.port ?? 8728), input.secure === true);
+  }
+
+  @Put(':deviceId/connection')
+  updateConnection(@Param('deviceId') deviceId: string, @Body() body: unknown, @Req() request: Request) {
+    const input = parseInputObject(body, ['port', 'secure']);
+    return this.routers.updateConnection(deviceId, Number(input.port), input.secure === true, actorOf(request));
   }
 
   @Delete(':deviceId/credentials')
