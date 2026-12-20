@@ -160,8 +160,9 @@ function startMockRouter(options = {}) {
         return;
       }
       if (command === '/interface/print') {
-        reply(['!re', '=name=ether1', '=type=ether', '=mac-address=4C:5E:0C:11:22:33', '=mtu=1500', '=flags=R']);
-        reply(['!re', '=name=sfp1', '=type=ether', '=mac-address=4C:5E:0C:44:55:66', '=mtu=1500', '=flags=X']);
+        reply(['!re', '=name=ether1', '=type=ether', '=mac-address=4C:5E:0C:11:22:33', '=mtu=1500', '=running=true']);
+        reply(['!re', '=name=sfp1', '=type=ether', '=mac-address=4C:5E:0C:44:55:66', '=mtu=1500', '=running=false']);
+        reply(['!re', '=name=ether2', '=type=ether', '=mac-address=4C:5E:0C:77:88:99', '=mtu=1500', '=flags=R']);
         reply(['!done']);
         return;
       }
@@ -376,10 +377,11 @@ test('service reads identity, resources, addresses and interfaces from the mock 
     assert.equal(info.addresses[1].disabled, true);
 
     const interfaces = await service.interfaces(fixture.routerId);
-    assert.equal(interfaces.interfaces.length, 2);
+    assert.equal(interfaces.interfaces.length, 3);
     assert.equal(interfaces.interfaces[0].name, 'ether1');
     assert.equal(interfaces.interfaces[0].status, 'up');
     assert.equal(interfaces.interfaces[1].status, 'down');
+    assert.equal(interfaces.interfaces[2].status, 'up', 'legacy RouterOS R flags remain supported');
     assert.equal(interfaces.interfaces[0].macAddress, '4C:5E:0C:11:22:33');
 
     // Only login and print-class commands were sent on the wire: nothing on
