@@ -11,8 +11,9 @@ Install:
 
 The service is intentionally bound to loopback. LAN access is disabled until the security
 and HTTPS acceptance gates are complete. Branch/device inventory is persisted in SQLite.
-Monitoring, jobs, topology and remote-access screens remain demonstrative; no live network
-operations are enabled.
+Router and access-point availability is measured with ICMP. Winbox is opened through a per-user Windows URI handler. To enable it on a workstation, copy hyperfamily-winbox-launcher.ps1 and install-winbox-protocol.ps1 from the installed scripts folder to that workstation, then run install-winbox-protocol.ps1 in the interactive user's PowerShell session. Configure the Winbox executable path in Settings > Device Access. The configured executable path must exist on each workstation.
+
+Monitoring jobs, topology and remote-desktop screens remain limited by their documented acceptance gates.
 
 Uninstall:
 Use Windows Apps & Features. The service is removed, while application data under
