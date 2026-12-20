@@ -25,7 +25,7 @@ export function DeviceAccessSettings() {
   <Card><CardHeader><div><CardTitle>Winbox application</CardTitle><CardDescription>Select the Winbox executable on this Windows workstation. The selection is stored per Windows user, not on the server.</CardDescription></div></CardHeader>
    <CardContent className="space-y-2 pt-3">
     <div className="flex flex-wrap items-center gap-2"><Button size="sm" onClick={browseWinbox}><IconFolderOpen className="size-3.5"/> Browse for Winbox</Button><Button size="sm" variant="outline" onClick={()=>void load()}><IconRefresh className="size-3.5"/> Reload</Button></div>
-    <p className="text-[11px] text-muted-foreground">Choose winbox.exe or winbox64.exe in the native Windows file picker. Browse requires the HyperFamily Winbox protocol launcher to be installed for your Windows user. Repeat this once on each workstation that will launch Winbox.</p>
+    <p className="text-[11px] text-muted-foreground">Choose winbox.exe or winbox64.exe in the native Windows file picker. Browse requires the HyperFamily Winbox protocol to be installed on this workstation. Repeat this once on each workstation that will launch Winbox.</p>
    </CardContent>
   </Card>
   <Card><CardHeader><div><CardTitle className="flex items-center gap-1.5"><IconKey className="size-4 text-primary"/> Credential Manager</CardTitle><CardDescription>Shared credentials; passwords are encrypted and never returned to the browser.</CardDescription></div></CardHeader>

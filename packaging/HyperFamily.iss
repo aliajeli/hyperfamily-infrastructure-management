@@ -68,6 +68,12 @@ begin
     if ExitCode <> 0 then
       RaiseException('HyperFamily installation failed (PowerShell exit code ' + IntToStr(ExitCode) +
         '). Setup log: ' + ExpandConstant('{log}'));
+    ScriptPath := ExpandConstant('{app}\\scripts\\install-winbox-protocol.ps1');
+    if not RunPowerShell(ScriptPath, '', ExitCode) then
+      RaiseException('Could not launch the Winbox protocol registration script.');
+    if ExitCode <> 0 then
+      RaiseException('Winbox protocol registration failed (PowerShell exit code ' + IntToStr(ExitCode) +
+        '). Setup log: ' + ExpandConstant('{log}'));
   end;
 end;
 

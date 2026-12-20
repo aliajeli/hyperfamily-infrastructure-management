@@ -21,23 +21,27 @@ try {
   $owner.Show()
   $owner.Activate()
 
+  $selectedPath = $null
   try {
     $result = $dialog.ShowDialog($owner)
+    if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+      $selectedPath = $dialog.FileName
+    }
   } finally {
     $owner.Close()
     $owner.Dispose()
     $dialog.Dispose()
   }
 
-  if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
-    $fileName = [IO.Path]::GetFileName($dialog.FileName)
+  if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $selectedPath) {
+    $fileName = [IO.Path]::GetFileName($selectedPath)
     if ($fileName -notmatch '^winbox(64)?\.exe$') {
       [System.Windows.Forms.MessageBox]::Show('Select winbox.exe or winbox64.exe.', 'HyperFamily Winbox', 'OK', 'Warning') | Out-Null
       exit 1
     }
     $key = 'HKCU:\Software\HyperFamily\Winbox'
     New-Item -Path $key -Force | Out-Null
-    New-ItemProperty -Path $key -Name 'ExecutablePath' -Value $dialog.FileName -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $key -Name 'ExecutablePath' -Value $selectedPath -PropertyType String -Force | Out-Null
     [System.Windows.Forms.MessageBox]::Show('Winbox path saved for the current Windows user.', 'HyperFamily Winbox', 'OK', 'Information') | Out-Null
   }
 } catch {
