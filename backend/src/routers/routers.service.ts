@@ -219,9 +219,9 @@ export class RoutersService {
           // RouterOS API versions expose running state as either an R/X flag or a boolean-like property.
           const running = String(row.running ?? '').trim().toLowerCase();
           const status: RouterInterface['status'] =
-            running === 'true' || running === 'yes' || running === '1' || /\\bup\\b|running|\\bR\\b/i.test(flags)
+            running === 'true' || running === 'yes' || running === '1' || /\bup\b|running|\bR\b/i.test(flags)
               ? 'up'
-              : running === 'false' || running === 'no' || running === '0' || /\\bdown\\b|not\\s*running|\\bX\\b/i.test(flags)
+              : running === 'false' || running === 'no' || running === '0' || /\bdown\b|not\s*running|\bX\b/i.test(flags)
                 ? 'down'
                 : 'unknown';
           return {
