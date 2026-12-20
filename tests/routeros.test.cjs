@@ -405,7 +405,7 @@ test('a rejected stored password fails the read with an auth error and keeps the
   process.env.HYPERFAMILY_ROUTEROS_PORT = String(mock.port);
   try {
     const service = serviceOf(fixture.db);
-    service.saveCredentials(fixture.routerId, 'admin', 'secret123456', fixture.actorId);
+    service.saveCredentials(fixture.routerId, 'admin', 'secret123456', fixture.actorId, mock.port, false);
     const test1 = await service.testCredentials(fixture.routerId);
     assert.equal(test1.ok, false);
     assert.equal(test1.errorKind, 'auth');
