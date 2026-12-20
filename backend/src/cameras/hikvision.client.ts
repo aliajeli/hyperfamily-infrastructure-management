@@ -68,7 +68,7 @@ async function readBoundedBody(response: Response, signal: AbortSignal): Promise
         if (signal.aborted) abortListener();
         else signal.addEventListener('abort', abortListener, { once: true });
       });
-      let result: ReadableStreamReadResult<Uint8Array>;
+      let result: Awaited<ReturnType<typeof reader.read>>;
       try {
         result = await Promise.race([reader.read(), aborted]);
       } finally {
