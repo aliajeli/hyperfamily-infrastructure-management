@@ -346,6 +346,8 @@ export type RouterSource = {
   deviceName: string;
   branchName: string;
   host: string;
+  port: number;
+  secure: boolean;
   hasCredentials: boolean;
   lastCheckedAt: string | null;
 };
