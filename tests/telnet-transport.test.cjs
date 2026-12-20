@@ -777,3 +777,33 @@ test('telnet: concurrent exec calls are serialized on the single command stream'
     await device.close();
   }
 });
+
+test('telnet: a command timeout closes the unframed stream and blocks queued commands', async () => {
+  const device = await startTelnetSwitch({
+    delayCommand: 'show version',
+    commandDelayMs: 350,
+  });
+  const { openTelnetSession } = dist('telnet.client.js');
+  let session;
+  try {
+    session = await openTelnetSession({
+      host: device.host,
+      port: device.port,
+      username: 'admin',
+      password: 'switch-pass',
+      readyTimeoutMs: 15000,
+    });
+
+    const first = session.exec('show version', 100);
+    const second = session.exec('show interfaces status', 1000);
+    const [timedOut, blocked] = await Promise.all([first, second]);
+
+    assert.equal(timedOut.failed, 'timeout');
+    assert.equal(blocked.failed, 'timeout');
+    // The second command must never be written into the response window of the first.
+    assert.deepEqual(device.state.input.slice(2), ['show version']);
+  } finally {
+    session?.close();
+    await device.close();
+  }
+});
