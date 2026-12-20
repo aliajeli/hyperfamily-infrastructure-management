@@ -7,6 +7,11 @@ const assert = require('node:assert/strict');
 // The source is TypeScript; the tests load the compiled backend output.
 const { sealSecret, openSecret } = require('../backend-dist/cameras/camera-crypto.js');
 const { parseChannelsXml, parseDeviceInfoXml, buildDigestHeader, parseDigestChallenge, parseChannelStatusXml } = require('../backend-dist/cameras/hikvision-parse.js');
+const originalCameraTimeout = process.env.HYPERFAMILY_CAMERA_TIMEOUT_MS;
+process.env.HYPERFAMILY_CAMERA_TIMEOUT_MS = '50';
+const { fetchDeviceInfo } = require('../backend-dist/cameras/hikvision.client.js');
+if (originalCameraTimeout === undefined) delete process.env.HYPERFAMILY_CAMERA_TIMEOUT_MS;
+else process.env.HYPERFAMILY_CAMERA_TIMEOUT_MS = originalCameraTimeout;
 
 test('camera secrets round-trip and never store plaintext', () => {
   const sealed = sealSecret('Hik12345');
@@ -139,4 +144,49 @@ test('the plain channel listing never invents an online state', () => {
 
 test('a firmware without the status collection is parsed as an empty map', () => {
   assert.deepEqual(parseChannelStatusXml('<ResponseStatus><statusCode>4</statusCode></ResponseStatus>'), {});
+});
+
+
+test('ISAPI timeout remains active while a response body is being streamed', async () => {
+  const previousFetch = global.fetch;
+  global.fetch = async (_url, options) => {
+    if (!options.headers?.authorization) {
+      return new Response('', {
+        status: 401,
+        headers: { 'www-authenticate': 'Digest realm="NVR", nonce="abc", qop="auth"' },
+      });
+    }
+    return new Response(new ReadableStream({
+      pull() { return new Promise(() => undefined); },
+    }), { status: 200 });
+  };
+  try {
+    await assert.rejects(
+      () => fetchDeviceInfo('192.0.2.10', false, 'admin', 'secret'),
+      (error) => error?.kind === 'network' && /timed out/i.test(error.message),
+    );
+  } finally {
+    global.fetch = previousFetch;
+  }
+});
+
+test('ISAPI response size is capped while streaming rather than after full buffering', async () => {
+  const previousFetch = global.fetch;
+  global.fetch = async (_url, options) => {
+    if (!options.headers?.authorization) {
+      return new Response('', {
+        status: 401,
+        headers: { 'www-authenticate': 'Digest realm="NVR", nonce="abc", qop="auth"' },
+      });
+    }
+    return new Response('x'.repeat(512 * 1024 + 1), { status: 200 });
+  };
+  try {
+    await assert.rejects(
+      () => fetchDeviceInfo('192.0.2.10', false, 'admin', 'secret'),
+      (error) => error?.kind === 'protocol' && /unexpectedly large/i.test(error.message),
+    );
+  } finally {
+    global.fetch = previousFetch;
+  }
 });
