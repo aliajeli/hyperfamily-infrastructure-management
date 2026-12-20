@@ -260,6 +260,8 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
     const execTextHandlers = new Set<(chunk: string) => void>();
     /** Serialize command transactions: Telnet has one byte stream and one prompt. */
     let execTail: Promise<void> = Promise.resolve();
+    /** A timed-out command leaves the unframed stream ambiguous; never reuse it. */
+    let execDesynchronized = false;
     const closeHandlers: ((reason: string) => void)[] = [];
     let loggedIn = false;
     /** Which credential step the handshake is at; a step is answered once per attempt. */
@@ -1176,8 +1178,21 @@ export function openTelnetSession(options: TelnetOptions): Promise<TelnetSession
       waitingForAccount: () => waitingForTypedAccount,
       loginFailure: () => (settled && !loggedIn ? loginFailureText || 'The login did not complete.' : ''),
       exec: (command, timeoutMs = 20_000) => {
-        const result = execTail.then(() => execOnStream(writeLine, execTextHandlers, command, timeoutMs));
+        const result = execTail.then(async () => {
+          // A timeout or disconnect destroys command/prompt framing on this single stream.
+          // Returning a failure is safer than sending another command into an unknown state.
+          if (execDesynchronized || socket.destroyed) {
+            return { output: '', exitCode: null, failed: 'timeout' as const };
+          }
+          const response = await execOnStream(writeLine, execTextHandlers, command, timeoutMs);
+          if (response.failed === 'timeout') {
+            execDesynchronized = true;
+            socket.destroy();
+          }
+          return response;
+        });
         // A failed command must not poison the queue; the next command still gets its turn.
+        // The stream guard above ensures that "turn" cannot write after a timeout.
         execTail = result.then(() => undefined, () => undefined);
         return result;
       },
