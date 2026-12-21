@@ -74,7 +74,7 @@ try {
   # GitHub Actions runners are non-interactive. Never show a modal dialog there:
   # surface the exact launcher failure to the test process instead of hanging the job.
   if ($env:HYPERFAMILY_WINBOX_CI -eq '1') {
-    throw $message
+    throw
   }
 
   try {
