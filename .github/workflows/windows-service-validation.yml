@@ -21,11 +21,13 @@ permissions:
 # Never cancel a run that may be publishing: two concurrent runs for the same
 # ref would race on the same GitHub release.
 concurrency:
-  group: windows-service-validation-${{ github.ref }}
+  # Separate the corrected Winbox validation run from the earlier hung runner.
+  group: windows-service-validation-winbox-fix-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   service-smoke:
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -106,6 +108,7 @@ jobs:
           Set-Content -LiteralPath $fakeExecutable -Value 'test-only placeholder' -NoNewline
           $captureFile = Join-Path $testDirectory 'launch-arguments.txt'
           $env:HYPERFAMILY_WINBOX_TEST_CAPTURE = $captureFile
+          $env:HYPERFAMILY_WINBOX_CI = '1'
           function Start-Process {
             [CmdletBinding()]
             param(
@@ -127,6 +130,7 @@ jobs:
           }
           Remove-Item Function:\Start-Process -ErrorAction SilentlyContinue
           Remove-Item Env:\HYPERFAMILY_WINBOX_TEST_CAPTURE -ErrorAction SilentlyContinue
+          Remove-Item Env:\HYPERFAMILY_WINBOX_CI -ErrorAction SilentlyContinue
           $iss = Get-Content -LiteralPath 'packaging/HyperFamily.iss' -Raw
           if ($iss -notmatch 'install-winbox-protocol\.ps1' -or $iss -notmatch 'hyperfamily-winbox-launcher\.ps1') { throw 'Installer is missing its Winbox launcher protocol files.' }
           Write-Host 'Winbox URI handler registration and installer references validated.'

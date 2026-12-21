@@ -62,6 +62,13 @@ try {
 } catch {
   $message = $_.Exception.Message
   Write-LauncherLog ("ERROR: " + $message)
+
+  # GitHub Actions runners are non-interactive. Never show a modal dialog there:
+  # surface the exact launcher failure to the test process instead of hanging the job.
+  if ($env:HYPERFAMILY_WINBOX_CI -eq '1') {
+    throw $message
+  }
+
   try {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
