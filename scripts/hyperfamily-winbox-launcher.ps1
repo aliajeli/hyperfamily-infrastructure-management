@@ -49,8 +49,12 @@ try {
   if (-not [int]::TryParse($portText, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
     throw 'The Winbox management port is invalid.'
   }
-  $parsedIp = $null
-  if (-not [System.Net.IPAddress]::TryParse($ip, [ref]$parsedIp) -or $parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+  try {
+    $parsedIp = [System.Net.IPAddress]::Parse($ip)
+  } catch {
+    throw 'The router management address is not a valid IPv4 address.'
+  }
+  if ($parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
     throw 'The router management address is not a valid IPv4 address.'
   }
 
