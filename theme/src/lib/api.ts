@@ -1435,16 +1435,11 @@ export const api = {
 
 /** Launch Winbox through the workstation's registered Windows protocol handler. */
 export async function launchWinboxDevice(deviceId: string) {
-  // Reserve a tab synchronously inside the user's click gesture. This avoids
-  // browsers treating the later custom-protocol navigation as an unsolicited popup.
-  const launchWindow = window.open('about:blank', '_blank');
-  try {
-    const result = await api.deviceAccess.launch(deviceId);
-    if (launchWindow) launchWindow.location.assign(result.uri);
-    else window.location.assign(result.uri);
-    return result;
-  } catch (error) {
-    launchWindow?.close();
-    throw error;
-  }
+  // Do not open an about:blank tab: window.open consumes transient user activation
+  // in Chromium and can prevent the custom Windows protocol from being dispatched.
+  // Navigate the existing tab instead; browsers keep the page in place when the
+  // registered external application accepts the custom protocol.
+  const result = await api.deviceAccess.launch(deviceId);
+  window.location.assign(result.uri);
+  return result;
 }

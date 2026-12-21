@@ -1,16 +1,68 @@
 param([Parameter(Mandatory=$true)][string]$Uri)
+
 $ErrorActionPreference = 'Stop'
+
+function Write-LauncherLog {
+  param([string]$Message)
+  try {
+    $logDirectory = Join-Path $env:LOCALAPPDATA 'HyperFamily\Logs'
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+    Add-Content -LiteralPath (Join-Path $logDirectory 'winbox-launcher.log') -Value ("{0:u} {1}" -f (Get-Date), $Message) -Encoding UTF8
+  } catch {
+    # Diagnostics must never prevent the application launch.
+  }
+}
+
 try {
+  Write-LauncherLog ("Received URI: " + $Uri)
   $parsed = [System.Uri]::new($Uri)
-  if ($parsed.Scheme -ne 'hyperfamily-winbox' -or $parsed.Host -ne 'launch') { throw 'Unsupported launcher URI.' }
+  if ($parsed.Scheme -ne 'hyperfamily-winbox' -or $parsed.Host -ne 'launch') {
+    throw 'Unsupported HyperFamily Winbox launch address.'
+  }
+
   Add-Type -AssemblyName System.Web
   $query = [System.Web.HttpUtility]::ParseQueryString($parsed.Query)
-  $exe = $query.Get('exe'); $ip = $query.Get('ip'); $port = [int]$query.Get('port')
-  if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Winbox executable was not found on this computer.' }
-  if ([IO.Path]::GetFileName($exe) -notmatch '^winbox(64)?\.exe$') { throw 'Only winbox.exe or winbox64.exe can be launched.' }
-  if ($ip -notmatch '^(?:\d{1,3}\.){3}\d{1,3}$' -or $port -lt 1 -or $port -gt 65535) { throw 'Invalid device address or port.' }
-  Start-Process -FilePath $exe -ArgumentList @($ip + ':' + $port)
+  $exe = $query.Get('exe')
+  $ip = $query.Get('ip')
+  $portText = $query.Get('port')
+
+  if ([string]::IsNullOrWhiteSpace($exe)) {
+    throw 'No Winbox executable is configured. Open Settings > Device Access and select winbox.exe.'
+  }
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "Winbox executable was not found at '$exe'. Re-select Winbox on the computer running HyperFamily."
+  }
+  if ([IO.Path]::GetFileName($exe) -notmatch '^winbox(64)?\.exe$') {
+    throw 'The selected file must be named winbox.exe or winbox64.exe.'
+  }
+
+  $port = 0
+  if (-not [int]::TryParse($portText, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+    throw 'The Winbox management port is invalid.'
+  }
+  $parsedIp = $null
+  if (-not [System.Net.IPAddress]::TryParse($ip, [ref]$parsedIp) -or $parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+    throw 'The router management address is not a valid IPv4 address.'
+  }
+
+  $address = '{0}:{1}' -f $ip, $port
+  $workingDirectory = Split-Path -LiteralPath $exe -Parent
+  Write-LauncherLog ("Starting '$exe' with address '$address'.")
+  $process = Start-Process -FilePath $exe -ArgumentList $address -WorkingDirectory $workingDirectory -PassThru -ErrorAction Stop
+  Write-LauncherLog ("Winbox process started. PID=$($process.Id)")
 } catch {
-  Add-Type -AssemblyName PresentationFramework
-  [System.Windows.MessageBox]::Show($_.Exception.Message, 'HyperFamily Winbox Launcher', 'OK', 'Error') | Out-Null
+  $message = $_.Exception.Message
+  Write-LauncherLog ("ERROR: " + $message)
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show(
+      $message + [Environment]::NewLine + [Environment]::NewLine + 'Diagnostic log: ' +
+        (Join-Path $env:LOCALAPPDATA 'HyperFamily\Logs\winbox-launcher.log'),
+      'HyperFamily - Winbox launch failed',
+      [System.Windows.Forms.MessageBoxButtons]::OK,
+      [System.Windows.Forms.MessageBoxIcon]::Error
+    ) | Out-Null
+  } catch {
+    Write-LauncherLog ("Could not display error dialog: " + $_.Exception.Message)
+  }
 }

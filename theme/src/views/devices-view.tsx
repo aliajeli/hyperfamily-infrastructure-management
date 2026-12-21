@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { deviceTypeLabel, launchWinboxDevice } from '@/lib/api';
+import { deviceTypeLabel } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
@@ -18,16 +18,6 @@ export function DevicesView() {
   const [branch, setBranch] = useState('all');
   const [status, setStatus] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [launchError, setLaunchError] = useState('');
-
-  const openInWinbox = async (deviceId: string) => {
-    setLaunchError('');
-    try {
-      await launchWinboxDevice(deviceId);
-    } catch (error) {
-      setLaunchError(error instanceof Error ? error.message : 'Could not launch Winbox.');
-    }
-  };
 
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
@@ -37,7 +27,6 @@ export function DevicesView() {
 
   return (
     <div className="flex flex-col gap-3">
-      {launchError && <p role="alert" className="rounded border border-error/30 bg-error/10 p-2 text-xs text-error">{launchError}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -91,7 +80,7 @@ export function DevicesView() {
                         port map, which is where a read fills them in.
                       */}
                       {['router', 'access point'].includes(device.type.toLowerCase()) && (
-                        <Button variant="outline" size="xs" onClick={() => void openInWinbox(device.id)}>Open in Winbox</Button>
+                        <Button variant="outline" size="xs" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(device.id)}/launch`)}>Open in Winbox</Button>
                       )}
                       {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>

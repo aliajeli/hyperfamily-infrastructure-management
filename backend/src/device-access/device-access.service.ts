@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseService } from '../database/database.service';
@@ -191,6 +192,9 @@ export class DeviceAccessService {
     if (!device.management_ip) throw new BadRequestException('Device has no management IP.');
     const executable = this.settings().winboxPath;
     if (!executable) throw new BadRequestException('Select the Winbox executable in Settings > Device Access.');
+    if (!existsSync(executable)) {
+      throw new BadRequestException('The configured Winbox executable is missing from the HyperFamily computer. Select it again in Settings > Device Access.');
+    }
     return {
       uri: 'hyperfamily-winbox://launch?' + new URLSearchParams({
         exe: executable,
