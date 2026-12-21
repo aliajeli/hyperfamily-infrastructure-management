@@ -57,8 +57,16 @@ try {
   $address = '{0}:{1}' -f $ip, $port
   $workingDirectory = Split-Path -LiteralPath $exe -Parent
   Write-LauncherLog ("Starting '$exe' with address '$address'.")
-  $process = Start-Process -FilePath $exe -ArgumentList $address -WorkingDirectory $workingDirectory -PassThru -ErrorAction Stop
-  Write-LauncherLog ("Winbox process started. PID=$($process.Id)")
+  # CI exercises the real URI parsing and validation but records the launch
+  # arguments instead of starting a placeholder executable.
+  if (-not [string]::IsNullOrWhiteSpace($env:HYPERFAMILY_WINBOX_TEST_CAPTURE)) {
+    $capturePath = $env:HYPERFAMILY_WINBOX_TEST_CAPTURE
+    Set-Content -LiteralPath $capturePath -Value @($exe, $address, $workingDirectory) -Encoding UTF8
+    Write-LauncherLog 'Winbox launch arguments captured by the CI test hook.'
+  } else {
+    $process = Start-Process -FilePath $exe -ArgumentList $address -WorkingDirectory $workingDirectory -PassThru -ErrorAction Stop
+    Write-LauncherLog ("Winbox process started. PID=$($process.Id)")
+  }
 } catch {
   $message = $_.Exception.Message
   Write-LauncherLog ("ERROR: " + $message)

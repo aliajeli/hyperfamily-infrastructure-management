@@ -109,20 +109,6 @@ jobs:
           $captureFile = Join-Path $testDirectory 'launch-arguments.txt'
           $env:HYPERFAMILY_WINBOX_TEST_CAPTURE = $captureFile
           $env:HYPERFAMILY_WINBOX_CI = '1'
-          function Start-Process {
-            # This is a lightweight test double, not an advanced function.
-            # Declare ErrorAction explicitly so the launcher's common parameter
-            # does not participate in PowerShell parameter-set resolution.
-            param(
-              [Parameter(Mandatory=$true)][string]$FilePath,
-              [Parameter(Mandatory=$true)][string[]]$ArgumentList,
-              [string]$WorkingDirectory,
-              [switch]$PassThru,
-              [System.Management.Automation.ActionPreference]$ErrorAction = 'Continue'
-            )
-            Set-Content -LiteralPath $env:HYPERFAMILY_WINBOX_TEST_CAPTURE -Value (($FilePath) + [Environment]::NewLine + ($ArgumentList -join ' ') + [Environment]::NewLine + $WorkingDirectory)
-            return [pscustomobject]@{ Id = 4242 }
-          }
           $encodedExecutable = [uri]::EscapeDataString($fakeExecutable)
           $testUri = "hyperfamily-winbox://launch?exe=$encodedExecutable&ip=192.0.2.10&port=2121"
           & scripts/hyperfamily-winbox-launcher.ps1 -Uri $testUri
@@ -131,7 +117,6 @@ jobs:
           if ($captured.Count -lt 3 -or $captured[0] -ne $fakeExecutable -or $captured[1] -ne '192.0.2.10:2121' -or $captured[2] -ne $testDirectory) {
             throw "Winbox launch arguments were incorrect: $($captured -join ' | ')"
           }
-          Remove-Item Function:\Start-Process -ErrorAction SilentlyContinue
           Remove-Item Env:\HYPERFAMILY_WINBOX_TEST_CAPTURE -ErrorAction SilentlyContinue
           Remove-Item Env:\HYPERFAMILY_WINBOX_CI -ErrorAction SilentlyContinue
           $iss = Get-Content -LiteralPath 'packaging/HyperFamily.iss' -Raw
