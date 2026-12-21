@@ -20,11 +20,20 @@ try {
     throw 'Unsupported HyperFamily Winbox launch address.'
   }
 
-  Add-Type -AssemblyName System.Web
-  $query = [System.Web.HttpUtility]::ParseQueryString($parsed.Query)
-  $exe = $query.Get('exe')
-  $ip = $query.Get('ip')
-  $portText = $query.Get('port')
+  # Parse the URI without a System.Web dependency so the same script works
+  # under both Windows PowerShell 5.1 (the registered handler) and PowerShell 7 (CI).
+  $query = @{}
+  $rawQuery = $parsed.Query.TrimStart([char]'?')
+  foreach ($part in $rawQuery.Split('&')) {
+    if ([string]::IsNullOrWhiteSpace($part)) { continue }
+    $pair = $part.Split('=', 2)
+    $key = [System.Net.WebUtility]::UrlDecode($pair[0])
+    $value = if ($pair.Length -gt 1) { [System.Net.WebUtility]::UrlDecode($pair[1]) } else { '' }
+    $query[$key] = $value
+  }
+  $exe = [string]$query['exe']
+  $ip = [string]$query['ip']
+  $portText = [string]$query['port']
 
   if ([string]::IsNullOrWhiteSpace($exe)) {
     throw 'No Winbox executable is configured. Open Settings > Device Access and select winbox.exe.'
