@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Chart } from '@/components/chart';
-import { api, deviceTypeLabel, type HistorySample } from '@/lib/api';
+import { api, deviceTypeLabel, launchWinboxDevice, type HistorySample } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -28,10 +28,20 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
   const [historyError, setHistoryError] = useState('');
   const [checking, setChecking] = useState(false);
   const [activeTab, setActiveTab] = useState(tab ?? 'overview');
+  const [launchError, setLaunchError] = useState('');
 
   const branch = branches.find((item) => item.id === branchId);
   const branchDevices = useMemo(() => devices.filter((device) => device.branch === branch?.name), [devices, branch]);
   const router = branchDevices.find((device) => device.type.toLowerCase() === 'router');
+  const openRouter = async () => {
+    if (!router) return;
+    setLaunchError('');
+    try {
+      await launchWinboxDevice(router.id);
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : 'Could not launch Winbox.');
+    }
+  };
   const contacts = branchDevices.filter((device) => ['checkout', 'pos', 'client'].includes(device.type.toLowerCase()));
 
   useEffect(() => {
@@ -111,7 +121,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
             <IconActivity className="size-4" /> {checking ? 'Checking…' : 'Run ICMP check'}
           </Button>
           {router && (
-            <Button variant="outline" size="sm" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(router.id)}/launch`)}>
+            <Button variant="outline" size="sm" onClick={() => void openRouter()}>
               Open Router
             </Button>
           )}
@@ -119,6 +129,8 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
           <Button variant="destructive" size="sm" onClick={() => void deleteBranch(branch)}><IconTrash className="size-4" /> Delete</Button>
         </div>
       </div>
+
+      {launchError && <p role="alert" className="rounded border border-error/30 bg-error/10 p-2 text-xs text-error">{launchError}</p>}
 
       {historyError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">

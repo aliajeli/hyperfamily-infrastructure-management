@@ -1432,3 +1432,19 @@ export const api = {
     downloadUrl: (id: string) => `/api/v1/backups/${encodeURIComponent(id)}/download`,
   },
 };
+
+/** Launch Winbox through the workstation's registered Windows protocol handler. */
+export async function launchWinboxDevice(deviceId: string) {
+  // Reserve a tab synchronously inside the user's click gesture. This avoids
+  // browsers treating the later custom-protocol navigation as an unsolicited popup.
+  const launchWindow = window.open('about:blank', '_blank');
+  try {
+    const result = await api.deviceAccess.launch(deviceId);
+    if (launchWindow) launchWindow.location.assign(result.uri);
+    else window.location.assign(result.uri);
+    return result;
+  } catch (error) {
+    launchWindow?.close();
+    throw error;
+  }
+}

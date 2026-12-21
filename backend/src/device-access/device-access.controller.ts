@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Put, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Put, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
 import { DeviceAccessService } from './device-access.service';
@@ -21,7 +21,7 @@ export class DeviceAccessController {
  }
  @Get('devices') devices(){return this.service.devices();}
  @Put('devices/:id') saveDevice(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['port','credentialId']);return this.service.saveDevice(id,Number(i.port??2121),i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),actor(req));}
- @Get('devices/:id/launch') launch(@Param('id') id:string,@Res() response:Response){const result=this.service.launch(id);return response.redirect(302,result.uri);}
+ @Get('devices/:id/launch') launch(@Param('id') id:string){return this.service.launch(id);}
  @Get('credentials') credentials(){return this.service.credentials();}
  @Post('credentials') createCredential(@Body() body:unknown,@Req() req:Request){return this.service.createCredential(parseInputObject(body,['name','username','password','domain']),actor(req));}
  @Put('credentials/:id') updateCredential(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){return this.service.updateCredential(id,parseInputObject(body,['name','username','password','domain']),actor(req));}
