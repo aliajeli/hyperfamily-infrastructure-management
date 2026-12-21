@@ -110,12 +110,15 @@ jobs:
           $env:HYPERFAMILY_WINBOX_TEST_CAPTURE = $captureFile
           $env:HYPERFAMILY_WINBOX_CI = '1'
           function Start-Process {
-            [CmdletBinding()]
+            # This is a lightweight test double, not an advanced function.
+            # Declare ErrorAction explicitly so the launcher's common parameter
+            # does not participate in PowerShell parameter-set resolution.
             param(
               [Parameter(Mandatory=$true)][string]$FilePath,
               [Parameter(Mandatory=$true)][string[]]$ArgumentList,
               [string]$WorkingDirectory,
-              [switch]$PassThru
+              [switch]$PassThru,
+              [System.Management.Automation.ActionPreference]$ErrorAction = 'Continue'
             )
             Set-Content -LiteralPath $env:HYPERFAMILY_WINBOX_TEST_CAPTURE -Value (($FilePath) + [Environment]::NewLine + ($ArgumentList -join ' ') + [Environment]::NewLine + $WorkingDirectory)
             return [pscustomobject]@{ Id = 4242 }
