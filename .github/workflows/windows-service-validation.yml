@@ -94,7 +94,7 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/hyperfamily-winbox-launcher.ps1').Path, [ref]$launcherTokens, [ref]$launcherErrors) | Out-Null
           if ($launcherErrors.Count -gt 0) { throw "Winbox launcher PowerShell syntax is invalid: $($launcherErrors -join '; ')" }
           $apiSource = Get-Content -LiteralPath 'theme/src/lib/api.ts' -Raw
-          if ($apiSource -match "window\\.open\\(['\"]about:blank") { throw 'Winbox launch must not create an about:blank tab.' }
+          if ($apiSource -match 'window\\.open') { throw 'Winbox launch must not create an about:blank tab.' }
           if ($apiSource -notmatch 'window\\.location\\.assign\\(result\\.uri\\)') { throw 'Winbox launch must dispatch the registered URI from the current browser tab.' }
           $iss = Get-Content -LiteralPath 'packaging/HyperFamily.iss' -Raw
           if ($iss -notmatch 'install-winbox-protocol\.ps1' -or $iss -notmatch 'hyperfamily-winbox-launcher\.ps1') { throw 'Installer is missing its Winbox launcher protocol files.' }
