@@ -59,7 +59,7 @@ try {
   }
 
   $address = '{0}:{1}' -f $ip, $port
-  $workingDirectory = Split-Path -LiteralPath $exe -Parent
+  $workingDirectory = [System.IO.Path]::GetDirectoryName($exe)
   Write-LauncherLog ("Starting '$exe' with address '$address'.")
   # CI exercises the real URI parsing and validation but records the launch
   # arguments instead of starting a placeholder executable.
