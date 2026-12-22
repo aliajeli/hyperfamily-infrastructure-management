@@ -137,7 +137,7 @@ export function CalendarWidget() {
 
   return (
     <>
-      <Card className="dashboard-panel">
+      <Card className="dashboard-panel dashboard-calendar-card">
         <CardHeader className="dashboard-panel-header">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-1.5"><IconCalendarEvent className="size-4 text-primary" /> Persian calendar</CardTitle>
@@ -150,7 +150,7 @@ export function CalendarWidget() {
             <Button size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add event</Button>
           </div>
         </CardHeader>
-        <CardContent className="grid gap-4 pt-2 xl:grid-cols-[minmax(0,1.25fr)_minmax(250px,0.75fr)]">
+        <CardContent className="dashboard-calendar-content grid gap-3 pt-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(220px,0.75fr)]">
           <div className="min-w-0">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div><p className="text-sm font-semibold">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
@@ -172,7 +172,7 @@ export function CalendarWidget() {
                 const isFriday = date.getUTCDay() === 5;
                 const hasEvents = (eventsByDate.get(key)?.length ?? 0) > 0;
                 const classes = [
-                  'relative flex min-h-[42px] flex-col items-center justify-center rounded-md border text-xs transition-colors',
+                  'dashboard-calendar-day relative flex min-h-[32px] flex-col items-center justify-center rounded-md border text-xs transition-colors',
                   !inMonth ? 'border-transparent text-muted-foreground/35' : 'border-border/50',
                   isFriday || names.length ? 'text-destructive' : '',
                   isSelected ? 'border-primary bg-primary/10 font-bold ring-1 ring-primary/40' : 'hover:border-primary/40 hover:bg-accent',
@@ -210,7 +210,7 @@ export function CalendarWidget() {
               <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Events</span>
               <Button variant="ghost" size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add</Button>
             </div>
-            <div className="min-h-[150px] flex-1 space-y-2">
+            <div className="dashboard-calendar-events min-h-[100px] flex-1 space-y-2">
               {loading ? <p className="text-xs text-muted-foreground">Loading events…</p>
                 : selectedEvents.length ? selectedEvents.map((event) => (
                   <div key={event.id} className="group flex items-start gap-2 rounded-md border border-border/70 bg-card p-2">

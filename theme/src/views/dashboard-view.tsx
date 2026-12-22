@@ -1,41 +1,70 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  IconActivity,
-  IconAlertTriangle,
-  IconBuildingWarehouse,
-  IconCircleCheck,
-  IconDevicesPc,
-  IconRefresh,
-  IconRouter,
-  IconServerBolt,
-  IconArrowUpRight,
-} from '@tabler/icons-react';
+import { IconActivity, IconAlertTriangle, IconBuildingWarehouse, IconCircleCheck, IconRefresh } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Chart } from '@/components/chart';
 import { api, type DashboardPayload } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 import { CalendarWidget } from '@/views/calendar-widget';
 
-type BranchRow = {
+type BranchStatus = {
   id: string;
   name: string;
-  deviceCount: number;
-  reachable: number;
-  latestLatency: number | null;
-  averageLatency: number | null;
-  latency: number[];
+  routerIp: string;
+  result: 'reachable' | 'unreachable' | 'error' | 'unknown';
+  latency: number | null;
 };
 
-/**
- * Fixed three-row board: four statistics at 25% each, probe engine and
- * monitoring policy side by side, then branch connectivity which always fits
- * eight cards without scrolling the page.
- */
+const tehranClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+const tehranDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+  timeZone: 'Asia/Tehran', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+});
+
+function AnalogClock({ now }: { now: Date }) {
+  const values = Object.fromEntries(tehranClock.formatToParts(now).filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]));
+  const hour = values.hour ?? 0;
+  const minute = values.minute ?? 0;
+  const second = values.second ?? 0;
+  const hourAngle = ((hour % 12) * 30) + (minute * 0.5);
+  const minuteAngle = (minute * 6) + (second * 0.1);
+  const secondAngle = second * 6;
+
+  return (
+    <Card className="dashboard-clock-card h-full">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm">Tehran time</CardTitle>
+        <CardDescription>Live local time · Asia/Tehran</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col items-center gap-3 pb-4">
+        <div className="analog-clock relative aspect-square w-[min(100%,13rem)] rounded-full border border-primary/30 bg-gradient-to-br from-card to-secondary/70 shadow-inner">
+          {Array.from({ length: 12 }, (_, index) => (
+            <span key={index} className="absolute left-1/2 top-1/2 h-[44%] w-px origin-center bg-border/80"
+              style={{ transform: `translate(-50%, -50%) rotate(${index * 30}deg) translateY(-50%)` }} />
+          ))}
+          <span className="absolute inset-[13%] rounded-full border border-border/60" />
+          <span className="absolute bottom-1/2 left-1/2 h-[25%] w-[4px] rounded-full bg-foreground"
+            style={{ transform: `translateX(-50%) rotate(${hourAngle}deg)`, transformOrigin: 'bottom center' }} />
+          <span className="absolute bottom-1/2 left-1/2 h-[37%] w-[3px] rounded-full bg-primary"
+            style={{ transform: `translateX(-50%) rotate(${minuteAngle}deg)`, transformOrigin: 'bottom center' }} />
+          <span className="absolute bottom-1/2 left-1/2 h-[40%] w-px rounded-full bg-destructive"
+            style={{ transform: `translateX(-50%) rotate(${secondAngle}deg)`, transformOrigin: 'bottom center' }} />
+          <span className="absolute left-1/2 top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card bg-primary shadow" />
+        </div>
+        <div className="text-center">
+          <p className="font-mono text-2xl font-bold tracking-[0.12em] tabular-nums">
+            {tehranClock.format(now)}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground" dir="rtl">{tehranDate.format(now)}</p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function DashboardView() {
   const { branches, devices, navigate, notify } = useConsole();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
@@ -52,7 +81,7 @@ export function DashboardView() {
       setDashboard(await api.monitoring.dashboard());
       setError('');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Monitoring data could not be refreshed.');
+      setError(cause instanceof Error ? cause.message : 'Branch connectivity could not be refreshed.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -66,85 +95,61 @@ export function DashboardView() {
     return () => { window.clearInterval(timer); window.clearInterval(clockTimer); };
   }, []);
 
-  const checks = dashboard?.latest ?? [];
-  const reachable = checks.filter((check) => check.result === 'reachable').length;
-  const unreachable = checks.filter((check) => check.result === 'unreachable').length;
-  const probeErrors = checks.filter((check) => check.result === 'error').length;
-
-  const branchRows = useMemo<BranchRow[]>(() => branches.map((branch) => {
-    const branchDevices = devices.filter((device) => device.branch === branch.name);
-    const router = branchDevices.find((device) => device.type.toLowerCase() === 'router');
+  const branchRows = useMemo<BranchStatus[]>(() => branches.map((branch) => {
+    const router = devices.find((device) => device.branch === branch.name && device.type.toLowerCase() === 'router');
+    const check = router ? dashboard?.latest.find((item) => item.device_id === router.id) : undefined;
     const history = router ? dashboard?.routerHistory[router.id] ?? [] : [];
-    const latency = history.map((sample) => sample.latency_ms).filter((value): value is number => value !== null);
+    const latestSample = history.length ? history[history.length - 1] : undefined;
+    const result = check?.result ?? (latestSample?.latency_ms != null ? 'reachable' : 'unknown');
     return {
       id: branch.id,
       name: branch.name,
-      deviceCount: branchDevices.length,
-      reachable: branchDevices.filter((device) => checks.some((check) => check.device_id === device.id && check.result === 'reachable')).length,
-      latestLatency: history.length ? history[history.length - 1]?.latency_ms ?? null : null,
-      averageLatency: latency.length ? Math.round(latency.reduce((sum, value) => sum + value, 0) / latency.length) : null,
-      latency,
+      routerIp: router?.ip ?? '',
+      result,
+      latency: check?.latency_ms ?? latestSample?.latency_ms ?? null,
     };
-  }), [branches, devices, checks, dashboard]);
+  }), [branches, devices, dashboard]);
+
+  const counts = {
+    online: branchRows.filter((branch) => branch.result === 'reachable').length,
+    offline: branchRows.filter((branch) => branch.result === 'unreachable').length,
+    unknown: branchRows.filter((branch) => branch.result === 'unknown' || branch.result === 'error').length,
+  };
 
   const runCheck = async () => {
     if (running) return;
     setRunning(true);
     try {
-      const ids = devices.filter((device) => device.ip.trim()).map((device) => device.id);
+      const routerIds = devices
+        .filter((device) => device.type.toLowerCase() === 'router' && device.ip.trim())
+        .map((device) => device.id);
       let checked = 0;
-      for (let index = 0; index < ids.length; index += 25) {
-        checked += (await api.monitoring.check(ids.slice(index, index + 25))).checked;
+      for (let index = 0; index < routerIds.length; index += 25) {
+        checked += (await api.monitoring.check(routerIds.slice(index, index + 25))).checked;
       }
-      notify(`ICMP check completed for ${checked} device(s).`);
+      notify(`Branch router check completed for ${checked} router(s).`);
       await load();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The ICMP check could not be completed.');
+      setError(cause instanceof Error ? cause.message : 'Branch connectivity check failed.');
     } finally {
       setRunning(false);
     }
   };
 
-  const stats = [
-    { label: 'Branches', value: branches.length, detail: 'Registered locations', icon: IconBuildingWarehouse, tone: 'text-primary', ring: 'bg-primary/10', target: 'Branches' as const },
-    { label: 'Devices', value: devices.length, detail: `${devices.filter((device) => device.ip).length} with management IP`, icon: IconDevicesPc, tone: 'text-info', ring: 'bg-info/10', target: 'Devices' as const },
-    { label: 'Reachable', value: reachable, detail: `${Math.max(0, checks.length - reachable - unreachable - probeErrors)} not checked`, icon: IconCircleCheck, tone: 'text-success', ring: 'bg-success/10', target: 'Monitoring' as const },
-    { label: 'Needs review', value: unreachable + probeErrors, detail: `${unreachable} no reply · ${probeErrors} error`, icon: IconAlertTriangle, tone: 'text-warning', ring: 'bg-warning/10', target: 'Monitoring' as const },
-  ];
-
-  const metrics = dashboard?.probeMetrics;
-  const routerPolicy = dashboard?.schedules.router;
-  const devicePolicy = dashboard?.schedules.nonRouter;
-
   return (
     <div className="dashboard-layout flex flex-col gap-3">
       <div className="dashboard-toolbar flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" role="status" aria-live="polite">
-          <span
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              dashboard && !error ? 'bg-success' : error ? 'bg-warning' : loading ? 'animate-pulse bg-info' : 'bg-error',
-            )}
-          />
-          <span className="font-medium text-foreground">
-            {dashboard ? (error ? 'Data delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}
-          </span>
-          <span className="ml-2 border-l border-border pl-2 text-foreground" dir="rtl">
-            <strong className="font-semibold tabular-nums">{new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(clock)}</strong>
-            <span className="ml-2 text-muted-foreground">{new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'Asia/Tehran', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(clock)}</span>
-          </span>
-          {dashboard && (
-            <span className="hidden truncate sm:inline">
-              · updated {new Date(dashboard.serverTime).toLocaleTimeString()} · auto-refresh 15s
-            </span>
-          )}
+        <div className="flex min-w-0 items-center gap-3 text-xs" role="status" aria-live="polite">
+          <span className={cn('size-2 shrink-0 rounded-full', dashboard && !error ? 'bg-success' : error ? 'bg-warning' : 'animate-pulse bg-info')} />
+          <span className="font-semibold text-foreground">{dashboard ? (error ? 'Data delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}</span>
+          <span className="text-muted-foreground">Branch connectivity · router ICMP only</span>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing || loading}>
             <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> Refresh
           </Button>
           <Button size="sm" onClick={() => void runCheck()} disabled={running || loading}>
-            <IconActivity className="size-4" /> {running ? 'Checking…' : 'Run ICMP check'}
+            <IconActivity className="size-4" /> {running ? 'Checking…' : 'Check branches'}
           </Button>
         </div>
       </div>
@@ -156,149 +161,58 @@ export function DashboardView() {
         </div>
       )}
 
-      <div className="dashboard-stats grid grid-cols-2 gap-3 xl:grid-cols-4">
-        {stats.map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <Card
-              key={stat.label}
-              className="dashboard-stat min-h-[104px] cursor-pointer transition-colors hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => navigate({ page: stat.target })}
-              role="button"
-              tabIndex={0}
-              aria-label={`${stat.label}: ${stat.detail}`}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  navigate({ page: stat.target });
-                }
-              }}
-            >
-              <CardContent className="dashboard-stat-content flex h-full flex-col justify-between gap-2 p-3.5">
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{stat.label}</span>
-                  <span className={cn('grid size-7 place-items-center rounded-md', stat.ring, stat.tone)}><Icon className="size-4" /></span>
-                </div>
-                <div>
-                  <p className="text-2xl font-bold leading-none tracking-tight">{loading && !dashboard ? <Skeleton className="h-6 w-12" /> : stat.value}</p>
-                  <p className="mt-1 truncate text-[11px] text-muted-foreground">{stat.detail}</p>
-                </div>
-              </CardContent>
-            </Card>
-          );
-        })}
+      <div className="grid grid-cols-3 gap-2">
+        <Card><CardContent className="flex items-center gap-2 p-2.5">
+          <IconCircleCheck className="size-4 text-success" />
+          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.online}</p><p className="mt-1 text-[10px] text-muted-foreground">Online branches</p></div>
+        </CardContent></Card>
+        <Card><CardContent className="flex items-center gap-2 p-2.5">
+          <IconAlertTriangle className="size-4 text-destructive" />
+          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.offline}</p><p className="mt-1 text-[10px] text-muted-foreground">Offline branches</p></div>
+        </CardContent></Card>
+        <Card><CardContent className="flex items-center gap-2 p-2.5">
+          <IconBuildingWarehouse className="size-4 text-muted-foreground" />
+          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.unknown}</p><p className="mt-1 text-[10px] text-muted-foreground">Not checked / error</p></div>
+        </CardContent></Card>
       </div>
 
-      <CalendarWidget />
-
-      <div className="dashboard-panels grid gap-3 lg:grid-cols-2">
-        <Card className="dashboard-panel">
-          <CardHeader className="dashboard-panel-header">
-            <div>
-              <CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-primary" /> Probe engine</CardTitle>
-              <CardDescription>Shared ICMP queue for scheduled and manual runs</CardDescription>
-            </div>
-            <Badge variant={!dashboard ? 'secondary' : probeErrors ? 'warning' : 'success'}>
-              {!dashboard ? 'Unavailable' : probeErrors ? 'Errors' : 'Healthy'}
-            </Badge>
-          </CardHeader>
-          <CardContent className="dashboard-panel-content space-y-3 pt-3">
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { label: 'Active', value: metrics?.activeProbes ?? 0 },
-                { label: 'Queued', value: metrics?.queuedProbes ?? 0 },
-                { label: 'Concurrent', value: metrics?.maxConcurrentProbes ?? 0 },
-                { label: 'Probes run', value: metrics?.totalProbes ?? 0 },
-                { label: 'Errors', value: metrics?.probeErrors ?? 0 },
-                { label: 'Last run', value: metrics?.lastProbeDurationMs != null ? `${metrics.lastProbeDurationMs} ms` : '—' },
-              ].map((kpi) => (
-                <div key={kpi.label} className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5">
-                  <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{kpi.label}</p>
-                  <p className="truncate text-xs font-bold">{kpi.value}</p>
-                </div>
-              ))}
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                <span>Queue utilisation</span>
-                <span>{(metrics?.activeProbes ?? 0) + (metrics?.queuedProbes ?? 0)} / {metrics?.maxConcurrentProbes ?? 1}</span>
-              </div>
-              <Progress value={Math.min(100, (((metrics?.activeProbes ?? 0) + (metrics?.queuedProbes ?? 0)) / Math.max(1, metrics?.maxConcurrentProbes ?? 1)) * 100)} />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="dashboard-panel">
-          <CardHeader className="dashboard-panel-header">
-            <div>
-              <CardTitle className="flex items-center gap-1.5"><IconActivity className="size-4 text-info" /> Monitoring policy</CardTitle>
-              <CardDescription>Probe cadence and router history retention</CardDescription>
-            </div>
-            <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'Monitoring' })}>Settings <IconArrowUpRight className="size-3.5" /></Button>
-          </CardHeader>
-          <CardContent className="space-y-3 pt-3">
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: 'Router checks', value: routerPolicy?.enabled ? `Every ${routerPolicy.intervalSeconds}s` : 'Disabled' },
-                { label: 'Other devices', value: devicePolicy?.enabled ? `Every ${devicePolicy.intervalSeconds}s` : 'Disabled' },
-                { label: 'Retention', value: `${dashboard?.retentionDays ?? 0} days` },
-                { label: 'Last router run', value: routerPolicy?.lastRunAt ? new Date(routerPolicy.lastRunAt).toLocaleTimeString() : '—' },
-              ].map((kpi) => (
-                <div key={kpi.label} className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5">
-                  <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{kpi.label}</p>
-                  <p className="truncate text-xs font-bold">{kpi.value}</p>
-                </div>
-              ))}
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              {routerPolicy?.lastError ? <span className="text-warning">{routerPolicy.lastError}</span> : 'Last probe completed without errors.'}
-            </p>
-          </CardContent>
-        </Card>
+      <div className="dashboard-overview-grid grid gap-3 lg:grid-cols-[minmax(0,1.8fr)_minmax(230px,0.8fr)]">
+        <CalendarWidget />
+        <AnalogClock now={clock} />
       </div>
 
       <Card className="dashboard-panel">
         <CardHeader className="dashboard-panel-header">
           <div>
-            <CardTitle className="flex items-center gap-1.5"><IconRouter className="size-4 text-primary" /> Branch connectivity</CardTitle>
-            <CardDescription>Ping latency and router status · select a branch for details</CardDescription>
+            <CardTitle className="flex items-center gap-1.5"><IconBuildingWarehouse className="size-4 text-primary" /> Branch connectivity</CardTitle>
+            <CardDescription>Only branch routers are checked from the dashboard. Device-level monitoring is available in Monitoring.</CardDescription>
           </div>
           <Badge variant="secondary">{branches.length} branches</Badge>
         </CardHeader>
-        <CardContent className="dashboard-panel-content pt-3">
-          <div className="dashboard-branch-grid grid max-h-[calc(100vh-30rem)] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-4">
+        <CardContent className="pt-2">
+          <div className="dashboard-branch-grid grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {loading && branches.length === 0
-              ? Array.from({ length: 8 }).map((_, index) => <Skeleton key={index} className="h-[104px]" />)
-              : branchRows.map((row) => (
-                  <button
-                    key={row.id}
-                    onClick={() => navigate({ page: 'Branch', branchId: row.id })}
-                    className="dashboard-branch-card flex flex-col gap-2 rounded-lg border border-border bg-gradient-to-br from-secondary/60 to-card p-3 text-left transition-all hover:border-primary/50 hover:shadow-md"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/15 text-primary"><IconBuildingWarehouse className="size-4" /></span>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-semibold leading-tight">{row.name}</p>
-                        <p className="text-[10px] text-muted-foreground">{row.deviceCount} devices · {row.reachable} up</p>
-                      </div>
-                      <Badge variant={row.latestLatency === null ? 'secondary' : 'success'} className="shrink-0 px-1.5 text-[9px]">
-                        {row.latestLatency === null ? 'no data' : 'online'}
-                      </Badge>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-[10px]">
-                      <div><p className="text-muted-foreground">Ping</p><p className="font-semibold">{row.latestLatency === null ? '—' : `${row.latestLatency} ms`}</p></div>
-                      <div><p className="text-muted-foreground">Avg</p><p className="font-semibold">{row.averageLatency === null ? '—' : `${row.averageLatency} ms`}</p></div>
-                    </div>
-                    <div className="mt-auto h-6">
-                      {row.latency.length > 1 ? <Chart data={row.latency} /> : <span className="text-[10px] text-muted-foreground">Awaiting samples</span>}
-                    </div>
-                  </button>
-                ))}
+              ? Array.from({ length: 8 }).map((_, index) => <Skeleton key={index} className="h-20" />)
+              : branchRows.map((branch) => (
+                <button key={branch.id} onClick={() => navigate({ page: 'Branch', branchId: branch.id })}
+                  className="dashboard-branch-card flex min-w-0 items-center gap-2 rounded-lg border border-border bg-gradient-to-br from-secondary/60 to-card p-3 text-left transition-all hover:border-primary/50 hover:shadow-md">
+                  <span className={cn('size-2.5 shrink-0 rounded-full', branch.result === 'reachable' ? 'bg-success' : branch.result === 'unreachable' ? 'bg-destructive' : 'bg-muted-foreground')} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-semibold">{branch.name}</span>
+                    <span className="mt-1 block truncate text-[10px] text-muted-foreground">{branch.routerIp || 'Router not configured'}</span>
+                  </span>
+                  <span className="shrink-0 text-right">
+                    <Badge variant={branch.result === 'reachable' ? 'success' : branch.result === 'unreachable' ? 'error' : 'secondary'}>
+                      {branch.result === 'reachable' ? 'Online' : branch.result === 'unreachable' ? 'Offline' : 'Unknown'}
+                    </Badge>
+                    <span className="mt-1 block text-[10px] text-muted-foreground">{branch.latency == null ? '—' : `${branch.latency} ms`}</span>
+                  </span>
+                </button>
+              ))}
             {!loading && branchRows.length === 0 && (
-              <div className="col-span-full flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-8 text-center">
-                <IconBuildingWarehouse className="size-6 text-muted-foreground" />
+              <div className="col-span-full rounded-lg border border-dashed border-border p-6 text-center">
                 <p className="text-sm font-semibold">No branches registered</p>
-                <Button size="sm" onClick={() => navigate({ page: 'BranchEditor' })}>Add branch</Button>
+                <Button size="sm" className="mt-2" onClick={() => navigate({ page: 'BranchEditor' })}>Add branch</Button>
               </div>
             )}
           </div>

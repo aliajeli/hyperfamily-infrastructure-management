@@ -407,3 +407,32 @@ button:disabled,
     scroll-margin-block: 5rem;
   }
 }
+
+
+/* Desktop viewport normalization: 16:9 workspaces at 1360x768 and 1920x1080
+   use the same rem-based component scale and breakpoint proportions. */
+@media (min-width: 1200px) and (min-height: 700px) {
+  html {
+    font-size: clamp(16px, 2.083333vh, 22.5px);
+  }
+}
+
+/* Compact calendar is paired with the analog clock on the dashboard. */
+.dashboard-calendar-card .dashboard-calendar-day {
+  min-height: clamp(1.75rem, 3.8vh, 2.35rem);
+}
+.dashboard-calendar-card .dashboard-calendar-content {
+  gap: clamp(0.5rem, 1.1vh, 0.875rem);
+}
+.dashboard-calendar-card .dashboard-calendar-events {
+  min-height: 6rem;
+}
+.dashboard-clock-card .analog-clock {
+  max-width: clamp(8rem, 19vh, 13rem);
+}
+.dashboard-clock-card .analog-clock > span:first-child {
+  opacity: 0.65;
+}
+.dashboard-branch-card {
+  min-height: 4.25rem;
+}
