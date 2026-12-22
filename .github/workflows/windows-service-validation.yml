@@ -522,6 +522,7 @@ jobs:
           if (-not ($manifest.deletedFiles -contains 'obsolete-test.txt')) { throw 'Deleted file was omitted from the delta.' }
           $assembled = Join-Path $root 'assembled'
           New-Item -ItemType Directory -Force $assembled | Out-Null
+          Copy-Item (Join-Path $old '*') $assembled -Recurse -Force
           & pwsh -NoProfile -File scripts/assemble-delta.ps1 -BaseDirectory $old -ExpandedDirectory (Join-Path $root 'verify') -DestinationDirectory $assembled -ManifestPath (Join-Path $root 'verify\delta-manifest.json')
           if ($LASTEXITCODE -ne 0) { throw 'Block-delta assembly validation failed.' }
           if (Test-Path -LiteralPath (Join-Path $assembled 'obsolete-test.txt')) { throw 'Deleted file remained after delta assembly.' }
@@ -560,6 +561,7 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $legacyVerify 'delta-test.txt') -PathType Leaf)) { throw 'Schema-v1 delta did not store changed files at their original paths.' }
           $legacyAssembled = Join-Path $root 'legacy-assembled'
           New-Item -ItemType Directory -Force $legacyAssembled | Out-Null
+          Copy-Item (Join-Path $legacyOld '*') $legacyAssembled -Recurse -Force
           & pwsh -NoProfile -File scripts/assemble-delta.ps1 -BaseDirectory $legacyOld -ExpandedDirectory $legacyVerify -DestinationDirectory $legacyAssembled -ManifestPath (Join-Path $legacyVerify 'delta-manifest.json')
           if ($LASTEXITCODE -ne 0) { throw 'Schema-v1 compatibility assembly failed.' }
           if (Test-Path -LiteralPath (Join-Path $legacyAssembled 'obsolete-test.txt')) { throw 'Schema-v1 assembly did not delete the obsolete file.' }
