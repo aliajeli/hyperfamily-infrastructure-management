@@ -41,9 +41,9 @@ function Set-LauncherAcl([string]$Path, [string[]]$Grants) {
     & icacls.exe $Path /inheritance:r /grant:r @Grants | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not set secure Native Launcher permissions on '$Path' (icacls exit $LASTEXITCODE)." }
 }
-Set-LauncherAcl $launcherDataRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)','*S-1-5-32-545:(OI)(CI)(RX)')
-Set-LauncherAcl $launcherConfigRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)','*S-1-5-32-545:(OI)(CI)(M)')
-Set-LauncherAcl $launcherPrivateRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)')
+Set-LauncherAcl $launcherDataRoot @('*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F','*S-1-5-32-545:(OI)(CI)RX')
+Set-LauncherAcl $launcherConfigRoot @('*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F','*S-1-5-32-545:(OI)(CI)M')
+Set-LauncherAcl $launcherPrivateRoot @('*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F')
 
 $releasesPath = Join-Path $rootPath 'releases'
 # Fail before copying rather than half way through, with a message that says
