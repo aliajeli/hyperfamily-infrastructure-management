@@ -207,7 +207,7 @@ try {
     foreach ($required in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','scripts\assemble-delta.ps1','build-info.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $required) -PathType Leaf)) { throw "Update package is incomplete: $required" }
     }
-    & $installer -SourceDirectory $sourceRoot -ReleaseVersion $ReleaseVersion -InstallRoot $installRoot
+    & $installer -SourceDirectory $sourceRoot -ReleaseVersion $ReleaseVersion -InstallRoot $installRoot -StatusPath $StatusPath -UpdateLogPath $LogPath -PackageType $PackageType -BaseVersion $BaseVersion -ScheduledTaskName $ScheduledTaskName
     if ($LASTEXITCODE -ne 0) { throw "Versioned installer exited with code $LASTEXITCODE." }
     Set-UpdateStatus 'installing' 'health-check' 95 'The new service is running; waiting for its health check.'
     $script:updateCompleted = $true
