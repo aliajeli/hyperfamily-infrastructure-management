@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -96,12 +97,29 @@ internal static class Program
         var teamViewerPassword = ticket.App == "teamviewer"
             ? TeamViewerCredentialStore.GetOrCreatePassword()
             : null;
-        var startInfo = LauncherCore.CreateStartInfo(executable, ticket, teamViewerPassword);
+        var winboxCredentials = ticket.App == "winbox" ? FetchWinboxCredentials(ticket.Nonce) : null;
+        var startInfo = LauncherCore.CreateStartInfo(executable, ticket, teamViewerPassword,
+            winboxCredentials?.Username, winboxCredentials?.Password);
         WriteLog("INFO", $"Launching configured executable '{executable}' for {ticket.App}.");
 
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Windows did not return a process handle for the requested application.");
         WriteLog("INFO", $"Started {ticket.App}; PID={process.Id}; device={ticket.DeviceId}.");
+    }
+
+    private static WinboxCredentials FetchWinboxCredentials(string nonce)
+    {
+        // Credentials are redeemed over loopback using a one-time 128-bit token.
+        // They are deliberately not embedded in the custom-protocol URI or its
+        // signed ticket, avoiding exposure in browser history and launcher args.
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var endpoint = "http://127.0.0.1:4317/api/v1/device-access/launch-credentials/" + Uri.EscapeDataString(nonce);
+        using var response = client.GetAsync(endpoint).GetAwaiter().GetResult();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException("Could not securely retrieve the assigned Winbox credentials from the local HyperFamily service. Reopen the device and try again.");
+        var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        return JsonSerializer.Deserialize<WinboxCredentials>(json, Json)
+            ?? throw new InvalidOperationException("The local HyperFamily service returned invalid Winbox credential data.");
     }
 
     private static void ConfigureApplication(string app)
@@ -246,6 +264,12 @@ internal static class Program
     }
 }
 
+internal sealed class WinboxCredentials
+{
+    [JsonPropertyName("username")] public string Username { get; set; } = "";
+    [JsonPropertyName("password")] public string Password { get; set; } = "";
+}
+
 internal sealed class LauncherSettings
 {
     [JsonPropertyName("version")]
@@ -330,8 +354,9 @@ internal static class LauncherCore
         return payload;
     }
 
-    public static IReadOnlyList<string> BuildArguments(LaunchTicket ticket, string? teamViewerPassword = null) => ticket.App switch
+    public static IReadOnlyList<string> BuildArguments(LaunchTicket ticket, string? teamViewerPassword = null, string? winboxUsername = null, string? winboxPassword = null) => ticket.App switch
     {
+        "winbox" when !string.IsNullOrWhiteSpace(winboxUsername) => new[] { $"{ticket.Ip}:{ticket.Port}", winboxUsername, winboxPassword ?? "" },
         "winbox" => new[] { $"{ticket.Ip}:{ticket.Port}" },
         "teamviewer" when !string.IsNullOrWhiteSpace(teamViewerPassword) =>
             new[] { "-i", ticket.TeamViewerIp, "-p", teamViewerPassword },
@@ -339,7 +364,7 @@ internal static class LauncherCore
         _ => throw new InvalidOperationException("Unsupported application.")
     };
 
-    public static ProcessStartInfo CreateStartInfo(string executable, LaunchTicket ticket, string? teamViewerPassword = null)
+    public static ProcessStartInfo CreateStartInfo(string executable, LaunchTicket ticket, string? teamViewerPassword = null, string? winboxUsername = null, string? winboxPassword = null)
     {
         var exactPath = Path.GetFullPath(executable);
         ValidateExecutable(exactPath, ticket.App);
@@ -350,7 +375,7 @@ internal static class LauncherCore
             UseShellExecute = false,
             CreateNoWindow = false
         };
-        foreach (var argument in BuildArguments(ticket, teamViewerPassword))
+        foreach (var argument in BuildArguments(ticket, teamViewerPassword, winboxUsername, winboxPassword))
             startInfo.ArgumentList.Add(argument);
         return startInfo;
     }
@@ -405,7 +430,9 @@ internal static class LauncherCore
             var signature = Sign(encoded, rsa);
             var verified = VerifyTicket(encoded, signature, publicKey);
             if (!BuildArguments(verified).SequenceEqual(new[] { "192.0.2.10:2121" }))
-                throw new InvalidOperationException("Winbox argument construction failed.");
+                throw new InvalidOperationException("Winbox address-only argument construction failed.");
+            if (!BuildArguments(verified, null, "router-admin", "P@ss word!").SequenceEqual(new[] { "192.0.2.10:2121", "router-admin", "P@ss word!" }))
+                throw new InvalidOperationException("Winbox credential argument construction failed.");
 
             var tampered = signature[..^1] + (signature[^1] == 'A' ? "B" : "A");
             AssertRejected(() => VerifyTicket(encoded, tampered, publicKey), "tampered signature");
