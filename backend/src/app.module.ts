@@ -16,6 +16,7 @@ import { SwitchTablesModule } from './switch-tables/switch-tables.module';
 import { SwitchManagerModule } from './switch-manager/switch-manager.module';
 import { AgentsModule } from './agents/agents.module';
 import { DeviceAccessModule } from './device-access/device-access.module';
+import { CalendarModule } from './calendar/calendar.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { DeviceAccessModule } from './device-access/device-access.module';
     SwitchManagerModule,
     AgentsModule,
     DeviceAccessModule,
+    CalendarModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
   ],
   controllers: [HealthController],
