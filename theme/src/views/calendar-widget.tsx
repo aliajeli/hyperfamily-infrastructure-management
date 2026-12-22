@@ -141,7 +141,7 @@ export function CalendarWidget() {
             <CardDescription>Iranian dates, official holidays and your events</CardDescription>
           </div>
           <div className="flex items-center gap-1.5">
-            {permission !== 'granted' && permission !== 'unsupported' && (
+            {permission === 'default' && (
               <Button variant="outline" size="xs" onClick={() => void enableNotifications()} title="Enable browser notifications"><IconBell className="size-3.5" /> Enable alerts</Button>
             )}
             <Button size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add event</Button>
