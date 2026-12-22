@@ -340,7 +340,9 @@ export class UpdatesService implements OnModuleDestroy {
           message: result.message, packageType: (result.packageType ?? undefined) as PackageType | undefined,
           baseVersion: (result.baseVersion ?? undefined) as string | undefined,
           releaseUrl: result.releaseUrl, deltaFallback: (result.deltaFallback ?? undefined) as string | undefined,
-          phase: undefined, percent: undefined, transferredBytes: undefined, totalBytes: undefined,
+          phase: undefined, percent: undefined,
+          transferredBytes: result.state === 'available' ? 0 : undefined,
+          totalBytes: result.state === 'available' ? result.size : undefined,
           lastAutoCheckAt: checkedAt,
         });
       } else {
