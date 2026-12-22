@@ -3,7 +3,7 @@ import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:c
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
-import { sealSecret } from '../cameras/camera-crypto';
+import { openSecret, sealSecret } from '../cameras/camera-crypto';
 
 type Input = Record<string, unknown>;
 
@@ -222,7 +222,7 @@ export class DeviceAccessService {
 
   launch(id: string, actor: string) {
     const device = this.db.connection
-      .prepare('SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?')
+      .prepare('SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?')
       .get(id) as any;
     if (!device) throw new NotFoundException('Device not found.');
     if (!['router', 'access_point'].includes(device.device_type)) throw new BadRequestException('Winbox is only available for routers and access points.');
@@ -231,6 +231,10 @@ export class DeviceAccessService {
     if (!executable || !existsSync(executable)) {
       throw new BadRequestException('Winbox is not configured on this workstation. Open Settings > Device Access > Browse for Winbox.');
     }
+    const nonce = randomBytes(16).toString('hex');
+    this.db.connection.prepare(
+      'INSERT INTO device_access_launch_tickets(nonce,device_id,credential_id,expires_at) VALUES(?,?,?,?)'
+    ).run(nonce, id, device.credential_id ?? null, Math.floor(Date.now() / 1000) + 90);
     const uri = this.createLaunchUri({
       version: 1,
       app: 'winbox',
@@ -238,10 +242,38 @@ export class DeviceAccessService {
       ip: device.management_ip,
       port: device.port,
       issuedAtUnix: Math.floor(Date.now() / 1000),
-      nonce: randomBytes(16).toString('hex'),
+      nonce,
     });
-    this.audit(actor, 'winbox.launch_requested', id, { ip: device.management_ip, port: device.port });
+    this.audit(actor, 'winbox.launch_requested', id, { ip: device.management_ip, port: device.port, credentialAssigned: Boolean(device.credential_id) });
     return { uri, deviceName: device.name, ip: device.management_ip, port: device.port };
+  }
+
+  redeemLaunchCredentials(nonce: string) {
+    if (!/^[a-f0-9]{32}$/.test(nonce)) throw new BadRequestException('Invalid or expired launch request.');
+    const redeem = this.db.connection.transaction((token: string) => {
+      const row = this.db.connection.prepare(
+        'SELECT device_id,credential_id,expires_at FROM device_access_launch_tickets WHERE nonce=?'
+      ).get(token) as { device_id: string; credential_id: string | null; expires_at: number } | undefined;
+      if (!row || row.expires_at < Math.floor(Date.now() / 1000)) {
+        this.db.connection.prepare('DELETE FROM device_access_launch_tickets WHERE nonce=?').run(token);
+        throw new NotFoundException('Launch request is invalid, expired, or already used.');
+      }
+      this.db.connection.prepare('DELETE FROM device_access_launch_tickets WHERE nonce=?').run(token);
+      if (!row.credential_id) return { username: '', password: '' };
+      const credential = this.db.connection.prepare(
+        'SELECT username,password_ciphertext,password_iv,password_tag FROM access_credentials WHERE id=?'
+      ).get(row.credential_id) as { username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
+      if (!credential) return { username: '', password: '' };
+      return {
+        username: credential.username,
+        password: openSecret({
+          ciphertext: credential.password_ciphertext,
+          iv: credential.password_iv,
+          tag: credential.password_tag,
+        }),
+      };
+    });
+    return redeem(nonce);
   }
 
   launchTeamViewer(id: string, actor: string) {
