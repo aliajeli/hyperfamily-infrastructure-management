@@ -21,8 +21,9 @@ permissions:
 # Never cancel a run that may be publishing: two concurrent runs for the same
 # ref would race on the same GitHub release.
 concurrency:
-  # Separate the corrected Winbox validation run from the earlier hung runner.
-  group: windows-service-validation-winbox-fix-${{ github.ref }}
+  # Keep the native-launcher validation isolated from earlier stalled Windows
+  # runner groups so a queued install/package check cannot block this release.
+  group: windows-service-validation-native-launcher-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   service-smoke:
