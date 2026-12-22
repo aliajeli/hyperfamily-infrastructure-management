@@ -6,7 +6,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-  --font-sans: 'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-sans: 'DM Sans', 'IRANSans', 'IRANSansWeb', 'IRANSansX', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.24);
   --shadow-md: 0 4px 14px rgb(0 0 0 / 0.28);
   --shadow-lg: 0 18px 44px rgb(0 0 0 / 0.38);
