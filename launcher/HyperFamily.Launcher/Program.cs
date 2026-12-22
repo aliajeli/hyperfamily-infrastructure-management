@@ -93,19 +93,10 @@ internal static class Program
                     : "TeamViewer is not configured on this Windows workstation. Open Settings > Device Access > Browse for TeamViewer.");
 
         var executable = Path.GetFullPath(application.Path);
-        LauncherCore.ValidateExecutable(executable, ticket.App);
-        var arguments = ticket.App == "teamviewer"
-            ? LauncherCore.BuildArguments(ticket, TeamViewerCredentialStore.GetOrCreatePassword())
-            : LauncherCore.BuildArguments(ticket);
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = executable,
-            WorkingDirectory = Path.GetDirectoryName(executable)!,
-            UseShellExecute = false,
-            CreateNoWindow = false
-        };
-        foreach (var argument in arguments)
-            startInfo.ArgumentList.Add(argument);
+        var teamViewerPassword = ticket.App == "teamviewer"
+            ? TeamViewerCredentialStore.GetOrCreatePassword()
+            : null;
+        var startInfo = LauncherCore.CreateStartInfo(executable, ticket, teamViewerPassword);
         WriteLog("INFO", $"Launching configured executable '{executable}' for {ticket.App}.");
 
         var process = Process.Start(startInfo)
@@ -348,6 +339,22 @@ internal static class LauncherCore
         _ => throw new InvalidOperationException("Unsupported application.")
     };
 
+    public static ProcessStartInfo CreateStartInfo(string executable, LaunchTicket ticket, string? teamViewerPassword = null)
+    {
+        var exactPath = Path.GetFullPath(executable);
+        ValidateExecutable(exactPath, ticket.App);
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = exactPath,
+            WorkingDirectory = Path.GetDirectoryName(exactPath)!,
+            UseShellExecute = false,
+            CreateNoWindow = false
+        };
+        foreach (var argument in BuildArguments(ticket, teamViewerPassword))
+            startInfo.ArgumentList.Add(argument);
+        return startInfo;
+    }
+
     public static void ValidateExecutable(string executable, string app)
     {
         if (!File.Exists(executable))
@@ -444,6 +451,12 @@ internal static class LauncherCore
                 Encoding.ASCII.GetBytes("PE\0\0").CopyTo(bytes, 0x80);
                 File.WriteAllBytes(fakeExecutable, bytes);
                 ValidateExecutable(fakeExecutable, "winbox");
+                var startInfo = CreateStartInfo(fakeExecutable, ticket);
+                var exactSelectedPath = Path.GetFullPath(fakeExecutable);
+                if (!string.Equals(startInfo.FileName, exactSelectedPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The launcher did not retain the exact selected executable path.");
+                if (!string.Equals(startInfo.WorkingDirectory, Path.GetDirectoryName(exactSelectedPath), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The launcher did not use the selected executable's working directory.");
             }
             finally
             {
