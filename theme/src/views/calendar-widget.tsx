@@ -3,7 +3,6 @@ import { IconBell, IconCalendarEvent, IconChevronLeft, IconChevronRight, IconClo
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, type CalendarEvent } from '@/lib/api';
@@ -238,7 +237,7 @@ export function CalendarWidget() {
               <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder="e.g. Branch maintenance" autoFocus />
             </label>
             <label className="block space-y-1 text-xs font-medium">Description
-              <Textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="Optional details" />
+              <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="Optional details" className="w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 outline-none focus:border-primary/60 focus:ring-[3px] focus:ring-ring" />
             </label>
             <label className="block space-y-1 text-xs font-medium">Time (leave empty for all-day event)
               <Input type="time" value={time} onChange={(event) => setTime(event.target.value)} />
