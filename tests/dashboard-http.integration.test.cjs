@@ -56,6 +56,33 @@ test('dashboard refresh stays inside the API throttle budget without disabling i
   assert.equal(bootstrapped.status, 201);
   const cookie = bootstrapped.headers.get('set-cookie').split(';')[0];
 
+  assert.equal((await call('/api/v1/calendar/events')).status, 401);
+  const createdEvent = await call('/api/v1/calendar/events', {
+    method: 'POST',
+    cookie,
+    body: {
+      title: 'Calendar integration test',
+      description: 'Persistent event and reminder acknowledgement',
+      jalaliDate: '1405-09-01',
+      startsAtUtc: new Date(Date.now() + 60 * 60_000).toISOString(),
+      isAllDay: false,
+      reminderMinutes: 15,
+    },
+  });
+  assert.equal(createdEvent.status, 201);
+  assert.equal(createdEvent.body.title, 'Calendar integration test');
+  assert.equal(createdEvent.body.jalaliDate, '1405-09-01');
+  assert.equal(createdEvent.body.reminderMinutes, 15);
+  const eventId = createdEvent.body.id;
+  const listedEvents = await call('/api/v1/calendar/events', { cookie });
+  assert.equal(listedEvents.status, 200);
+  assert.ok(listedEvents.body.some((event) => event.id === eventId));
+  assert.equal((await call('/api/v1/calendar/events/' + eventId + '/acknowledge', { method: 'POST', cookie })).body.acknowledged, true);
+  assert.equal((await call('/api/v1/calendar/events/' + eventId + '/acknowledge', { method: 'POST', cookie })).body.acknowledged, false);
+  assert.equal((await call('/api/v1/calendar/events/' + eventId, { method: 'DELETE', cookie })).status, 200);
+  assert.ok(!(await call('/api/v1/calendar/events', { cookie })).body.some((event) => event.id === eventId));
+  assert.equal((await call('/api/v1/calendar/events', { method: 'POST', cookie, body: { title: '', jalaliDate: '1405-09-01', startsAtUtc: new Date().toISOString() } })).status, 400);
+
   const branch = await call('/api/v1/branches', { method: 'POST', cookie, body: { name: 'Dashboard Branch' } });
   assert.equal(branch.status, 201);
   const branchId = branch.body.id;
