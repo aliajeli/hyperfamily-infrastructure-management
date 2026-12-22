@@ -201,7 +201,7 @@ try {
     # The service is stopped and restarted from here on, so this page cannot be
     # refreshed by the backend until the new one is up. Say that plainly instead
     # of leaving the operator with a progress bar that looks frozen.
-    Set-UpdateStatus 'installing' 'installing' 55 'Installing the new version. The Windows Service restarts now, so this page goes offline for up to a minute.'
+    Set-UpdateStatus 'installing' 'preparing-installer' 55 'Preparing the new immutable release and validating its required files.'
     $installer = Join-Path $sourceRoot 'scripts\install-versioned-release.ps1'
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Versioned installer is missing from the assembled update.' }
     foreach ($required in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','scripts\assemble-delta.ps1','build-info.json')) {

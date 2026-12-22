@@ -234,10 +234,10 @@ export function CalendarWidget() {
           <DialogHeader><DialogTitle>Add calendar event</DialogTitle><DialogDescription>{faFullDate.format(selectedDate)} · Asia/Tehran</DialogDescription></DialogHeader>
           <div className="space-y-3">
             <label className="block space-y-1 text-xs font-medium">Title
-              <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder="e.g. Branch maintenance" autoFocus />
+              <Input value={title} onChange={(event) => setTitle(event.target.value)} dir="auto" maxLength={160} placeholder="e.g. Branch maintenance" autoFocus />
             </label>
             <label className="block space-y-1 text-xs font-medium">Description
-              <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="Optional details" className="w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 outline-none focus:border-primary/60 focus:ring-[3px] focus:ring-ring" />
+              <textarea value={description} onChange={(event) => setDescription(event.target.value)} dir="auto" rows={3} maxLength={2000} placeholder="Optional details" className="w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 outline-none focus:border-primary/60 focus:ring-[3px] focus:ring-ring" />
             </label>
             <label className="block space-y-1 text-xs font-medium">Time (leave empty for all-day event)
               <Input type="time" value={time} onChange={(event) => setTime(event.target.value)} />
