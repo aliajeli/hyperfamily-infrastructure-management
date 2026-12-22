@@ -401,7 +401,7 @@ export class UpdatesService implements OnModuleDestroy {
     if (selected.totalSize < 1 || selected.totalSize > MAX) throw new ServiceUnavailableException('Update package exceeds the permitted size.');
 
     this.busy = true;
-    const destination = join(this.updateRoot, 'package-' + release.tag_name + '.zip');
+    const destination = join(this.updateRoot, 'package-' + release.tag_name + '-' + selected.type + '.zip');
     const purged = safePurgeOldPackages(this.updateRoot, destination);
     if (purged.removed.length) {
       appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({

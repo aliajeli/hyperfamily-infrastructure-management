@@ -72,15 +72,11 @@ export function UpdatesSettings() {
   const [installed, setInstalled] = useState<{ current: string; active: { version: string; path: string; activatedAtUtc: string } | null } | null>(null);
   const [busy, setBusy] = useState<'' | 'check' | 'download' | 'install'>('');
   const [error, setError] = useState('');
-  const installStartedAt = useRef(0);
   /**
    * The percentage the bar is allowed to show.
    *
-   * Reported progress arrives in steps (a copy of the status file, or a poll), so the
-   * bar used to sit at 0 and then leap to 100. Two rules fix that: the shown value
-   * only ever increases during one operation, and it eases towards the reported value
-   * a few points per tick, so the bar moves on every tick even when the transfer is
-   * momentarily quiet. `shownPercent` is never allowed to overtake reality.
+   * The progress bar is calculated directly from transferredBytes/totalBytes
+   * reported by the server stream; no synthetic smoothing is applied.
    */
   const reloading = useRef(false);
   const progress = percentOf(status);
@@ -170,8 +166,6 @@ export function UpdatesSettings() {
         setStatus(next);
         if (next.state === 'completed') {
           void finishInstall(next.version ?? '');
-        } else if (next.state === 'idle' || next.state === 'error') {
-          installStartedAt.current = 0;
         }
       } catch {
         // Ignore malformed event data; the next valid snapshot will recover.
@@ -244,7 +238,6 @@ export function UpdatesSettings() {
 
   const install = () => guard(async () => {
     setBusy('install');
-    installStartedAt.current = Date.now();
     setStatus((current) => ({ ...(current ?? { state: 'installing' }), state: 'installing', percent: 2, message: 'Starting the update helper…' }));
     try {
       setStatus(await api.updates.install());
@@ -258,8 +251,8 @@ export function UpdatesSettings() {
   const canCheck = busy === '' && !['downloading', 'installing'].includes(state);
   const canDownload = busy === '' && state === 'available';
   const canInstall = busy === '' && state === 'downloaded';
-  // While a download is in flight the bar is animated on every frame, so a slow
-  // sample still looks like progress instead of a frozen bar.
+  // Progress is the exact byte count emitted by the transfer stream. The CSS
+  // transition softens visual updates without inventing intermediate percentages.
   const animate = state === 'downloading' || state === 'installing';
   const channelHint = CHANNELS.find((item) => item.value === channel)?.hint ?? '';
 
