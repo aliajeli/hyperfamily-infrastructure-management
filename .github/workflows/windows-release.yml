@@ -83,7 +83,6 @@ jobs:
             'install-service.ps1',
             'uninstall-service.ps1',
             'apply-update.ps1',
-            'assemble-delta.ps1',
             'import-legacy-database.cjs',
             'install-launcher-protocol.ps1',
             'install-winbox-protocol.ps1',
@@ -94,6 +93,9 @@ jobs:
             if (Test-Path -LiteralPath $source -PathType Leaf) {
               Copy-Item -LiteralPath $source -Destination staging/scripts -Force
             }
+          }
+          if (Test-Path -LiteralPath 'scripts/assemble-delta.ps1' -PathType Leaf) {
+            Copy-Item -LiteralPath 'scripts/assemble-delta.ps1' -Destination staging/scripts -Force
           }
 
           # Newer source tags include the Native Launcher. Older historical tags

@@ -49,10 +49,9 @@ const percentOf = (update: UpdateStatus | null) => {
 /**
  * Software updates: check, download, verify and install.
  *
- * The page polls the service while an operation runs, because installation is
- * performed by a detached Windows task that survives the service restart. When
- * the service comes back with a newer build the page reloads itself once, so the
- * operator never has to guess whether the install worked.
+ * The page subscribes to the service event stream while an operation runs.
+ * Installation is performed by a detached Windows task that survives the service
+ * restart; EventSource reconnects and receives the new service snapshot.
  */
 export function UpdatesSettings() {
   const { notify } = useConsole();

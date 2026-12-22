@@ -671,7 +671,7 @@ export class UpdatesService implements OnModuleDestroy {
             percent,
             transferredBytes: Math.max(this.state.transferredBytes ?? 0, Math.min(bytes, total)),
             totalBytes: total,
-            bytesPerSecond: Math.round(bytes / elapsed),
+            bytesPerSecond: Math.round(Math.max(0, bytes - resumedFrom) / elapsed),
             downloadAttempt: attempt.attempt, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
             downloadResumed: attempt.mode === 'range', downloadResumeFrom: attempt.from,
             message: downloadMessage(selected.type, attempt.attempt, DOWNLOAD_MAX_ATTEMPTS, attempt.mode),
