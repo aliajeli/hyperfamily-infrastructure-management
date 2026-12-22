@@ -999,6 +999,18 @@ const mapDevice = (row: Row): Device => {
 
 /* --------------------------------------------------------------------- api */
 
+export type CalendarEvent = {
+  id: string;
+  title: string;
+  description: string;
+  jalaliDate: string;
+  startsAtUtc: string;
+  isAllDay: number | boolean;
+  reminderMinutes: number;
+  notificationSentAt: string | null;
+  createdAt: string;
+};
+
 export const api = {
   auth: {
     bootstrapStatus: () => request<{ initialized: boolean }>('/api/v1/auth/bootstrap-status'),
@@ -1090,6 +1102,12 @@ export const api = {
         `/api/v1/devices/${encodeURIComponent(deviceId)}/ip-bindings/resolve`,
         json('POST', input),
       ),
+  },
+  calendar: {
+    events: () => request<CalendarEvent[]>('/api/v1/calendar/events'),
+    createEvent: (input: { title: string; description: string; jalaliDate: string; startsAtUtc: string; isAllDay: boolean; reminderMinutes: number }) => request<CalendarEvent>('/api/v1/calendar/events', json('POST', input)),
+    deleteEvent: (id: string) => request<{ success: boolean }>('/api/v1/calendar/events/' + encodeURIComponent(id), json('DELETE')),
+    acknowledge: (id: string) => request<{ acknowledged: boolean }>('/api/v1/calendar/events/' + encodeURIComponent(id) + '/acknowledge', json('POST', {})),
   },
   monitoring: {
     dashboard: (after?: string) =>
