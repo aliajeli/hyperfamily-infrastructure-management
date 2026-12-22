@@ -246,6 +246,35 @@ export function UpdatesSettings() {
     }
   });
 
+  // The detached PowerShell helper writes progress to update-status.json while
+  // the service is still running. SSE cannot see those external file writes,
+  // so poll the persisted snapshot during installation. Polling naturally
+  // pauses when the service stops and resumes as soon as it comes back.
+  useEffect(() => {
+    if (status?.state !== 'installing') return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await api.updates.status();
+        if (!active) return;
+        setStatus((current) => {
+          if (!current) return next;
+          const currentTime = Date.parse(current.updatedAt ?? '');
+          const nextTime = Date.parse(next.updatedAt ?? '');
+          return !Number.isFinite(currentTime) || !Number.isFinite(nextTime) || nextTime >= currentTime ? next : current;
+        });
+        if (next.state === 'completed') void finishInstall(next.version ?? '');
+      } catch {
+        // The service intentionally goes offline while the detached installer restarts it.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [status?.state, finishInstall]);
   const state = status?.state ?? 'unknown';
   const canCheck = busy === '' && !['downloading', 'installing'].includes(state);
   const canDownload = busy === '' && state === 'available';
