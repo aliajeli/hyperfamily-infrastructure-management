@@ -503,15 +503,16 @@ internal sealed class TeamViewerPasswordForm : Form
         });
         _password.Text = currentPassword ?? "";
         Controls.Add(_password);
-        var save = new Button { Text = "Save password", Left = 280, Top = 100, Width = 118, DialogResult = DialogResult.OK };
+        var save = new Button { Text = "Save password", Left = 280, Top = 100, Width = 118 };
         var cancel = new Button { Text = "Cancel", Left = 190, Top = 100, Width = 78, DialogResult = DialogResult.Cancel };
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(_password.Text))
             {
                 MessageBox.Show(this, "Enter a non-empty TeamViewer password.", "HyperFamily", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                DialogResult = DialogResult.None;
+                return;
             }
+            DialogResult = DialogResult.OK;
         };
         Controls.Add(save);
         Controls.Add(cancel);

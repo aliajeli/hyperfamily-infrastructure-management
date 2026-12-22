@@ -129,8 +129,8 @@ export function DeviceAccessSettings() {
               <IconDeviceDesktop className="size-4 text-primary"/>
               <p className="text-xs font-semibold">Winbox</p>
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {settings.configured?'Configured: '+settings.winboxPath:'No Winbox executable is configured on this workstation.'}
+            <p className="mt-1 break-all text-[11px] text-muted-foreground">
+              {settings.configured?'Selected: '+settings.winboxPath:'No Winbox executable is configured on this workstation.'}
             </p>
             <Button className="mt-2" size="sm" onClick={()=>browse('winbox')} disabled={!settings.launcherReady}>
               <IconFolderOpen className="size-3.5"/> Browse for Winbox
@@ -141,8 +141,8 @@ export function DeviceAccessSettings() {
               <IconExternalLink className="size-4 text-primary"/>
               <p className="text-xs font-semibold">TeamViewer</p>
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {settings.teamviewerConfigured?'Configured: '+settings.teamviewerPath:'No TeamViewer executable is configured on this workstation.'}
+            <p className="mt-1 break-all text-[11px] text-muted-foreground">
+              {settings.teamviewerConfigured?'Selected: '+settings.teamviewerPath:'No TeamViewer executable is configured on this workstation.'}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button size="sm" onClick={()=>void browse('teamviewer')} disabled={!settings.launcherReady}>

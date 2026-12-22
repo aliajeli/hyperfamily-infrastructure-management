@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
 import { sealSecret } from '../cameras/camera-crypto';
 
@@ -110,9 +110,9 @@ export class DeviceAccessService {
     return {
       launcherReady: this.isNativeLauncherInstalled(),
       configured: winboxConfigured,
-      winboxPath: winboxConfigured ? basename(winboxPath) : '',
+      winboxPath: winboxConfigured ? winboxPath : '',
       teamviewerConfigured,
-      teamviewerPath: teamviewerConfigured ? basename(teamviewerPath) : '',
+      teamviewerPath: teamviewerConfigured ? teamviewerPath : '',
     };
   }
 
