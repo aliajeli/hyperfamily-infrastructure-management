@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
@@ -31,6 +31,7 @@ export class DeviceAccessController {
 export class DeviceAccessLaunchController {
  constructor(private readonly service: DeviceAccessService) {}
  @Get('launch-credentials/:nonce')
+ @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
  launchCredentials(@Param('nonce') nonce: string) {
   return this.service.redeemLaunchCredentials(nonce);
  }
