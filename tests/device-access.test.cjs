@@ -143,28 +143,36 @@ test('Winbox launch returns a short-lived RSA-signed ticket without an executabl
   assert.equal(result.uri.toLowerCase().includes('password'), false);
 });
 
-test('TeamViewer launch uses the official partner-ID argument and never includes a password', () => {
-  service.saveTeamViewerId('client-device-access', '123456789', actor);
+test('TeamViewer LAN launch uses the Client management IP and keeps the password out of the ticket', () => {
   const result = service.launchTeamViewer('client-device-access', actor);
-  assert.equal(result.teamviewerId, '123456789');
+  assert.equal(result.teamviewerIp, '172.18.168.20');
   const ticket = verifyLaunchUri(result.uri);
   assert.equal(ticket.app, 'teamviewer');
   assert.equal(ticket.deviceId, 'client-device-access');
-  assert.equal(ticket.teamViewerId, '123456789');
+  assert.equal(ticket.teamViewerIp, '172.18.168.20');
+  assert.equal(ticket.teamViewerId, undefined);
   assert.equal(ticket.ip, undefined);
   assert.equal(ticket.port, undefined);
   assert.equal(result.uri.toLowerCase().includes('password'), false);
 });
 
-test('TeamViewer IDs are validated before storage and invalid IDs are rejected', () => {
+test('TeamViewer launch is restricted to Client devices', () => {
   assert.throws(
-    () => service.saveTeamViewerId('client-device-access', '123456789 --password secret', actor),
-    /TeamViewer ID must contain 6 to 20 digits/i
+    () => service.launchTeamViewer('router-device-access', actor),
+    /only for Client devices/i
   );
-  assert.throws(
-    () => service.saveTeamViewerId('missing-device', '123456789', actor),
-    /Device not found/i
-  );
+});
+
+test('TeamViewer LAN launch rejects clients without a valid IPv4 management address', () => {
+  db.connection.prepare('UPDATE devices SET management_ip=? WHERE id=?').run('client.example.local', 'client-device-access');
+  try {
+    assert.throws(
+      () => service.launchTeamViewer('client-device-access', actor),
+      /valid IPv4 management address/i
+    );
+  } finally {
+    db.connection.prepare('UPDATE devices SET management_ip=? WHERE id=?').run('172.18.168.20', 'client-device-access');
+  }
 });
 
 test('Winbox is restricted to routers and access points', () => {
@@ -183,7 +191,11 @@ test('native configuration endpoint accepts only supported application identifie
     service.configureApplication('teamviewer').uri,
     'hyperfamily-launcher://configure?app=teamviewer'
   );
-  assert.throws(() => service.configureApplication('cmd'), /Only Winbox and TeamViewer/i);
+  assert.equal(
+    service.configureApplication('teamviewer-password').uri,
+    'hyperfamily-launcher://configure?app=teamviewer-password'
+  );
+  assert.throws(() => service.configureApplication('cmd'), /Winbox, TeamViewer/i);
 });
 
 test('native launch fails closed when only half of its signing key pair remains', () => {

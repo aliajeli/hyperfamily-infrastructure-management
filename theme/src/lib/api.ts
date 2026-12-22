@@ -1030,12 +1030,12 @@ export const api = {
    */
   deviceAccess: {
     settings: () => request<{launcherReady:boolean;winboxPath:string;configured:boolean;teamviewerPath:string;teamviewerConfigured:boolean}>('/api/v1/device-access/settings'),
-    configure: (app:'winbox'|'teamviewer') => request<{uri:string}>('/api/v1/device-access/configure/'+app),
-    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null;teamviewer_id:string}[]>('/api/v1/device-access/devices'),
+    configure: (app:'winbox'|'teamviewer'|'teamviewer-password') => request<{uri:string}>('/api/v1/device-access/configure/'+app),
+    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null}[]>('/api/v1/device-access/devices'),
     saveDevice: (id:string,input:{port:number;credentialId:string|null}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
-    saveTeamViewerId: (id:string,teamviewerId:string) => request('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer',json('PUT',{teamviewerId})),
+
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
-    launchTeamViewer: (id:string) => request<{uri:string;deviceName:string;teamviewerId:string}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer/launch'),
+    launchTeamViewer: (id:string) => request<{uri:string;deviceName:string;teamviewerIp:string}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer/launch'),
     credentials: () => request<{id:string;name:string;username:string;domain:string;assigned_count:number}[]>('/api/v1/device-access/credentials'),
     createCredential: (input:{name:string;username:string;password:string;domain:string}) => request('/api/v1/device-access/credentials',json('POST',input)),
     updateCredential: (id:string,input:Record<string,string>) => request('/api/v1/device-access/credentials/'+encodeURIComponent(id),json('PUT',input)),
@@ -1458,6 +1458,6 @@ export function launchTeamViewerDevice(deviceId: string) {
   return dispatchNativeRequest(api.deviceAccess.launchTeamViewer(deviceId), 'Could not open TeamViewer');
 }
 
-export function configureNativeApplication(app: 'winbox' | 'teamviewer') {
+export function configureNativeApplication(app: 'winbox' | 'teamviewer' | 'teamviewer-password') {
   return dispatchNativeRequest(api.deviceAccess.configure(app), 'Could not configure the application');
 }

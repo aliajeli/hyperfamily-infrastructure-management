@@ -12,7 +12,7 @@ export class DeviceAccessController {
  @Get('settings') settings(){ return this.service.settings(); }
  @Get('configure/:app') configure(@Param('app') app:string){return this.service.configureApplication(app);}
  @Get('devices') devices(){return this.service.devices();}
- @Put('devices/:id/teamviewer') saveTeamViewerId(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['teamviewerId']);return this.service.saveTeamViewerId(id,String(i.teamviewerId??''),actor(req));}
+
  @Get('devices/:id/teamviewer/launch') launchTeamViewer(@Param('id') id:string,@Req() req:Request){return this.service.launchTeamViewer(id,actor(req));}
  @Put('devices/:id') saveDevice(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['port','credentialId']);return this.service.saveDevice(id,Number(i.port??2121),i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),actor(req));}
  @Get('devices/:id/launch') launch(@Param('id') id:string,@Req() req:Request){return this.service.launch(id,actor(req));}

@@ -117,8 +117,8 @@ export class DeviceAccessService {
   }
 
   configureApplication(app: string) {
-    if (app !== 'winbox' && app !== 'teamviewer') {
-      throw new BadRequestException('Only Winbox and TeamViewer can be configured.');
+    if (!['winbox', 'teamviewer', 'teamviewer-password'].includes(app)) {
+      throw new BadRequestException('Only Winbox, TeamViewer and its LAN password can be configured.');
     }
     if (!this.isNativeLauncherInstalled()) {
       throw new BadRequestException('The HyperFamily Native Launcher is not installed or registered on this workstation. Repair or reinstall the current Windows setup.');
@@ -142,22 +142,8 @@ export class DeviceAccessService {
 
   devices() {
     return this.db.connection
-      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id,c.name credential_name,COALESCE(a.teamviewer_id,'') teamviewer_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
+      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id,c.name credential_name FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
       .all();
-  }
-
-  saveTeamViewerId(id: string, value: string, actor: string) {
-    const device = this.db.connection.prepare('SELECT id FROM devices WHERE id=?').get(id);
-    if (!device) throw new NotFoundException('Device not found.');
-    const teamviewerId = value.trim();
-    if (teamviewerId && !/^[0-9]{6,20}$/.test(teamviewerId)) {
-      throw new BadRequestException('TeamViewer ID must contain 6 to 20 digits.');
-    }
-    this.db.connection
-      .prepare("INSERT INTO device_access(device_id,port,credential_id,teamviewer_id) VALUES(?,2121,NULL,?) ON CONFLICT(device_id) DO UPDATE SET teamviewer_id=excluded.teamviewer_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
-      .run(id, teamviewerId);
-    this.audit(actor, 'teamviewer.id_updated', id, { configured: Boolean(teamviewerId) });
-    return { deviceId: id, teamviewerId, configured: Boolean(teamviewerId) };
   }
 
   saveDevice(id: string, port: number, credentialId: string | null, actor: string) {
@@ -260,11 +246,16 @@ export class DeviceAccessService {
 
   launchTeamViewer(id: string, actor: string) {
     const device = this.db.connection
-      .prepare("SELECT d.name,COALESCE(a.teamviewer_id,'') teamviewer_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?")
-      .get(id) as any;
+      .prepare('SELECT d.name,d.device_type,d.management_ip FROM devices d WHERE d.id=?')
+      .get(id) as { name: string; device_type: string; management_ip: string } | undefined;
     if (!device) throw new NotFoundException('Device not found.');
-    if (!device.teamviewer_id || !/^[0-9]{6,20}$/.test(device.teamviewer_id)) {
-      throw new BadRequestException('A valid TeamViewer ID has not been configured for this device.');
+    if (device.device_type !== 'client') {
+      throw new BadRequestException('TeamViewer LAN connections are available only for Client devices.');
+    }
+    const ip = String(device.management_ip ?? '').trim();
+    const parts = ip.split('.');
+    if (parts.length !== 4 || !parts.every((part) => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+      throw new BadRequestException('The Client must have a valid IPv4 management address for TeamViewer LAN.');
     }
     const executable = this.readLauncherSettings().applications?.teamviewer?.path ?? '';
     if (!executable || !existsSync(executable)) {
@@ -274,11 +265,11 @@ export class DeviceAccessService {
       version: 1,
       app: 'teamviewer',
       deviceId: id,
-      teamViewerId: device.teamviewer_id,
+      teamViewerIp: ip,
       issuedAtUnix: Math.floor(Date.now() / 1000),
       nonce: randomBytes(16).toString('hex'),
     });
-    this.audit(actor, 'teamviewer.launch_requested', id, { teamviewerId: device.teamviewer_id });
-    return { uri, deviceName: device.name, teamviewerId: device.teamviewer_id };
+    this.audit(actor, 'teamviewer.lan_launch_requested', id, { ip });
+    return { uri, deviceName: device.name, teamviewerIp: ip };
   }
 }
