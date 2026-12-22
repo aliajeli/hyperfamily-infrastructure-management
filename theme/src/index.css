@@ -73,6 +73,7 @@
 
 :root {
   --radius: 0.75rem;
+  --font-persian: "IRANSans", "IRANSansWeb", "IRANSansX", Tahoma, sans-serif;
   --background: #0b1120;
   --foreground: #e8eef7;
   --card: #121a2b;
@@ -450,4 +451,45 @@ button:disabled,
   :where([class~="text-[14px]"]) { font-size: 0.875rem !important; }
   :where([class~="text-[18px]"]) { font-size: 1.125rem !important; }
   :where([class~="size-[18px]"]) { width: 1.125rem !important; height: 1.125rem !important; }
+}
+
+
+/* Persian strings use the locally installed IRANSans family; Latin UI remains DM Sans. */
+:where(:lang(fa), [lang^="fa"], :dir(rtl)) {
+  font-family: var(--font-persian);
+}
+
+/* Larger, scalable analog dial and a crisp digital display for the dashboard clock. */
+.dashboard-analog-shell {
+  width: clamp(13rem, 30vh, 18rem);
+  max-width: min(100%, 18rem);
+  aspect-ratio: 1;
+  filter: drop-shadow(0 0.45rem 0.85rem rgb(0 0 0 / 0.12));
+}
+.dashboard-digital-time {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--primary) 8%, var(--card)), var(--card) 62%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0.25rem 1rem rgb(0 0 0 / 0.08);
+}
+.dashboard-digital-time-value {
+  font-size: clamp(2rem, 4vh, 2.7rem);
+  line-height: 1.08;
+  letter-spacing: 0.075em;
+  text-shadow: 0 0 1.1rem color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.dashboard-digital-date {
+  font-size: clamp(0.75rem, 1.35vh, 0.9rem);
+  line-height: 1.6;
+}
+@media (max-width: 1023px) {
+  .dashboard-analog-shell {
+    width: clamp(12rem, 34vw, 18rem);
+  }
+}
+@media (max-width: 640px) {
+  .dashboard-analog-shell {
+    width: min(72vw, 18rem);
+  }
+  .dashboard-digital-time-value {
+    font-size: clamp(2rem, 9vw, 2.65rem);
+  }
 }

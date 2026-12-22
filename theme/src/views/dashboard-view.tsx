@@ -40,25 +40,60 @@ function AnalogClock({ now }: { now: Date }) {
         <CardDescription>Live local time · Asia/Tehran</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col items-center gap-3 pb-4">
-        <div className="analog-clock relative aspect-square w-[min(100%,13rem)] rounded-full border border-primary/30 bg-gradient-to-br from-card to-secondary/70 shadow-inner">
-          {Array.from({ length: 12 }, (_, index) => (
-            <span key={index} className="absolute left-1/2 top-1/2 h-[44%] w-px origin-center bg-border/80"
-              style={{ transform: `translate(-50%, -50%) rotate(${index * 30}deg) translateY(-50%)` }} />
-          ))}
-          <span className="absolute inset-[13%] rounded-full border border-border/60" />
-          <span className="absolute bottom-1/2 left-1/2 h-[25%] w-[4px] rounded-full bg-foreground"
-            style={{ transform: `translateX(-50%) rotate(${hourAngle}deg)`, transformOrigin: 'bottom center' }} />
-          <span className="absolute bottom-1/2 left-1/2 h-[37%] w-[3px] rounded-full bg-primary"
-            style={{ transform: `translateX(-50%) rotate(${minuteAngle}deg)`, transformOrigin: 'bottom center' }} />
-          <span className="absolute bottom-1/2 left-1/2 h-[40%] w-px rounded-full bg-destructive"
-            style={{ transform: `translateX(-50%) rotate(${secondAngle}deg)`, transformOrigin: 'bottom center' }} />
-          <span className="absolute left-1/2 top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card bg-primary shadow" />
+        <div className="dashboard-analog-shell">
+          <svg viewBox="0 0 240 240" className="h-full w-full overflow-visible" role="img" aria-label="Analog clock showing Tehran local time">
+            <defs>
+              <linearGradient id="hf-clock-face" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="var(--card)" />
+                <stop offset="100%" stopColor="var(--secondary)" />
+              </linearGradient>
+              <linearGradient id="hf-clock-bezel" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.8" />
+                <stop offset="55%" stopColor="var(--border)" />
+                <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.35" />
+              </linearGradient>
+              <filter id="hf-clock-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                <feDropShadow dx="0" dy="7" stdDeviation="7" floodColor="#000000" floodOpacity="0.22" />
+              </filter>
+            </defs>
+            <circle cx="120" cy="120" r="115" fill="url(#hf-clock-face)" stroke="url(#hf-clock-bezel)" strokeWidth="3" filter="url(#hf-clock-shadow)" />
+            <circle cx="120" cy="120" r="104" fill="none" stroke="currentColor" strokeOpacity="0.12" strokeWidth="1" />
+            {Array.from({ length: 60 }, (_, index) => {
+              const major = index % 5 === 0;
+              return (
+                <line key={index} x1="120" y1={major ? 19 : 23} x2="120" y2={major ? 34 : 28}
+                  transform={`rotate(${index * 6} 120 120)`}
+                  stroke={major ? 'var(--primary)' : 'currentColor'}
+                  strokeOpacity={major ? 0.95 : 0.35}
+                  strokeWidth={major ? 2.8 : 1.15}
+                  strokeLinecap="round" />
+              );
+            })}
+            <g fill="currentColor" fontFamily="DM Sans, sans-serif" fontSize="13" fontWeight="700" textAnchor="middle" dominantBaseline="middle">
+              <text x="120" y="52">12</text>
+              <text x="188" y="121">3</text>
+              <text x="120" y="190">6</text>
+              <text x="52" y="121">9</text>
+            </g>
+            <circle cx="120" cy="120" r="72" fill="none" stroke="currentColor" strokeOpacity="0.07" strokeWidth="1" />
+            <line x1="120" y1="126" x2="120" y2="77" transform={`rotate(${hourAngle} 120 120)`} stroke="currentColor" strokeWidth="7" strokeLinecap="round" />
+            <line x1="120" y1="132" x2="120" y2="53" transform={`rotate(${minuteAngle} 120 120)`} stroke="var(--primary)" strokeWidth="4.5" strokeLinecap="round" />
+            <line x1="120" y1="145" x2="120" y2="42" transform={`rotate(${secondAngle} 120 120)`} stroke="var(--destructive)" strokeWidth="1.7" strokeLinecap="round" />
+            <circle cx="120" cy="120" r="8" fill="var(--card)" stroke="var(--primary)" strokeWidth="3" />
+            <circle cx="120" cy="120" r="2.5" fill="var(--primary)" />
+          </svg>
         </div>
-        <div className="text-center">
-          <p className="font-mono text-2xl font-bold tracking-[0.12em] tabular-nums">
+        <div className="dashboard-digital-time w-full max-w-[19rem] rounded-xl border border-primary/20 px-3 py-3 text-center">
+          <div className="mb-1 flex items-center justify-center gap-2 text-[9px] font-semibold uppercase tracking-[0.24em] text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-success shadow-[0_0_8px_var(--success)]" />
+            Tehran · Iran
+          </div>
+          <p className="dashboard-digital-time-value font-mono font-bold tabular-nums text-foreground">
             {tehranClock.format(now)}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground" dir="rtl">{tehranDate.format(now)}</p>
+          <p className="dashboard-digital-date mt-2 text-muted-foreground" lang="fa" dir="rtl">
+            {tehranDate.format(now)}
+          </p>
         </div>
       </CardContent>
     </Card>

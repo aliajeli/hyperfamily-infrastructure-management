@@ -153,7 +153,7 @@ export function CalendarWidget() {
         <CardContent className="dashboard-calendar-content grid gap-3 pt-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(220px,0.75fr)]">
           <div className="min-w-0">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div><p className="text-sm font-semibold">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
+              <div><p className="text-sm font-semibold" lang="fa" dir="rtl">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
               <div className="flex items-center gap-1">
                 <Button size="icon" variant="outline" onClick={() => { setVisibleMonth(monthStart(new Date())); setSelectedDate(normalizeTehranDate(new Date())); }} title="Today"><IconClock className="size-4" /></Button>
                 <Button size="icon" variant="outline" onClick={() => moveMonth(-1)} aria-label="Previous month"><IconChevronLeft className="size-4" /></Button>
@@ -161,7 +161,7 @@ export function CalendarWidget() {
               </div>
             </div>
             <div className="grid grid-cols-7 gap-1 text-center">
-              {['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'].map((day, index) => <div key={day} className={'py-1 text-[10px] font-semibold ' + (index === 6 ? 'text-destructive' : 'text-muted-foreground')}>{day}</div>)}
+              {['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'].map((day, index) => <div key={day} lang="fa" dir="rtl" className={'py-1 text-[10px] font-semibold ' + (index === 6 ? 'text-destructive' : 'text-muted-foreground')}>{day}</div>)}
               {cells.map((date) => {
                 const key = jalaliKey(date);
                 const p = parts(jalaliFormatter, date);
@@ -182,7 +182,7 @@ export function CalendarWidget() {
                   <button key={key} type="button" onClick={() => setSelectedDate(date)}
                     title={[...names, ...(hasEvents ? ['Has events'] : [])].join(' · ')}
                     aria-label={key + (names.length ? ', ' + names.join(', ') : '')} className={classes}>
-                    <span>{faNumber.format(Number(p.day))}</span>
+                    <span lang="fa">{faNumber.format(Number(p.day))}</span>
                     <span className="mt-0.5 flex h-1.5 items-center gap-0.5">
                       {(names.length > 0 || isFriday) && <span className="size-1 rounded-full bg-destructive" />}
                       {hasEvents && <span className="size-1 rounded-full bg-primary" />}
@@ -200,10 +200,10 @@ export function CalendarWidget() {
           </div>
           <div className="flex min-w-0 flex-col rounded-lg border border-border/70 bg-secondary/20 p-3">
             <div className="mb-3">
-              <p className="text-xs font-semibold">{faFullDate.format(selectedDate)}</p>
+              <p className="text-xs font-semibold" lang="fa" dir="rtl">{faFullDate.format(selectedDate)}</p>
               <div className="mt-1 flex flex-wrap gap-1">
                 {selectedKey === todayKey && <Badge variant="success">Today</Badge>}
-                {selectedHolidays.map((holiday) => <Badge key={holiday} variant="warning">{holiday}</Badge>)}
+                {selectedHolidays.map((holiday) => <Badge key={holiday} variant="warning"><span lang="fa" dir="rtl">{holiday}</span></Badge>)}
               </div>
             </div>
             <div className="mb-2 flex items-center justify-between gap-2">
