@@ -120,10 +120,16 @@ export class DeviceAccessService {
     if (app !== 'winbox' && app !== 'teamviewer') {
       throw new BadRequestException('Only Winbox and TeamViewer can be configured.');
     }
+    if (!this.isNativeLauncherInstalled()) {
+      throw new BadRequestException('The HyperFamily Native Launcher is not installed or registered on this workstation. Repair or reinstall the current Windows setup.');
+    }
     return { uri: 'hyperfamily-launcher://configure?app=' + app };
   }
 
   private createLaunchUri(payload: Record<string, unknown>) {
+    if (!this.isNativeLauncherInstalled()) {
+      throw new BadRequestException('The HyperFamily Native Launcher is not installed or registered on this workstation. Repair or reinstall the current Windows setup.');
+    }
     this.ensureSigningKeys();
     const privateKey = readFileSync(this.launcherPrivateKeyPath(), 'utf8');
     const ticket = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');

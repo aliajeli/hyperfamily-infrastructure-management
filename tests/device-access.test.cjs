@@ -104,6 +104,14 @@ test('launcher status stays unavailable until the installer marker points to an 
   fs.unlinkSync(installedMarkerPath);
   try {
     assert.equal(service.settings().launcherReady, false);
+    assert.throws(
+      () => service.configureApplication('winbox'),
+      /Native Launcher is not installed or registered/i
+    );
+    assert.throws(
+      () => service.launch('router-device-access', actor),
+      /Native Launcher is not installed or registered/i
+    );
   } finally {
     fs.writeFileSync(installedMarkerPath, marker);
   }
