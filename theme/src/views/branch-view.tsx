@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Chart } from '@/components/chart';
-import { api, deviceTypeLabel, type HistorySample } from '@/lib/api';
+import { api, deviceTypeLabel, launchWinboxDevice, type HistorySample } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -111,7 +111,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
             <IconActivity className="size-4" /> {checking ? 'Checking…' : 'Run ICMP check'}
           </Button>
           {router && (
-            <Button variant="outline" size="sm" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(router.id)}/launch`)}>
+            <Button variant="outline" size="sm" onClick={() => launchWinboxDevice(router.id)}>
               Open Router
             </Button>
           )}

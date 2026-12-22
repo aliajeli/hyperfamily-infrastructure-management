@@ -1431,13 +1431,15 @@ export const api = {
   },
 };
 
-/** Launch Winbox through the workstation's registered Windows protocol handler. */
-export async function launchWinboxDevice(deviceId: string) {
-  // Do not open an about:blank tab: window.open consumes transient user activation
-  // in Chromium and can prevent the custom Windows protocol from being dispatched.
-  // Navigate the existing tab instead; browsers keep the page in place when the
-  // registered external application accepts the custom protocol.
-  const result = await api.deviceAccess.launch(deviceId);
-  window.location.assign(result.uri);
-  return result;
+/** Dispatch a same-tab navigation to the registered Windows Native Launcher. */
+export function launchWinboxDevice(deviceId: string) {
+  window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(deviceId)}/launch`);
+}
+
+export function launchTeamViewerDevice(deviceId: string) {
+  window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(deviceId)}/teamviewer/launch`);
+}
+
+export function configureNativeApplication(app: 'winbox' | 'teamviewer') {
+  window.location.assign(`/api/v1/device-access/configure/${app}`);
 }

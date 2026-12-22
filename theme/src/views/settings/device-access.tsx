@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { api } from '@/lib/api';
+import { api, configureNativeApplication, launchTeamViewerDevice } from '@/lib/api';
 
 type Credential = { id:string; name:string; username:string; domain:string; assigned_count:number };
 type AccessDevice = {
@@ -45,7 +45,7 @@ export function DeviceAccessSettings() {
   const browse=(app:'winbox'|'teamviewer')=>{
     setError('');
     setNotice('Windows will open its native file picker. After selecting the executable, return here and select Reload status.');
-    window.location.assign('/api/v1/device-access/configure/'+app);
+    configureNativeApplication(app);
   };
 
   const addCredential=async()=>{
@@ -218,7 +218,7 @@ function TeamViewerRow({device,onSave,launcherReady,teamviewerConfigured}:{
     try{await onSave(device.id,partnerId.trim());}
     finally{setBusy(false);}
   };
-  const launch=()=>window.location.assign('/api/v1/device-access/devices/'+encodeURIComponent(device.id)+'/teamviewer/launch');
+  const launch=()=>launchTeamViewerDevice(device.id);
   return <div className="grid gap-2 rounded border border-border p-2 sm:grid-cols-[1fr_180px_auto_auto] sm:items-end">
     <div className="min-w-0"><b className="text-xs">{device.name}</b><p className="text-[10px] text-muted-foreground">{device.device_type.replace('_',' ')} · {device.management_ip||'No management IP'}</p></div>
     <div><Label className="text-[10px]">TeamViewer ID</Label><Input value={partnerId} onChange={e=>setPartnerId(e.target.value)} inputMode="numeric" placeholder="123456789" className="h-8"/></div>

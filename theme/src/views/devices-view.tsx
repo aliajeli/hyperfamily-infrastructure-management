@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { deviceTypeLabel } from '@/lib/api';
+import { deviceTypeLabel, launchWinboxDevice } from '@/lib/api';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
@@ -80,7 +80,7 @@ export function DevicesView() {
                         port map, which is where a read fills them in.
                       */}
                       {['router', 'access point'].includes(device.type.toLowerCase()) && (
-                        <Button variant="outline" size="xs" onClick={() => window.location.assign(`/api/v1/device-access/devices/${encodeURIComponent(device.id)}/launch`)}>Open in Winbox</Button>
+                        <Button variant="outline" size="xs" onClick={() => launchWinboxDevice(device.id)}>Open in Winbox</Button>
                       )}
                       {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
