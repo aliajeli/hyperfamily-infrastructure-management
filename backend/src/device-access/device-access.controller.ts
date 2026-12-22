@@ -21,3 +21,17 @@ export class DeviceAccessController {
  @Put('credentials/:id') updateCredential(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){return this.service.updateCredential(id,parseInputObject(body,['name','username','password','domain']),actor(req));}
  @Delete('credentials/:id') deleteCredential(@Param('id') id:string,@Req() req:Request){return this.service.deleteCredential(id,actor(req));}
 }
+
+/**
+ * One-time loopback redemption endpoint for the native launcher.
+ * The 128-bit nonce is the bearer capability; it expires after 90 seconds
+ * and is deleted atomically before credentials are returned.
+ */
+@Controller('api/v1/device-access')
+export class DeviceAccessLaunchController {
+ constructor(private readonly service: DeviceAccessService) {}
+ @Get('launch-credentials/:nonce')
+ launchCredentials(@Param('nonce') nonce: string) {
+  return this.service.redeemLaunchCredentials(nonce);
+ }
+}
