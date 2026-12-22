@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { launchWindowsScheduledTask } from './windows-update-task';
+import { Observable, Subject, map, startWith } from 'rxjs';
 import { connectionCount, discardPartial, downloadResumable, purgeOldPackages, removePackage, sizeOf } from './download';
 
 type Channel = 'main' | 'beta' | 'develop';
@@ -25,7 +26,11 @@ type State = {
 };
 type Asset = { name: string; size: number; browser_download_url: string };
 type Release = { tag_name: string; draft: boolean; prerelease: boolean; html_url: string; created_at: string; published_at?: string; assets: Asset[] };
-type SelectedPackage = { asset: Asset; type: PackageType; baseVersion?: string; totalSize: number };
+type SelectedPackage = { asset: Asset; type: PackageType; baseVersion?: string; totalSize: number; sha256?: string; fullSha256?: string };
+type UpdatePlan = {
+  channel: Channel; currentVersion: string; release: Release; selected?: SelectedPackage;
+  fullSha256?: string; deltaFallback?: string; expiresAt: number;
+};
 type DeltaInfo = { baseVersion: string; targetVersion: string; assetName: string; size: number; sha256: string };
 
 const REPO = 'aliajeli/hyperfamily-infrastructure-management';
@@ -43,6 +48,9 @@ const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 // GitHub only resolves a release asset to its CDN URL for a short window, so a
 // long download resolves the URL immediately before the transfer starts.
 const ASSET_URL_TTL_MS = 5 * 60_000;
+const RELEASE_LIST_CACHE_MS = 60_000;
+const ASSET_TEXT_CACHE_MS = 30 * 60_000;
+const UPDATE_PLAN_CACHE_MS = 10 * 60_000;
 
 const INSTALL_HELPER_STARTUP_GRACE_MS = 30_000;
 const MAX_HELPER_LOG_BYTES = 5 * 1024 * 1024;
@@ -274,6 +282,10 @@ export class UpdatesService implements OnModuleDestroy {
   private pendingDeltaFallback?: string;
   /** Resolved CDN URL and when it was obtained, so a long transfer starts promptly. */
   private resolvedAsset?: { url: string; at: number };
+  private releaseListCache?: { etag?: string; expiresAt: number; releases: Release[] };
+  private readonly assetTextCache = new Map<string, { text: string; expiresAt: number }>();
+  private updatePlan?: UpdatePlan;
+  private readonly updateEvents = new Subject<Record<string, unknown>>();
   /** Hourly automatic channel check; both handles are unref'd so tests and CLI use never hang. */
   private autoCheckStartup?: NodeJS.Timeout;
   private autoCheckInterval?: NodeJS.Timeout;
@@ -347,11 +359,12 @@ export class UpdatesService implements OnModuleDestroy {
 
   async check(value: unknown) {
     const channel = this.channel(value);
-    const release = await this.withUpstreamErrors(() => this.latest(channel));
-    const currentVersion = this.buildInfo().version;
+    const plan = await this.resolvePlan(channel);
+    const release = plan.release;
+    const currentVersion = plan.currentVersion;
     if (currentVersion === release.tag_name) return { state: 'current', channel, currentVersion, version: release.tag_name, message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url };
-    const selected = await this.packageFor(release, currentVersion);
-    const fallback = this.pendingDeltaFallback;
+    const selected = plan.selected!;
+    const fallback = plan.deltaFallback;
     return { state: 'available', channel, currentVersion, version: release.tag_name,
       message: selected.type === 'delta'
         ? 'An incremental update from ' + currentVersion + ' is available (' + selected.totalSize + ' bytes instead of ' +
@@ -362,6 +375,7 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   /**
+   * Start a download.  /**
    * Start a download. `forceFull` skips the incremental package: an operator
    * whose delta failed to apply needs a way to ask for the complete package
    * without editing anything, and a delta that will not install must never be
@@ -371,27 +385,24 @@ export class UpdatesService implements OnModuleDestroy {
     const channel = this.channel(value);
     this.refreshPersistedState();
     if (this.busy || this.state.state === 'installing') throw new ConflictException('An update operation is already in progress.');
-    const release = await this.withUpstreamErrors(() => this.latest(channel));
-    let selected = await this.withUpstreamErrors(() => this.packageFor(release, this.buildInfo().version));
+    const plan = await this.resolvePlan(channel);
+    const release = plan.release;
+    if (plan.currentVersion === release.tag_name || !plan.selected) throw new ConflictException('This installation is already up to date.');
+    let selected = plan.selected;
+    let deltaFallback = plan.deltaFallback;
     if (forceFull && selected.type === 'delta') {
       const full = release.assets.find(asset => asset.name === PAYLOAD);
-      if (!full) throw new ServiceUnavailableException('This release has no full package.');
-      selected = { asset: full, type: 'full', totalSize: full.size };
-      this.pendingDeltaFallback = 'The full package was requested instead of the incremental one.';
+      if (!full || !plan.fullSha256) throw new ServiceUnavailableException('The verified full package is not available.');
+      selected = { asset: full, type: 'full', totalSize: full.size, sha256: plan.fullSha256, fullSha256: plan.fullSha256 };
+      deltaFallback = 'The full package was requested instead of the incremental one.';
     }
-    const deltaFallback = this.pendingDeltaFallback;
-    const manifestAsset = release.assets.find(asset => asset.name === SUMS);
-    if (!manifestAsset) throw new ServiceUnavailableException('Release is missing the checksum manifest.');
+    if (!selected.sha256 || !/^[a-f0-9]{64}$/i.test(selected.sha256)) {
+      throw new ServiceUnavailableException('The update package has no verified SHA-256 checksum.');
+    }
     if (selected.totalSize < 1 || selected.totalSize > MAX) throw new ServiceUnavailableException('Update package exceeds the permitted size.');
 
     this.busy = true;
     const destination = join(this.updateRoot, 'package-' + release.tag_name + '.zip');
-    /**
-     * A new version is about to be downloaded, so the packages of earlier versions
-     * are dead weight: nothing reads them again (an install always uses the file it
-     * was just given) and each one is tens of megabytes. They are removed now rather
-     * than after the transfer, because the space is needed *while* downloading.
-     */
     const purged = safePurgeOldPackages(this.updateRoot, destination);
     if (purged.removed.length) {
       appendBoundedLog(join(this.updateRoot, 'download.log'), JSON.stringify({
@@ -399,15 +410,17 @@ export class UpdatesService implements OnModuleDestroy {
         removed: purged.removed, freedBytes: purged.freedBytes }) + '\n');
     }
     this.set({ state: 'downloading', channel, version: release.tag_name,
-      message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
+      message: selected.type === 'delta' ? 'Downloading incremental changes…' : 'Downloading full update package…',
+      phase: 'download', percent: 0, transferredBytes: 0, totalBytes: selected.totalSize,
       releaseUrl: release.html_url, packageType: selected.type, baseVersion: selected.baseVersion,
       downloadedPath: destination, deltaFallback, downloadAttempt: 0, downloadMaxAttempts: DOWNLOAD_MAX_ATTEMPTS,
       helperPid: undefined });
-    void this.download(selected, manifestAsset, release.tag_name, channel, release.html_url, destination);
+    void this.download(selected, release.tag_name, channel, release.html_url, destination);
     return this.publicStatus();
   }
 
   /**
+   * Called by the console after it has shown  /**
    * Called by the console after it has shown (and reloaded for) a finished
    * installation, so the next visit starts from a usable page.
    */
@@ -419,10 +432,21 @@ export class UpdatesService implements OnModuleDestroy {
     return this.publicStatus();
   }
 
+  private publicSnapshot(state: State = this.state) {
+    const { downloadedPath: _path, helperPid: _pid, scheduledTaskName: _task, ...safe } = state;
+    return safe;
+  }
+
   publicStatus() {
     this.refreshPersistedState();
-    const { downloadedPath: _path, helperPid: _pid, scheduledTaskName: _task, ...safe } = this.state;
-    return safe;
+    return this.publicSnapshot();
+  }
+
+  events(): Observable<{ data: Record<string, unknown> }> {
+    return this.updateEvents.asObservable().pipe(
+      startWith(this.publicSnapshot()),
+      map((data) => ({ data })),
+    );
   }
 
   startInstall() {
@@ -486,54 +510,88 @@ export class UpdatesService implements OnModuleDestroy {
    * was previously indistinguishable from a correct full download, so every
    * fallback now carries a reason the operator can act on.
    */
+  private async assetText(url: string): Promise<string> {
+    const cached = this.assetTextCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) return cached.text;
+    const text = await (await this.asset(url)).text();
+    this.assetTextCache.set(url, { text, expiresAt: Date.now() + ASSET_TEXT_CACHE_MS });
+    return text;
+  }
+
+  private async resolvePlan(channel: Channel): Promise<UpdatePlan> {
+    const currentVersion = this.buildInfo().version;
+    if (this.updatePlan && this.updatePlan.channel === channel &&
+        this.updatePlan.currentVersion === currentVersion && this.updatePlan.expiresAt > Date.now()) {
+      return this.updatePlan;
+    }
+    const release = await this.withUpstreamErrors(() => this.latest(channel));
+    if (currentVersion === release.tag_name) {
+      const currentPlan: UpdatePlan = { channel, currentVersion, release, expiresAt: Date.now() + UPDATE_PLAN_CACHE_MS };
+      this.updatePlan = currentPlan;
+      return currentPlan;
+    }
+    const selected = await this.withUpstreamErrors(() => this.packageFor(release, currentVersion));
+    const plan: UpdatePlan = {
+      channel, currentVersion, release, selected,
+      fullSha256: selected.fullSha256 ?? selected.sha256,
+      deltaFallback: this.pendingDeltaFallback,
+      expiresAt: Date.now() + UPDATE_PLAN_CACHE_MS,
+    };
+    this.updatePlan = plan;
+    return plan;
+  }
+
   private async packageFor(release: Release, currentVersion: string): Promise<SelectedPackage> {
     this.pendingDeltaFallback = undefined;
-    const infoAsset = release.assets.find(asset => asset.name === DELTA_INFO);
+    const full = release.assets.find(asset => asset.name === PAYLOAD);
     const sumsAsset = release.assets.find(asset => asset.name === SUMS);
-    const fallback = (reason: string) => {
+    if (!full) throw new ServiceUnavailableException('Selected release has no full update payload.');
+    if (!sumsAsset) throw new ServiceUnavailableException('Release is missing the checksum manifest.');
+    const sumsText = await this.assetText(sumsAsset.browser_download_url);
+    const fullSha256 = checksumFrom(sumsText, PAYLOAD);
+    if (!fullSha256) throw new ServiceUnavailableException('Release checksum manifest has no valid SHA-256 entry for the full payload.');
+    const asFull = (reason: string): SelectedPackage => {
       this.pendingDeltaFallback = reason;
-      return selectUpdatePackage(release, currentVersion);
+      return { asset: full, type: 'full', totalSize: full.size, sha256: fullSha256, fullSha256 };
     };
-    if (!infoAsset) return fallback('This release has no incremental package; the full package is used.');
-    if (!sumsAsset) return fallback('This release has no checksum manifest, so an incremental package cannot be verified; the full package is used.');
+    const infoAsset = release.assets.find(asset => asset.name === DELTA_INFO);
+    if (!infoAsset) return asFull('This release has no incremental package; the full package is used.');
     try {
-      const [infoText, sumsText] = await Promise.all([
-        (await this.asset(infoAsset.browser_download_url)).text(),
-        (await this.asset(sumsAsset.browser_download_url)).text()
-      ]);
+      const infoText = await this.assetText(infoAsset.browser_download_url);
       const infoHash = createHash('sha256').update(infoText).digest('hex');
       if (checksumFrom(sumsText, DELTA_INFO) !== infoHash) {
-        return fallback('The incremental package metadata failed its checksum; the full package is used.');
+        return asFull('The incremental package metadata failed its checksum; the full package is used.');
       }
       let info: DeltaInfo;
       try {
         info = JSON.parse(infoText.replace(String.fromCharCode(0xFEFF), '')) as DeltaInfo;
       } catch {
-        return fallback('The incremental package metadata could not be read; the full package is used.');
+        return asFull('The incremental package metadata could not be read; the full package is used.');
       }
-      if (checksumFrom(sumsText, DELTA) !== info.sha256?.toLowerCase()) {
-        return fallback('The incremental package does not match its checksum; the full package is used.');
+      const deltaHash = checksumFrom(sumsText, DELTA);
+      if (!deltaHash || deltaHash !== info.sha256?.toLowerCase()) {
+        return asFull('The incremental package does not match its checksum; the full package is used.');
       }
       const selected = selectUpdatePackage(release, currentVersion, info);
       if (selected.type === 'full') {
-        this.pendingDeltaFallback = info.baseVersion === currentVersion
+        const reason = info.baseVersion === currentVersion
           ? 'The incremental package could not be used for this release; the full package is used.'
           : 'The incremental package is built for ' + info.baseVersion + ' and this installation is ' +
             currentVersion + ', so the full package is used. Incremental updates only apply to the immediately previous release.';
+        return asFull(reason);
       }
-      return selected;
+      return { ...selected, sha256: deltaHash, fullSha256 };
     } catch (error) {
-      return fallback('The incremental package metadata could not be read (' +
+      return asFull('The incremental package metadata could not be read (' +
         redactSensitiveText(error instanceof Error ? error.message : String(error)) +
         '); the full package is used.');
     }
   }
 
-  private async download(selected: SelectedPackage, manifestAsset: Asset, version: string, channel: Channel, url: string, destination: string) {
+  private async download(selected: SelectedPackage  private async download(selected: SelectedPackage, version: string, channel: Channel, url: string, destination: string) {
     try {
-      const manifest = await (await this.asset(manifestAsset.browser_download_url)).text();
-      const expected = checksumFrom(manifest, selected.asset.name);
-      if (!expected) throw new Error('The release checksum manifest has no valid SHA-256 entry for ' + selected.asset.name + '.');
+      const expected = selected.sha256;
+      if (!expected || !/^[a-f0-9]{64}$/i.test(expected)) throw new Error('The update plan does not contain a valid SHA-256 checksum.');
 
       // Resume a partial transfer from an earlier run only when it belongs to
       // the same release file; otherwise the bytes are from a different package
@@ -653,14 +711,31 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   private async latest(channel: Channel): Promise<Release> {
-    const response = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=100', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HyperFamily-Infrastructure-Updater' }
-    });
-    if (!response.ok) throw new ServiceUnavailableException('GitHub Releases returned HTTP ' + response.status + '.');
-    const all = await response.json() as Release[];
-    // `main` must never be satisfied by a develop prerelease; ordering alone is
-    // enough to surface a develop build on a production workstation otherwise.
-    const candidates = all.filter((release) => releaseMatchesChannel(release, channel));
+    let releases: Release[];
+    const cached = this.releaseListCache;
+    if (cached && cached.expiresAt > Date.now()) {
+      releases = cached.releases;
+    } else {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'HyperFamily-Infrastructure-Updater',
+      };
+      if (cached?.etag) headers['If-None-Match'] = cached.etag;
+      const response = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=100', { headers });
+      if (response.status === 304 && cached) {
+        releases = cached.releases;
+        this.releaseListCache = { ...cached, expiresAt: Date.now() + RELEASE_LIST_CACHE_MS };
+      } else {
+        if (!response.ok) throw new ServiceUnavailableException('GitHub Releases returned HTTP ' + response.status + '.');
+        releases = await response.json() as Release[];
+        this.releaseListCache = {
+          etag: response.headers.get('etag') ?? undefined,
+          expiresAt: Date.now() + RELEASE_LIST_CACHE_MS,
+          releases,
+        };
+      }
+    }
+    const candidates = releases.filter((release) => releaseMatchesChannel(release, channel));
     candidates.sort((left, right) => Date.parse(right.published_at ?? right.created_at) - Date.parse(left.published_at ?? left.created_at));
     if (!candidates.length) throw new ServiceUnavailableException('No published ' + channel + ' release found.');
     const latest = candidates[0];
@@ -669,6 +744,7 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   /**
+   * The active release, read from the manifest  /**
    * The active release, read from the manifest the versioned installer writes.
    * The backend runs inside `<installRoot>/releases/<version>`, so the manifest
    * lives two levels above the working directory. Every candidate is validated
@@ -773,6 +849,7 @@ export class UpdatesService implements OnModuleDestroy {
   private set(state: Omit<State, 'updatedAt'> & { updatedAt?: string }) {
     this.state = { ...state, updatedAt: new Date().toISOString() };
     this.persistState();
+    this.updateEvents.next(this.publicSnapshot());
   }
 
   private persistState() {
