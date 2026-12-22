@@ -59,21 +59,66 @@ jobs:
           npm prune --omit=dev
       - name: Publish Windows service host
         run: dotnet publish windows-service/HyperFamily.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output staging
-      - name: Assemble browser-only payload
+      - name: Assemble web and optional Native Launcher payload
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
+          New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot, staging/scripts | Out-Null
           Copy-Item (Get-Command node.exe).Source staging/runtime/node.exe
           Copy-Item backend-dist/* staging/backend-dist/ -Recurse
           Copy-Item backend/db/migrations/* staging/backend/db/migrations/ -Recurse
           Copy-Item theme/dist-single/index.html staging/wwwroot/index.html
+
+          # Keep the updater's in-release scripts available for future updates.
+          $payloadScripts = @(
+            'install-versioned-release.ps1',
+            'install-service.ps1',
+            'uninstall-service.ps1',
+            'apply-update.ps1',
+            'import-legacy-database.cjs',
+            'install-launcher-protocol.ps1',
+            'install-winbox-protocol.ps1',
+            'hyperfamily-winbox-launcher.ps1'
+          )
+          foreach ($scriptName in $payloadScripts) {
+            $source = Join-Path 'scripts' $scriptName
+            if (Test-Path -LiteralPath $source -PathType Leaf) {
+              Copy-Item -LiteralPath $source -Destination staging/scripts -Force
+            }
+          }
+
+          # Newer source tags include the Native Launcher. Older historical tags
+          # are still re-publishable with their original browser-only packaging.
+          $launcherProject = 'launcher/HyperFamily.Launcher/HyperFamily.Launcher.csproj'
+          if (Test-Path -LiteralPath $launcherProject -PathType Leaf) {
+            New-Item -ItemType Directory -Force staging/launcher | Out-Null
+            dotnet publish $launcherProject --configuration Release --runtime win-x64 --self-contained true --output staging/launcher
+            if ($LASTEXITCODE -ne 0) { throw "Native Launcher publish failed with exit code $LASTEXITCODE." }
+            $launcher = Join-Path (Resolve-Path 'staging/launcher').Path 'HyperFamily.Launcher.exe'
+            if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Native Launcher executable was not published.' }
+            & $launcher --self-test
+            if ($LASTEXITCODE -ne 0) { throw "Native Launcher self-tests failed with exit code $LASTEXITCODE." }
+          }
+
           # robocopy copes with npm's deep trees and junctions that Copy-Item fails on.
           $copy = Start-Process -FilePath robocopy.exe -Wait -PassThru -NoNewWindow `
             -ArgumentList @('node_modules', 'staging/node_modules', '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/R:2', '/W:2')
           if ($copy.ExitCode -ge 8) { throw "robocopy failed copying node_modules with exit code $($copy.ExitCode)." }
           if (-not (Test-Path -LiteralPath 'staging/node_modules/@nestjs/core/package.json' -PathType Leaf)) { throw 'Production node_modules are incomplete.' }
-          $required = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
+          $required = @(
+            'HyperFamily.Service.exe',
+            'runtime\node.exe',
+            'backend-dist\main.js',
+            'wwwroot\index.html',
+            'backend\db\migrations\0001_core.sql',
+            'scripts\install-versioned-release.ps1',
+            'scripts\install-service.ps1',
+            'scripts\uninstall-service.ps1',
+            'scripts\apply-update.ps1'
+          )
+          if (Test-Path -LiteralPath $launcherProject -PathType Leaf) {
+            $required += @('launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1')
+          }
           foreach ($file in $required) {
             if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Release payload is missing $file" }
           }
