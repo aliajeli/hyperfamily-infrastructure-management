@@ -33,6 +33,25 @@ export class DeviceAccessService {
     return join(this.launcherRoot(), 'launcher-public-key.pem');
   }
 
+  private launcherMarkerPath() {
+    return join(this.launcherRoot(), 'launcher-installed.json');
+  }
+
+  private isNativeLauncherInstalled() {
+    try {
+      const marker = JSON.parse(readFileSync(this.launcherMarkerPath(), 'utf8')) as {
+        version?: number; protocol?: string; executable?: string;
+      };
+      return marker.version === 1 &&
+        marker.protocol === 'hyperfamily-launcher' &&
+        typeof marker.executable === 'string' &&
+        marker.executable.length > 0 &&
+        existsSync(marker.executable);
+    } catch {
+      return false;
+    }
+  }
+
   private ensureSigningKeys() {
     const privatePath = this.launcherPrivateKeyPath();
     const publicPath = this.launcherPublicKeyPath();
@@ -89,7 +108,7 @@ export class DeviceAccessService {
     const winboxConfigured = Boolean(winboxPath && existsSync(winboxPath));
     const teamviewerConfigured = Boolean(teamviewerPath && existsSync(teamviewerPath));
     return {
-      launcherReady: true,
+      launcherReady: this.isNativeLauncherInstalled(),
       configured: winboxConfigured,
       winboxPath: winboxConfigured ? basename(winboxPath) : '',
       teamviewerConfigured,

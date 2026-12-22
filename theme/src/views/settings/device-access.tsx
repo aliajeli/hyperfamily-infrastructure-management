@@ -102,7 +102,7 @@ export function DeviceAccessSettings() {
           <div className="min-w-0">
             <p className="text-xs font-semibold">HyperFamily Launcher</p>
             <p className="text-[11px] text-muted-foreground">
-              {settings.launcherReady?'Native launcher is installed and the server signing keys are ready.':'Native launcher is not initialized. Install the latest HyperFamily Windows setup before configuring local applications.'}
+              {settings.launcherReady?'Native launcher is installed and its Windows protocol registration is verified.':'Native launcher is not installed or registered on this workstation. Install the latest HyperFamily Windows setup before configuring local applications.'}
             </p>
           </div>
           <Button size="sm" variant="outline" onClick={()=>void load()}>

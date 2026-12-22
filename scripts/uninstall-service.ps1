@@ -40,4 +40,9 @@ try {
     }
 } finally { $classes.Dispose() }
 
+$launcherMarker = Join-Path $env:ProgramData 'HyperFamily\Infrastructure\launcher\launcher-installed.json'
+if (Test-Path -LiteralPath $launcherMarker -PathType Leaf) {
+    Remove-Item -LiteralPath $launcherMarker -Force
+}
+
 Write-Host 'Service and HyperFamily URL handlers removed. Application data under ProgramData\HyperFamily\Infrastructure was intentionally preserved.'

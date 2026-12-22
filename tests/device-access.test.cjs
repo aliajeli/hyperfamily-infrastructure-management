@@ -21,6 +21,8 @@ const privateDirectory = path.join(launcherRoot, 'private');
 const configDirectory = path.join(launcherRoot, 'config');
 const privateKeyPath = path.join(privateDirectory, 'launcher-private-key.pem');
 const publicKeyPath = path.join(launcherRoot, 'launcher-public-key.pem');
+const installedMarkerPath = path.join(launcherRoot, 'launcher-installed.json');
+const launcherExecutablePath = path.join(directory, 'HyperFamily.Launcher.exe');
 const winboxPath = path.join(directory, 'winbox64.exe');
 const teamviewerPath = path.join(directory, 'TeamViewer.exe');
 let publicKeyPem;
@@ -75,6 +77,12 @@ test.before(() => {
   fs.writeFileSync(publicKeyPath, pair.publicKey);
   publicKeyPem = pair.publicKey;
 
+  fs.writeFileSync(launcherExecutablePath, validPe());
+  fs.writeFileSync(installedMarkerPath, JSON.stringify({
+    version: 1,
+    protocol: 'hyperfamily-launcher',
+    executable: launcherExecutablePath
+  }));
   fs.writeFileSync(winboxPath, validPe());
   fs.writeFileSync(teamviewerPath, validPe());
   fs.writeFileSync(path.join(configDirectory, 'settings.json'), JSON.stringify({
@@ -89,6 +97,16 @@ test.before(() => {
 test.after(() => {
   if (db) db.onModuleDestroy();
   fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('launcher status stays unavailable until the installer marker points to an installed launcher', () => {
+  const marker = fs.readFileSync(installedMarkerPath);
+  fs.unlinkSync(installedMarkerPath);
+  try {
+    assert.equal(service.settings().launcherReady, false);
+  } finally {
+    fs.writeFileSync(installedMarkerPath, marker);
+  }
 });
 
 test('native launcher settings expose configured basenames only, never local executable paths', () => {

@@ -45,4 +45,23 @@ try {
     } finally { $classes.Dispose() }
 } finally { $base.Dispose() }
 
+# A marker lets the browser UI distinguish generated signing keys from a
+# launcher that has actually been installed and registered on this workstation.
+$launcherRoot = Join-Path $env:ProgramData 'HyperFamily\Infrastructure\launcher'
+New-Item -ItemType Directory -Force -Path $launcherRoot | Out-Null
+$markerPath = Join-Path $launcherRoot 'launcher-installed.json'
+$markerTemp = $markerPath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+$marker = [ordered]@{
+    version = 1
+    protocol = 'hyperfamily-launcher'
+    executable = $resolvedLauncher
+    registeredAtUtc = [DateTime]::UtcNow.ToString('o')
+}
+try {
+    [IO.File]::WriteAllText($markerTemp, ($marker | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $markerTemp -Destination $markerPath -Force
+} finally {
+    if (Test-Path -LiteralPath $markerTemp) { Remove-Item -LiteralPath $markerTemp -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host "Registered hyperfamily-launcher for $Scope scope -> $resolvedLauncher"
