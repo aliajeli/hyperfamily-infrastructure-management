@@ -175,6 +175,27 @@ test('TeamViewer LAN launch rejects clients without a valid IPv4 management addr
   }
 });
 
+test('Winbox launch redeems assigned credentials once without placing them in the launch ticket', () => {
+  const credential = service.createCredential({
+    name: 'Winbox launch test',
+    username: 'router-admin',
+    password: 'S3cret! pass',
+    domain: ''
+  }, actor);
+  service.saveDevice('router-device-access', 2121, credential.id, actor);
+  const result = service.launch('router-device-access', actor);
+  const ticket = verifyLaunchUri(result.uri);
+  assert.equal(ticket.ip, '172.18.168.1');
+  assert.equal(ticket.port, 2121);
+  assert.match(ticket.nonce, /^[a-f0-9]{32}$/);
+  assert.equal(JSON.stringify(ticket).includes('S3cret'), false);
+  assert.deepEqual(service.redeemLaunchCredentials(ticket.nonce), {
+    username: 'router-admin',
+    password: 'S3cret! pass'
+  });
+  assert.throws(() => service.redeemLaunchCredentials(ticket.nonce), /invalid, expired, or already used/i);
+});
+
 test('Winbox is restricted to routers and access points', () => {
   assert.throws(
     () => service.launch('client-device-access', actor),
