@@ -10,7 +10,7 @@ import { api, configureNativeApplication, launchTeamViewerDevice } from '@/lib/a
 type Credential = { id:string; name:string; username:string; domain:string; assigned_count:number };
 type AccessDevice = {
   id:string; name:string; device_type:string; management_ip:string; port:number;
-  credential_id:string|null; credential_name:string|null; teamviewer_id:string;
+  credential_id:string|null; credential_name:string|null;
 };
 type NativeSettings = {
   launcherReady:boolean; winboxPath:string; configured:boolean;
@@ -36,16 +36,37 @@ export function DeviceAccessSettings() {
       api.deviceAccess.credentials(),api.deviceAccess.devices(),api.deviceAccess.settings()
     ]);
     setCredentials(c);setDevices(d);setSettings(w);
+    return w;
   };
 
   useEffect(()=>{
     void load().catch(e=>setError(e instanceof Error?e.message:'Could not load Device Access settings.'));
   },[]);
 
-  const browse=(app:'winbox'|'teamviewer')=>{
+  const browse=async(app:'winbox'|'teamviewer')=>{
     setError('');
-    setNotice('Windows will open its native file picker. After selecting the executable, return here and select Reload status.');
-    configureNativeApplication(app);
+    const previous = app === 'winbox' ? settings.winboxPath : settings.teamviewerPath;
+    setNotice('Select the executable in the Windows file picker. HyperFamily will refresh the selected path automatically.');
+    await configureNativeApplication(app);
+    for(let attempt=0;attempt<20;attempt++){
+      await new Promise(resolve=>window.setTimeout(resolve,500));
+      try{
+        const next=await load();
+        const selected=app==='winbox'?next.winboxPath:next.teamviewerPath;
+        if(selected&&selected!==previous){
+          setNotice(`${selected} is now the selected ${app==='winbox'?'Winbox':'TeamViewer'} executable.`);
+          return;
+        }
+      }catch(e){setError(e instanceof Error?e.message:'Could not refresh application settings.');return;}
+    }
+    await load();
+    setNotice('Application selection dialog closed. Current configuration has been refreshed.');
+  };
+
+  const changeTeamViewerPassword=async()=>{
+    setError('');
+    setNotice('A secure Windows dialog will open to set the shared TeamViewer LAN password.');
+    await configureNativeApplication('teamviewer-password');
   };
 
   const addCredential=async()=>{
@@ -63,14 +84,6 @@ export function DeviceAccessSettings() {
       await api.deviceAccess.saveDevice(d.id,{port,credentialId});
       await load();setNotice('Device access settings saved.');
     }catch(e){setError(e instanceof Error?e.message:'Could not save device access.');}
-  };
-
-  const saveTeamViewer=async(deviceId:string,teamviewerId:string)=>{
-    setError('');setNotice('');
-    try{
-      await api.deviceAccess.saveTeamViewerId(deviceId,teamviewerId);
-      await load();setNotice('TeamViewer ID saved.');
-    }catch(e){setError(e instanceof Error?e.message:'Could not save the TeamViewer ID.');}
   };
 
   const removeCredential=async(id:string)=>{
@@ -131,13 +144,18 @@ export function DeviceAccessSettings() {
             <p className="mt-1 text-[11px] text-muted-foreground">
               {settings.teamviewerConfigured?'Configured: '+settings.teamviewerPath:'No TeamViewer executable is configured on this workstation.'}
             </p>
-            <Button className="mt-2" size="sm" onClick={()=>browse('teamviewer')} disabled={!settings.launcherReady}>
-              <IconFolderOpen className="size-3.5"/> Browse for TeamViewer
-            </Button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button size="sm" onClick={()=>void browse('teamviewer')} disabled={!settings.launcherReady}>
+                <IconFolderOpen className="size-3.5"/> Browse for TeamViewer
+              </Button>
+              <Button size="sm" variant="outline" onClick={()=>void changeTeamViewerPassword()} disabled={!settings.launcherReady}>
+                <IconKey className="size-3.5"/> Change LAN password
+              </Button>
+            </div>
           </div>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          The native file picker stores the selected executable path in this workstation's local HyperFamily data folder. The executable is not uploaded to the central service, and application passwords are never passed in launch arguments.
+          Selected executable paths are stored locally and are never uploaded. The shared TeamViewer LAN password is stored in this Windows user's Credential Manager and is not included in launch tickets.
         </p>
       </CardContent>
     </Card>
@@ -182,13 +200,13 @@ export function DeviceAccessSettings() {
       <CardHeader>
         <div>
           <CardTitle>TeamViewer device access</CardTitle>
-          <CardDescription>Assign a TeamViewer partner ID to a device, then launch the local TeamViewer client from this workstation.</CardDescription>
+          <CardDescription>Connect to Client computers over the local network using their management IP addresses.</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="space-y-2 pt-3">
-        <p className="text-[11px] text-muted-foreground">Only the partner ID is stored here. TeamViewer handles authentication and prompts for a password unless Easy Access is already configured. HyperFamily never stores or passes a TeamViewer password.</p>
-        {devices.length===0&&<p className="text-xs text-muted-foreground">No devices are registered.</p>}
-        {devices.map(d=><TeamViewerRow key={d.id} device={d} onSave={saveTeamViewer} launcherReady={settings.launcherReady} teamviewerConfigured={settings.teamviewerConfigured}/>)}
+        <p className="text-[11px] text-muted-foreground">Connections use each Client's management IP. The default shared password is FMR@ICT; it can be changed above. Incoming LAN connections must be enabled on each remote TeamViewer client.</p>
+        {devices.filter(d=>d.device_type==='client').length===0&&<p className="text-xs text-muted-foreground">No Client devices are registered.</p>}
+        {devices.filter(d=>d.device_type==='client').map(d=><TeamViewerRow key={d.id} device={d} launcherReady={settings.launcherReady} teamviewerConfigured={settings.teamviewerConfigured}/>)}
       </CardContent>
     </Card>
   </div>;
@@ -205,24 +223,14 @@ function DeviceRow({device,credentials,onSave}:{device:AccessDevice;credentials:
   </div>;
 }
 
-function TeamViewerRow({device,onSave,launcherReady,teamviewerConfigured}:{
+function TeamViewerRow({device,launcherReady,teamviewerConfigured}:{
   device:AccessDevice;
-  onSave:(id:string,value:string)=>Promise<void>;
   launcherReady:boolean;
   teamviewerConfigured:boolean;
 }){
-  const [partnerId,setPartnerId]=useState(device.teamviewer_id||'');
-  const [busy,setBusy]=useState(false);
-  const save=async()=>{
-    setBusy(true);
-    try{await onSave(device.id,partnerId.trim());}
-    finally{setBusy(false);}
-  };
   const launch=()=>launchTeamViewerDevice(device.id);
-  return <div className="grid gap-2 rounded border border-border p-2 sm:grid-cols-[1fr_180px_auto_auto] sm:items-end">
-    <div className="min-w-0"><b className="text-xs">{device.name}</b><p className="text-[10px] text-muted-foreground">{device.device_type.replace('_',' ')} · {device.management_ip||'No management IP'}</p></div>
-    <div><Label className="text-[10px]">TeamViewer ID</Label><Input value={partnerId} onChange={e=>setPartnerId(e.target.value)} inputMode="numeric" placeholder="123456789" className="h-8"/></div>
-    <Button size="sm" variant="outline" onClick={()=>void save()} disabled={busy||partnerId===device.teamviewer_id}>Save ID</Button>
-    <Button size="sm" onClick={launch} disabled={!device.teamviewer_id||!launcherReady||!teamviewerConfigured}>Connect</Button>
+  return <div className="grid gap-2 rounded border border-border p-2 sm:grid-cols-[1fr_auto] sm:items-center">
+    <div className="min-w-0"><b className="text-xs">{device.name}</b><p className="text-[10px] text-muted-foreground">Client · {device.management_ip||'No management IP'}</p></div>
+    <Button size="sm" onClick={launch} disabled={!device.management_ip||!launcherReady||!teamviewerConfigured}>Connect over LAN</Button>
   </div>;
 }
