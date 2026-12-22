@@ -67,7 +67,11 @@ internal static class Program
         var query = ParseQuery(uri.Query);
         if (uri.Host.Equals("configure", StringComparison.OrdinalIgnoreCase))
         {
-            ConfigureApplication(Required(query, "app"));
+            var app = Required(query, "app");
+            if (app.Equals("teamviewer-password", StringComparison.OrdinalIgnoreCase))
+                ConfigureTeamViewerPassword();
+            else
+                ConfigureApplication(app);
             return;
         }
 
@@ -89,6 +93,9 @@ internal static class Program
 
         var executable = Path.GetFullPath(application.Path);
         LauncherCore.ValidateExecutable(executable, ticket.App);
+        var arguments = ticket.App == "teamviewer"
+            ? LauncherCore.BuildArguments(ticket, TeamViewerCredentialStore.GetOrCreatePassword())
+            : LauncherCore.BuildArguments(ticket);
         var startInfo = new ProcessStartInfo
         {
             FileName = executable,
@@ -96,8 +103,9 @@ internal static class Program
             UseShellExecute = false,
             CreateNoWindow = false
         };
-        foreach (var argument in LauncherCore.BuildArguments(ticket))
+        foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
+        WriteLog("INFO", $"Launching configured executable '{executable}' for {ticket.App}.");
 
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Windows did not return a process handle for the requested application.");
@@ -109,10 +117,10 @@ internal static class Program
         if (app is not ("winbox" or "teamviewer"))
             throw new InvalidOperationException("Only Winbox and TeamViewer can be configured here.");
 
-        var (title, filter, expectedName) = app switch
+        var (title, filter) = app switch
         {
-            "winbox" => ("Select Winbox executable", "Winbox executable|winbox.exe;winbox64.exe", "winbox"),
-            "teamviewer" => ("Select TeamViewer executable", "TeamViewer full client|TeamViewer.exe", "teamviewer"),
+            "winbox" => ("Select Winbox executable", "Windows executable (*.exe)|*.exe"),
+            "teamviewer" => ("Select TeamViewer executable", "TeamViewer executable (*.exe)|*.exe"),
             _ => throw new InvalidOperationException("Unsupported application.")
         };
 
@@ -120,7 +128,7 @@ internal static class Program
         using var dialog = new OpenFileDialog
         {
             Title = title,
-            Filter = filter + "|Windows executable (*.exe)|*.exe",
+            Filter = filter,
             CheckFileExists = true,
             CheckPathExists = true,
             Multiselect = false,
@@ -134,13 +142,26 @@ internal static class Program
         }
 
         var selected = Path.GetFullPath(dialog.FileName);
-        LauncherCore.ValidateExecutable(selected, expectedName);
+        LauncherCore.ValidateExecutable(selected, app);
         var settings = ReadSettings();
         settings.Applications[app] = new ApplicationSetting { Path = selected };
         SaveSettings(settings);
         WriteLog("INFO", $"Configured {app} as {Path.GetFileName(selected)}.");
         MessageBox.Show(
             $"{Path.GetFileName(selected)} was configured successfully for this Windows workstation.",
+            "HyperFamily - Device Access",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private static void ConfigureTeamViewerPassword()
+    {
+        using var form = new TeamViewerPasswordForm(TeamViewerCredentialStore.TryReadPassword());
+        if (form.ShowDialog() != DialogResult.OK) return;
+        TeamViewerCredentialStore.SavePassword(form.Password);
+        WriteLog("INFO", "Updated the TeamViewer LAN password in Windows Credential Manager.");
+        MessageBox.Show(
+            "The TeamViewer LAN password was saved securely for this Windows user.",
             "HyperFamily - Device Access",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
@@ -255,7 +276,7 @@ internal sealed class LaunchTicket
     [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("ip")] public string Ip { get; set; } = "";
     [JsonPropertyName("port")] public int Port { get; set; }
-    [JsonPropertyName("teamViewerId")] public string TeamViewerId { get; set; } = "";
+    [JsonPropertyName("teamViewerIp")] public string TeamViewerIp { get; set; } = "";
     [JsonPropertyName("issuedAtUnix")] public long IssuedAtUnix { get; set; }
     [JsonPropertyName("nonce")] public string Nonce { get; set; } = "";
 }
@@ -298,13 +319,14 @@ internal static class LauncherCore
                 address.AddressFamily != AddressFamily.InterNetwork ||
                 payload.Port is < 1 or > 65535)
                 throw new InvalidOperationException("The Winbox target address or port is invalid.");
-            if (!string.IsNullOrEmpty(payload.TeamViewerId))
+            if (!string.IsNullOrEmpty(payload.TeamViewerIp))
                 throw new InvalidOperationException("The Winbox request contains unexpected parameters.");
         }
         else if (payload.App == "teamviewer")
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(payload.TeamViewerId, "^[0-9]{6,20}$"))
-                throw new InvalidOperationException("The TeamViewer partner ID is invalid.");
+            if (!IPAddress.TryParse(payload.TeamViewerIp, out var teamViewerAddress) ||
+                teamViewerAddress.AddressFamily != AddressFamily.InterNetwork)
+                throw new InvalidOperationException("The TeamViewer LAN target must be a valid IPv4 address.");
             if (!string.IsNullOrEmpty(payload.Ip) || payload.Port != 0)
                 throw new InvalidOperationException("The TeamViewer request contains unexpected parameters.");
         }
@@ -316,10 +338,12 @@ internal static class LauncherCore
         return payload;
     }
 
-    public static IReadOnlyList<string> BuildArguments(LaunchTicket ticket) => ticket.App switch
+    public static IReadOnlyList<string> BuildArguments(LaunchTicket ticket, string? teamViewerPassword = null) => ticket.App switch
     {
         "winbox" => new[] { $"{ticket.Ip}:{ticket.Port}" },
-        "teamviewer" => new[] { "-i", ticket.TeamViewerId },
+        "teamviewer" when !string.IsNullOrWhiteSpace(teamViewerPassword) =>
+            new[] { "-i", ticket.TeamViewerIp, "-p", teamViewerPassword },
+        "teamviewer" => throw new InvalidOperationException("The TeamViewer LAN password is not configured."),
         _ => throw new InvalidOperationException("Unsupported application.")
     };
 
@@ -328,15 +352,8 @@ internal static class LauncherCore
         if (!File.Exists(executable))
             throw new InvalidOperationException($"The configured {app} executable was not found: {executable}");
 
-        var name = Path.GetFileName(executable);
-        var validName = app switch
-        {
-            "winbox" => name.Equals("winbox.exe", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("winbox64.exe", StringComparison.OrdinalIgnoreCase),
-            "teamviewer" => name.Equals("TeamViewer.exe", StringComparison.OrdinalIgnoreCase),
-            _ => false
-        };
-        if (!validName) throw new InvalidOperationException($"The selected file is not a supported {app} executable.");
+        if (app is not ("winbox" or "teamviewer"))
+            throw new InvalidOperationException("Unsupported application type.");
 
         using var stream = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length < 0x100) throw new InvalidOperationException("The selected file is too small to be a valid Windows executable.");
@@ -397,19 +414,27 @@ internal static class LauncherCore
 
             var teamViewer = new LaunchTicket
             {
-                Version = 1, App = "teamviewer", DeviceId = "client-ci", TeamViewerId = "123456789",
+                Version = 1, App = "teamviewer", DeviceId = "client-ci", TeamViewerIp = "172.18.168.20",
                 IssuedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Nonce = Guid.NewGuid().ToString("N")
             };
-            if (!BuildArguments(teamViewer).SequenceEqual(new[] { "-i", "123456789" }))
-                throw new InvalidOperationException("TeamViewer argument construction failed.");
-            teamViewer.TeamViewerId = "123456789 --password secret";
+            if (!BuildArguments(teamViewer, "FMR@ICT").SequenceEqual(new[] { "-i", "172.18.168.20", "-p", "FMR@ICT" }))
+                throw new InvalidOperationException("TeamViewer LAN argument construction failed.");
+            teamViewer.TeamViewerIp = "172.18.168.20 --password secret";
             AssertRejected(() =>
             {
                 var invalidEncoded = Encode(teamViewer);
                 VerifyTicket(invalidEncoded, Sign(invalidEncoded, rsa), publicKey);
-            }, "TeamViewer argument injection");
+            }, "TeamViewer IP argument injection");
 
-            var fakeExecutable = Path.Combine(Path.GetTempPath(), "winbox64.exe");
+            var invalidIpTicket = new LaunchTicket
+            {
+                Version = 1, App = "teamviewer", DeviceId = "client-ci", TeamViewerIp = "not-an-ip",
+                IssuedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Nonce = Guid.NewGuid().ToString("N")
+            };
+            var invalidIpEncoded = Encode(invalidIpTicket);
+            AssertRejected(() => VerifyTicket(invalidIpEncoded, Sign(invalidIpEncoded, rsa), publicKey), "invalid TeamViewer LAN IP");
+
+            var fakeExecutable = Path.Combine(Path.GetTempPath(), "custom-router-tool.exe");
             try
             {
                 var bytes = new byte[512];
@@ -451,4 +476,136 @@ internal static class LauncherCore
             HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+}
+
+internal sealed class TeamViewerPasswordForm : Form
+{
+    private readonly TextBox _password = new()
+    {
+        Left = 24, Top = 55, Width = 374, UseSystemPasswordChar = true, MaxLength = 512
+    };
+    public string Password => _password.Text;
+
+    public TeamViewerPasswordForm(string? currentPassword)
+    {
+        Text = "TeamViewer LAN password";
+        Width = 440;
+        Height = 190;
+        StartPosition = FormStartPosition.CenterScreen;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        Controls.Add(new Label
+        {
+            Left = 24, Top = 20, Width = 370, Height = 28,
+            Text = "Password used by TeamViewer clients for incoming LAN sessions:"
+        });
+        _password.Text = currentPassword ?? "";
+        Controls.Add(_password);
+        var save = new Button { Text = "Save password", Left = 280, Top = 100, Width = 118, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Cancel", Left = 190, Top = 100, Width = 78, DialogResult = DialogResult.Cancel };
+        save.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(_password.Text))
+            {
+                MessageBox.Show(this, "Enter a non-empty TeamViewer password.", "HyperFamily", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DialogResult = DialogResult.None;
+            }
+        };
+        Controls.Add(save);
+        Controls.Add(cancel);
+        AcceptButton = save;
+        CancelButton = cancel;
+    }
+}
+
+internal static class TeamViewerCredentialStore
+{
+    private const string Target = "HyperFamily.Infrastructure.TeamViewer.LAN.Password";
+    private const string DefaultPassword = "FMR@ICT";
+    private const uint GenericCredential = 1;
+    private const uint PersistLocalMachine = 2;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NativeCredential
+    {
+        public uint Flags;
+        public uint Type;
+        [MarshalAs(UnmanagedType.LPWStr)] public string TargetName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+        public uint CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public uint Persist;
+        public uint AttributeCount;
+        public IntPtr Attributes;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? TargetAlias;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? UserName;
+    }
+
+    [DllImport("Advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredWrite(ref NativeCredential credential, uint flags);
+
+    [DllImport("Advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr credentialPtr);
+
+    [DllImport("Advapi32.dll", SetLastError = true)]
+    private static extern void CredFree(IntPtr buffer);
+
+    public static string GetOrCreatePassword()
+    {
+        var existing = TryReadPassword();
+        if (!string.IsNullOrEmpty(existing)) return existing;
+        SavePassword(DefaultPassword);
+        return DefaultPassword;
+    }
+
+    public static string? TryReadPassword()
+    {
+        if (!CredRead(Target, GenericCredential, 0, out var pointer))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error == 1168) return null;
+            throw new InvalidOperationException("Could not read the TeamViewer password from Windows Credential Manager (Win32 " + error + ").");
+        }
+        try
+        {
+            var credential = Marshal.PtrToStructure<NativeCredential>(pointer);
+            if (credential.CredentialBlobSize > 4096) throw new InvalidOperationException("The stored TeamViewer password is invalid.");
+            var bytes = new byte[checked((int)credential.CredentialBlobSize)];
+            if (bytes.Length > 0) Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
+            try { return Encoding.Unicode.GetString(bytes).TrimEnd('\0'); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        finally { CredFree(pointer); }
+    }
+
+    public static void SavePassword(string password)
+    {
+        if (string.IsNullOrWhiteSpace(password) || password.Length > 512)
+            throw new InvalidOperationException("The TeamViewer LAN password must contain between 1 and 512 characters.");
+        var bytes = Encoding.Unicode.GetBytes(password);
+        var blob = Marshal.AllocHGlobal(bytes.Length);
+        try
+        {
+            Marshal.Copy(bytes, 0, blob, bytes.Length);
+            var credential = new NativeCredential
+            {
+                Flags = 0, Type = GenericCredential, TargetName = Target,
+                Comment = "HyperFamily TeamViewer LAN connection password",
+                CredentialBlobSize = (uint)bytes.Length, CredentialBlob = blob,
+                Persist = PersistLocalMachine, AttributeCount = 0, Attributes = IntPtr.Zero,
+                TargetAlias = null, UserName = Environment.UserName
+            };
+            if (!CredWrite(ref credential, 0))
+                throw new InvalidOperationException("Could not save the TeamViewer password in Windows Credential Manager (Win32 " + Marshal.GetLastWin32Error() + ").");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            Marshal.FreeHGlobal(blob);
+        }
+    }
 }
