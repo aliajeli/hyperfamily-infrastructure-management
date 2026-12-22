@@ -34,17 +34,25 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.event.inputs.release_tag }}"
-          if ($tag -match '^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$') {
-            $version = $Matches[1]
-          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -or $env:GITHUB_EVENT_NAME -eq 'pull_request') {
-            $tag = ''
-            $version = '0.0.0-dev'
+          if ($tag -match '^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$') {
+            $channel = 'stable'
+            $version = $Matches.version
+            $prerelease = 'false'
+          } elseif ($tag -match '^(?<version>[0-9]+\.[0-9]+\.[0-9]+)-beta\.[0-9]+$') {
+            $channel = 'beta'
+            $version = $Matches.version
+            $prerelease = 'true'
+          } elseif ($tag -match '^(?<version>[0-9]+\.[0-9]+\.[0-9]+)-develop\.[0-9]+$') {
+            $channel = 'develop'
+            $version = $Matches.version
+            $prerelease = 'true'
           } else {
-            throw "Invalid release tag: $tag"
+            throw "Unsupported HyperFamily release tag: $tag"
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
-          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
       - name: Install dependencies and build application
         shell: pwsh
         run: |
@@ -124,23 +132,25 @@ jobs:
           }
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
-      - name: Compile x64 installer
+      - name: Publish channel release assets
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
-          & $iscc "/DAppVersion=$env:APP_VERSION" packaging/HyperFamily.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
-          Get-FileHash output/HyperFamily-Infrastructure-Setup-x64.exe -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash)  HyperFamily-Infrastructure-Setup-x64.exe" } |
-            Set-Content output/SHA256SUMS.txt
-      - name: Publish GitHub Release
-        if: github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: HyperFamily Infrastructure ${{ steps.version.outputs.version }}
-          generate_release_notes: true
-          files: |
-            output/HyperFamily-Infrastructure-Setup-x64.exe
-            output/SHA256SUMS.txt
+          $ErrorActionPreference = 'Stop'
+          # workflow_dispatch checks out the selected tag explicitly. Use that
+          # checked-out commit in build-info.json and as the release target.
+          $env:GITHUB_SHA = (git rev-parse HEAD).Trim()
+          try {
+            & scripts/publish-release.ps1 `
+              -Channel '${{ steps.version.outputs.channel }}' `
+              -StagingDirectory staging `
+              -Tag '${{ steps.version.outputs.tag }}' `
+              -RawVersion '${{ steps.version.outputs.version }}' `
+              -Prerelease '${{ steps.version.outputs.prerelease }}'
+          } catch {
+            $detail = $_.Exception.Message -replace '%', '%25' -replace "`r", '' -replace "`n", ' '
+            Write-Host "::error title=Manual release publish failed::$detail"
+            Write-Host $_.ScriptStackTrace
+            throw
+          }
