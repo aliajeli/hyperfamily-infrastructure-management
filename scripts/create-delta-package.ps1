@@ -98,6 +98,8 @@ try {
 
         $filePatch = [IO.MemoryStream]::new()
         $fileBlocks = [Collections.Generic.List[object]]::new()
+        $fileReusedBlockBytes = [long]0
+        $fileChangedBlockBytes = [long]0
         $targetStream = [IO.File]::OpenRead($newFile.FullName)
         try {
             $targetOffset = [long]0
@@ -112,7 +114,7 @@ try {
                         offset = $targetOffset; length = $length; source = 'base'
                         baseOffset = $oldChunks[$digest]
                     })
-                    $reusedBlockBytes += $length
+                    $fileReusedBlockBytes += $length
                 } else {
                     $patchOffset = $filePatch.Length
                     $filePatch.Write($bytes, 0, $length)
@@ -120,7 +122,7 @@ try {
                         offset = $targetOffset; length = $length; source = 'delta'
                         patchOffset = $patchOffset
                     })
-                    $changedBlockBytes += $length
+                    $fileChangedBlockBytes += $length
                 }
                 $targetOffset += $length
             }
@@ -141,6 +143,8 @@ try {
             })
             $fullFileBytes += $newFile.Length
         } else {
+            $reusedBlockBytes += $fileReusedBlockBytes
+            $changedBlockBytes += $fileChangedBlockBytes
             $patchBaseOffset = $blockData.Length
             $filePatch.Position = 0
             $filePatch.CopyTo($blockData)
@@ -164,11 +168,9 @@ try {
         }
     }
 
-    if ($blockData.Length -gt 0) {
-        $blockDirectory = Join-Path $delta '__hf_delta__'
-        New-Item -ItemType Directory -Force -Path $blockDirectory | Out-Null
-        [IO.File]::WriteAllBytes((Join-Path $delta $blockDataRelative), $blockData.ToArray())
-    }
+    $blockDirectory = Join-Path $delta '__hf_delta__'
+    New-Item -ItemType Directory -Force -Path $blockDirectory | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $delta $blockDataRelative), $blockData.ToArray())
 
     $manifest = [ordered]@{
         schemaVersion = 2
