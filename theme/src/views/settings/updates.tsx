@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
+  IconBell,
   IconCheck,
   IconCloudDownload,
   IconDownload,
@@ -25,8 +26,6 @@ const CHANNELS = [
   { value: 'beta', label: 'beta — prerelease builds', hint: 'Beta prerelease, released after develop validation.' },
   { value: 'stable', label: 'stable — production', hint: 'Only full releases published on main.' },
 ] as const;
-
-const ACTIVE = ['downloading', 'installing', 'completed'];
 
 const fmtBytes = (value?: number) =>
   value === undefined || value === null
@@ -83,8 +82,8 @@ export function UpdatesSettings() {
    * a few points per tick, so the bar moves on every tick even when the transfer is
    * momentarily quiet. `shownPercent` is never allowed to overtake reality.
    */
-  const [progress, setProgress] = useState(0);
   const reloading = useRef(false);
+  const progress = percentOf(status);
 
   const loadInstalled = useCallback(async () => {
     try {
@@ -159,64 +158,33 @@ export function UpdatesSettings() {
     }
   }, [channel]);
 
-  /* Poll while downloading or installing; installation restarts the service. */
+  // The service streams exact byte counters and state transitions. EventSource
+  // reconnects automatically when the Windows Service restarts during installation.
   useEffect(() => {
-    if (!status || !ACTIVE.includes(status.state)) return;
     let active = true;
-    const tick = async () => {
+    const source = new EventSource('/api/v1/updates/events');
+    source.onmessage = (event) => {
+      if (!active) return;
       try {
-        const next = await api.updates.status();
-        if (!active) return;
+        const next = JSON.parse(event.data) as UpdateStatus;
         setStatus(next);
         if (next.state === 'completed') {
-          await finishInstall(next.version ?? '');
+          void finishInstall(next.version ?? '');
         } else if (next.state === 'idle' || next.state === 'error') {
           installStartedAt.current = 0;
         }
       } catch {
-        if (!active) return;
-        // During a restart the API is legitimately unreachable for a while.
-        if (status.state === 'installing' && installStartedAt.current > 0 &&
-            Date.now() - installStartedAt.current > 8 * 60_000) {
-          setError('The service did not come back within 8 minutes. Check the Windows Service and the updater helper log; the previous release is still installed for rollback.');
-        }
+        // Ignore malformed event data; the next valid snapshot will recover.
       }
     };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 2000);
+    source.onerror = () => {
+      // EventSource performs its own bounded reconnect attempts. Do not close it here.
+    };
     return () => {
       active = false;
-      window.clearInterval(timer);
+      source.close();
     };
-  }, [status, finishInstall]);
-
-  /**
-   * The bar eases towards the reported percentage instead of jumping to it.
-   *
-   * Samples arrive in steps (a poll every two seconds, and a status write only when a
-   * point changes), so a bar bound directly to them sat still and then leapt. The
-   * shown value therefore only ever moves forward, at most a few points per tick, and
-   * is pinned to 100 only once the service says the package is verified.
-   */
-  useEffect(() => {
-    if (!status) {
-      setProgress(0);
-      return;
-    }
-    if (status.state === 'downloaded' || status.state === 'completed') {
-      setProgress(100);
-      return;
-    }
-    if (status.state === 'available' || status.state === 'idle') {
-      setProgress(0);
-      return;
-    }
-    const reported = percentOf(status);
-    setProgress((current) => {
-      if (reported <= current) return current;
-      return Math.min(reported, current + (status.state === 'downloading' ? 3 : 10));
-    });
-  }, [status]);
+  }, [finishInstall]);
 
   const guard = async (action: () => Promise<void>) => {
     setError('');
@@ -336,7 +304,17 @@ export function UpdatesSettings() {
               <p className="text-[11px] text-muted-foreground">{channelHint}</p>
             </div>
             <div className="space-y-1">
-              <Label>Installed</Label>
+              <div className="flex items-center justify-between">
+                <Label>Installed</Label>
+                {'Notification' in window && Notification.permission !== 'granted' && (
+                  <Button size="xs" variant="ghost" onClick={async()=>{
+                    const permission=await Notification.requestPermission();
+                    notify(permission==='granted'?'Desktop update notifications enabled.':'Desktop notifications were not enabled.');
+                  }}>
+                    <IconBell className="size-3.5"/> Enable notifications
+                  </Button>
+                )}
+              </div>
               <div className="rounded-md border border-border/70 bg-secondary/40 px-2 py-1.5 text-[11px]">
                 <p>Build: <span className="font-semibold text-foreground">{installed?.current ?? 'unknown'}</span></p>
                 <p className="text-muted-foreground">Active release: {installed?.active?.version ?? '—'}</p>

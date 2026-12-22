@@ -71,6 +71,57 @@ export function ConsoleProvider({ user, onSignOut, children }: { user: string; o
     void reload();
   }, [reload]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const current = await api.updates.status();
+        if (cancelled || ['downloading', 'installing', 'completed'].includes(current.state)) return;
+        let channel = 'develop';
+        try {
+          const saved = localStorage.getItem('hf-update-channel');
+          if (saved === 'main') channel = 'stable';
+          else if (saved === 'develop' || saved === 'beta' || saved === 'stable') channel = saved;
+        } catch { /* use develop when browser storage is unavailable */ }
+        const result = await api.updates.check(channel);
+        if (cancelled || result.state !== 'available') return;
+        const notificationKey = 'hf-update-notified:' + channel;
+        let previous = '';
+        try { previous = localStorage.getItem(notificationKey) ?? ''; } catch { /* non-fatal */ }
+        if (previous === result.version) return;
+        try { localStorage.setItem(notificationKey, result.version); } catch { /* non-fatal */ }
+        const size = result.size >= 1073741824
+          ? (result.size / 1073741824).toFixed(2) + ' GB'
+          : result.size >= 1048576
+            ? (result.size / 1048576).toFixed(1) + ' MB'
+            : Math.round(result.size / 1024) + ' KB';
+        const message = 'HyperFamily update ' + result.version + ' is available (' +
+          (result.packageType === 'delta' ? 'incremental' : 'full') + ', ' + size +
+          '). Open Settings → Software updates to download it.';
+        notify(message);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          const notification = new Notification('HyperFamily update available', {
+            body: result.version + ' · ' + size,
+            tag: 'hyperfamily-update-' + result.version,
+          });
+          notification.onclick = () => {
+            window.focus();
+            setRoute({ page: 'Settings' });
+            notification.close();
+          };
+        }
+      } catch {
+        // Offline startup is normal; the hourly service check will try again.
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [notify]);
+
+
+
   /**
    * Device status is measured by the backend probe, so the console keeps the
    * inventory in step with it instead of showing whatever was true when the
