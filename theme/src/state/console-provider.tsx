@@ -106,7 +106,7 @@ export function ConsoleProvider({ user, onSignOut, children }: { user: string; o
           });
           notification.onclick = () => {
             window.focus();
-            setRoute({ page: 'Settings' });
+            setRoute({ page: 'Settings', tab: 'updates' });
             notification.close();
           };
         }

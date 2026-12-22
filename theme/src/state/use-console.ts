@@ -16,7 +16,7 @@ export type Route =
   | { page: 'Diagnostics' }
   | { page: 'Reports' }
   | { page: 'Notifications' }
-  | { page: 'Settings' }
+  | { page: 'Settings'; tab?: string }
   | { page: 'Terminal' }
   | { page: 'RemoteDesktop' }
   | { page: 'HelpCenter' };

@@ -29,8 +29,12 @@ const fmtBytes = (value: number) =>
  * software updates, backups and service runtime.
  */
 export function SettingsView() {
-  const { notify } = useConsole();
-  const [tab, setTab] = useState('monitoring');
+  const { notify, route } = useConsole();
+  const [tab, setTab] = useState(() => route.page === 'Settings' ? route.tab ?? 'monitoring' : 'monitoring');
+
+  useEffect(() => {
+    if (route.page === 'Settings' && route.tab) setTab(route.tab);
+  }, [route]);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [backups, setBackups] = useState<BackupList | null>(null);
   const [busy, setBusy] = useState('');
