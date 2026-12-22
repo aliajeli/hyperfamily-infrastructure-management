@@ -19,6 +19,7 @@ import { Chart } from '@/components/chart';
 import { api, type DashboardPayload } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { CalendarWidget } from '@/views/calendar-widget';
 
 type BranchRow = {
   id: string;
@@ -42,6 +43,7 @@ export function DashboardView() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
+  const [clock, setClock] = useState(() => new Date());
 
   const load = async (initial = false) => {
     if (initial) setLoading(true);
@@ -58,9 +60,10 @@ export function DashboardView() {
   };
 
   useEffect(() => {
+    const clockTimer = window.setInterval(() => setClock(new Date()), 1000);
     void load(true);
     const timer = window.setInterval(() => void load(), 15_000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); window.clearInterval(clockTimer); };
   }, []);
 
   const checks = dashboard?.latest ?? [];
@@ -126,6 +129,10 @@ export function DashboardView() {
           <span className="font-medium text-foreground">
             {dashboard ? (error ? 'Data delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}
           </span>
+          <span className="ml-2 border-l border-border pl-2 text-foreground" dir="rtl">
+            <strong className="font-semibold tabular-nums">{new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(clock)}</strong>
+            <span className="ml-2 text-muted-foreground">{new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'Asia/Tehran', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(clock)}</span>
+          </span>
           {dashboard && (
             <span className="hidden truncate sm:inline">
               · updated {new Date(dashboard.serverTime).toLocaleTimeString()} · auto-refresh 15s
@@ -181,6 +188,8 @@ export function DashboardView() {
           );
         })}
       </div>
+
+      <CalendarWidget />
 
       <div className="dashboard-panels grid gap-3 lg:grid-cols-2">
         <Card className="dashboard-panel">
