@@ -375,7 +375,6 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   /**
-   * Start a download.  /**
    * Start a download. `forceFull` skips the incremental package: an operator
    * whose delta failed to apply needs a way to ask for the complete package
    * without editing anything, and a delta that will not install must never be
@@ -420,7 +419,6 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   /**
-   * Called by the console after it has shown  /**
    * Called by the console after it has shown (and reloaded for) a finished
    * installation, so the next visit starts from a usable page.
    */
@@ -588,7 +586,7 @@ export class UpdatesService implements OnModuleDestroy {
     }
   }
 
-  private async download(selected: SelectedPackage  private async download(selected: SelectedPackage, version: string, channel: Channel, url: string, destination: string) {
+  private async download(selected: SelectedPackage, version: string, channel: Channel, url: string, destination: string) {
     try {
       const expected = selected.sha256;
       if (!expected || !/^[a-f0-9]{64}$/i.test(expected)) throw new Error('The update plan does not contain a valid SHA-256 checksum.');
@@ -744,7 +742,6 @@ export class UpdatesService implements OnModuleDestroy {
   }
 
   /**
-   * The active release, read from the manifest  /**
    * The active release, read from the manifest the versioned installer writes.
    * The backend runs inside `<installRoot>/releases/<version>`, so the manifest
    * lives two levels above the working directory. Every candidate is validated
