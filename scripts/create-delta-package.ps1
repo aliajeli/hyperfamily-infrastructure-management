@@ -11,11 +11,34 @@ $ErrorActionPreference = 'Stop'
 if ($BaseVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $BaseVersion -match '\.\.') { throw 'Invalid base version.' }
 if ($TargetVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $TargetVersion -match '\.\.') { throw 'Invalid target version.' }
 if (-not (Test-Path -LiteralPath $PreviousPayloadZip -PathType Leaf)) { throw 'Previous full payload was not downloaded.' }
+
 $current = (Resolve-Path -LiteralPath $CurrentDirectory).Path
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('hyperfamily-delta-' + [Guid]::NewGuid().ToString('N'))
 $previous = Join-Path $temp 'previous'
 $delta = Join-Path $temp 'delta'
+$blockSize = 32768
+$blockDataRelative = '__hf_delta__/blocks.bin'
+$fullFilesRelative = '__hf_delta__/files'
 New-Item -ItemType Directory -Force -Path $previous, $delta | Out-Null
+$sha = [Security.Cryptography.SHA256]::Create()
+$blockData = [IO.MemoryStream]::new()
+
+function Get-BlockHash([byte[]]$Bytes) {
+    return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant()
+}
+
+function Copy-StreamBytes([IO.Stream]$Source, [IO.Stream]$Destination, [long]$Count) {
+    $buffer = New-Object byte[] 65536
+    $remaining = $Count
+    while ($remaining -gt 0) {
+        $wanted = [int][Math]::Min([long]$buffer.Length, $remaining)
+        $read = $Source.Read($buffer, 0, $wanted)
+        if ($read -le 0) { throw 'Unexpected end of file while building a block-delta package.' }
+        $Destination.Write($buffer, 0, $read)
+        $remaining -= $read
+    }
+}
+
 try {
     Expand-Archive -LiteralPath $PreviousPayloadZip -DestinationPath $previous -Force
     $oldFiles = @{}
@@ -23,34 +46,162 @@ try {
         $relative = $_.FullName.Substring($previous.Length).TrimStart('\','/')
         $oldFiles[$relative.ToLowerInvariant()] = $_
     }
-    $newFiles = @{}
-    Get-ChildItem -LiteralPath $current -File -Recurse | ForEach-Object {
-        $relative = $_.FullName.Substring($current.Length).TrimStart('\','/')
-        $newFiles[$relative.ToLowerInvariant()] = [pscustomobject]@{ path=$relative; file=$_ }
-    }
+
     $changed = [Collections.Generic.List[object]]::new()
-    foreach ($key in $newFiles.Keys) {
-        $entry = $newFiles[$key]
-        $old = $oldFiles[$key]
-        $newHash = (Get-FileHash -LiteralPath $entry.file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $isChanged = -not $old
-        if ($old) { $oldHash = (Get-FileHash -LiteralPath $old.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); $isChanged = $oldHash -ne $newHash }
-        if ($isChanged) {
-            $destination = Join-Path $delta $entry.path
+    $deleted = [Collections.Generic.List[string]]::new()
+    $fullFileIndex = 0
+    $reusedBlockBytes = [long]0
+    $changedBlockBytes = [long]0
+    $fullFileBytes = [long]0
+
+    foreach ($newFile in Get-ChildItem -LiteralPath $current -File -Recurse) {
+        $relative = $newFile.FullName.Substring($current.Length).TrimStart('\','/')
+        $key = $relative.ToLowerInvariant()
+        $oldFile = $oldFiles[$key]
+        $newHash = (Get-FileHash -LiteralPath $newFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+        if ($oldFile) {
+            $oldHash = (Get-FileHash -LiteralPath $oldFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($oldHash -eq $newHash) { continue }
+        }
+
+        if (-not $oldFile -or $newFile.Length -lt $blockSize) {
+            $fullFileIndex++
+            $archivePath = $fullFilesRelative + '/' + $fullFileIndex.ToString('D6') + '.bin'
+            $destination = Join-Path $delta $archivePath
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
-            Copy-Item -LiteralPath $entry.file.FullName -Destination $destination
-            $changed.Add([ordered]@{ path=$entry.path; sha256=$newHash; size=$entry.file.Length })
+            Copy-Item -LiteralPath $newFile.FullName -Destination $destination
+            $changed.Add([ordered]@{
+                path = $relative; mode = 'full'; size = $newFile.Length
+                sha256 = $newHash; archivePath = $archivePath
+            })
+            $fullFileBytes += $newFile.Length
+            continue
+        }
+
+        # Index the old file's fixed-size chunks by hash. A matching target
+        # chunk can be copied from the immutable base release without download.
+        $oldChunks = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
+        $oldStream = [IO.File]::OpenRead($oldFile.FullName)
+        try {
+            $oldOffset = [long]0
+            while ($oldOffset -lt $oldStream.Length) {
+                $length = [int][Math]::Min([long]$blockSize, $oldStream.Length - $oldOffset)
+                $bytes = New-Object byte[] $length
+                $read = $oldStream.Read($bytes, 0, $length)
+                if ($read -ne $length) { throw "Could not read the base file completely: $relative" }
+                $digest = Get-BlockHash $bytes
+                if (-not $oldChunks.ContainsKey($digest)) { $oldChunks.Add($digest, $oldOffset) }
+                $oldOffset += $length
+            }
+        } finally { $oldStream.Dispose() }
+
+        $filePatch = [IO.MemoryStream]::new()
+        $fileBlocks = [Collections.Generic.List[object]]::new()
+        $targetStream = [IO.File]::OpenRead($newFile.FullName)
+        try {
+            $targetOffset = [long]0
+            while ($targetOffset -lt $targetStream.Length) {
+                $length = [int][Math]::Min([long]$blockSize, $targetStream.Length - $targetOffset)
+                $bytes = New-Object byte[] $length
+                $read = $targetStream.Read($bytes, 0, $length)
+                if ($read -ne $length) { throw "Could not read the target file completely: $relative" }
+                $digest = Get-BlockHash $bytes
+                if ($oldChunks.ContainsKey($digest)) {
+                    $fileBlocks.Add([ordered]@{
+                        offset = $targetOffset; length = $length; source = 'base'
+                        baseOffset = $oldChunks[$digest]
+                    })
+                    $reusedBlockBytes += $length
+                } else {
+                    $patchOffset = $filePatch.Length
+                    $filePatch.Write($bytes, 0, $length)
+                    $fileBlocks.Add([ordered]@{
+                        offset = $targetOffset; length = $length; source = 'delta'
+                        patchOffset = $patchOffset
+                    })
+                    $changedBlockBytes += $length
+                }
+                $targetOffset += $length
+            }
+        } finally { $targetStream.Dispose() }
+
+        # If most of the file changed, storing the complete file is smaller and
+        # simpler than a block manifest. ZIP compression is applied afterwards.
+        if ($filePatch.Length -ge [long]($newFile.Length * 0.85) -or $fileBlocks.Count -eq 0) {
+            $filePatch.Dispose()
+            $fullFileIndex++
+            $archivePath = $fullFilesRelative + '/' + $fullFileIndex.ToString('D6') + '.bin'
+            $destination = Join-Path $delta $archivePath
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+            Copy-Item -LiteralPath $newFile.FullName -Destination $destination
+            $changed.Add([ordered]@{
+                path = $relative; mode = 'full'; size = $newFile.Length
+                sha256 = $newHash; archivePath = $archivePath
+            })
+            $fullFileBytes += $newFile.Length
+        } else {
+            $patchBaseOffset = $blockData.Length
+            $filePatch.Position = 0
+            $filePatch.CopyTo($blockData)
+            $filePatch.Dispose()
+            foreach ($block in $fileBlocks) {
+                if ($block.source -eq 'delta') {
+                    $block.patchOffset = [long]$block.patchOffset + $patchBaseOffset
+                }
+            }
+            $changed.Add([ordered]@{
+                path = $relative; mode = 'blocks'; size = $newFile.Length
+                sha256 = $newHash; blocks = @($fileBlocks)
+            })
         }
     }
-    $deleted = [Collections.Generic.List[string]]::new()
-    foreach ($key in $oldFiles.Keys) { if (-not $newFiles.ContainsKey($key)) { $deleted.Add($oldFiles[$key].FullName.Substring($previous.Length).TrimStart('\','/')) } }
-    $manifest = [ordered]@{ schemaVersion=1; baseVersion=$BaseVersion; targetVersion=$TargetVersion; files=@($changed); deletedFiles=@($deleted) }
-    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $delta 'delta-manifest.json') -Encoding UTF8
+
+    foreach ($key in $oldFiles.Keys) {
+        $found = Test-Path -LiteralPath (Join-Path $current $oldFiles[$key].FullName.Substring($previous.Length).TrimStart('\','/')) -PathType Leaf
+        if (-not $found) {
+            $deleted.Add($oldFiles[$key].FullName.Substring($previous.Length).TrimStart('\','/'))
+        }
+    }
+
+    if ($blockData.Length -gt 0) {
+        $blockDirectory = Join-Path $delta '__hf_delta__'
+        New-Item -ItemType Directory -Force -Path $blockDirectory | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $delta $blockDataRelative), $blockData.ToArray())
+    }
+
+    $manifest = [ordered]@{
+        schemaVersion = 2
+        baseVersion = $BaseVersion
+        targetVersion = $TargetVersion
+        blockSize = $blockSize
+        blockDataPath = $blockDataRelative
+        files = @($changed)
+        deletedFiles = @($deleted)
+    }
+    $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $delta 'delta-manifest.json') -Encoding UTF8
+
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     if (Test-Path -LiteralPath $OutputZip) { Remove-Item -LiteralPath $OutputZip -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($delta, $OutputZip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $hash = (Get-FileHash -LiteralPath $OutputZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $info = [ordered]@{ schemaVersion=1; baseVersion=$BaseVersion; targetVersion=$TargetVersion; assetName='HyperFamily-Infrastructure-Delta-x64.zip'; size=(Get-Item -LiteralPath $OutputZip).Length; sha256=$hash }
+    $info = [ordered]@{
+        schemaVersion = 2
+        baseVersion = $BaseVersion
+        targetVersion = $TargetVersion
+        assetName = 'HyperFamily-Infrastructure-Delta-x64.zip'
+        size = (Get-Item -LiteralPath $OutputZip).Length
+        sha256 = $hash
+        changedFiles = $changed.Count
+        deletedFiles = $deleted.Count
+        reusedBlockBytes = $reusedBlockBytes
+        changedBlockBytes = $changedBlockBytes
+        fullFileBytes = $fullFileBytes
+    }
     $info | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $InfoPath -Encoding UTF8
-    Write-Host "Created delta package: $($info.size) bytes; changed files: $($changed.Count); removed files: $($deleted.Count)."
-} finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue } }
+    Write-Host "Created block-delta package: $($info.size) bytes; changed files: $($changed.Count); deleted files: $($deleted.Count); reused blocks: $reusedBlockBytes bytes; changed blocks: $changedBlockBytes bytes; full-file entries: $fullFileBytes bytes."
+} finally {
+    $sha.Dispose()
+    $blockData.Dispose()
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
