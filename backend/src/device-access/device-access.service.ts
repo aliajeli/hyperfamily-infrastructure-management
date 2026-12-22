@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
 import { sealSecret } from '../cameras/camera-crypto';
 
@@ -110,9 +110,9 @@ export class DeviceAccessService {
     return {
       launcherReady: this.isNativeLauncherInstalled(),
       configured: winboxConfigured,
-      winboxPath: winboxConfigured ? winboxPath : '',
+      winboxPath: winboxConfigured ? basename(winboxPath) : '',
       teamviewerConfigured,
-      teamviewerPath: teamviewerConfigured ? teamviewerPath : '',
+      teamviewerPath: teamviewerConfigured ? basename(teamviewerPath) : '',
     };
   }
 
@@ -254,7 +254,7 @@ export class DeviceAccessService {
     }
     const ip = String(device.management_ip ?? '').trim();
     const parts = ip.split('.');
-    if (parts.length !== 4 || !parts.every((part) => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+    if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
       throw new BadRequestException('The Client must have a valid IPv4 management address for TeamViewer LAN.');
     }
     const executable = this.readLauncherSettings().applications?.teamviewer?.path ?? '';
