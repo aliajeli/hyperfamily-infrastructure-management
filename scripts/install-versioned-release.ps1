@@ -16,6 +16,11 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this script from an elevated PowerShell session.' }
 $sourcePath = (Resolve-Path -LiteralPath $SourceDirectory).Path
 if (-not (Test-Path -LiteralPath $sourcePath -PathType Container)) { throw "SourceDirectory is not a directory: $sourcePath" }
+foreach ($requiredSource in @('launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sourcePath $requiredSource) -PathType Leaf)) {
+        throw "Source payload is missing the native launcher component: $requiredSource"
+    }
+}
 $rootPath = [IO.Path]::GetFullPath($InstallRoot)
 $sourcePrefix = $sourcePath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $rootPrefix = $rootPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
@@ -24,6 +29,22 @@ if ($sourcePath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -or
     $rootPath.StartsWith($sourcePrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'SourceDirectory and InstallRoot must be separate trees.'
 }
+# The Native Launcher runs in the signed-in user's interactive desktop
+# session. The central service retains the private signing key; local users
+# can read only the public key and edit the per-workstation app selection.
+$launcherDataRoot = Join-Path $env:ProgramData 'HyperFamily\Infrastructure\launcher'
+$launcherConfigRoot = Join-Path $launcherDataRoot 'config'
+$launcherPrivateRoot = Join-Path $launcherDataRoot 'private'
+New-Item -ItemType Directory -Force -Path $launcherDataRoot, $launcherConfigRoot, $launcherPrivateRoot | Out-Null
+
+function Set-LauncherAcl([string]$Path, [string[]]$Grants) {
+    & icacls.exe $Path /inheritance:r /grant:r @Grants | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not set secure Native Launcher permissions on '$Path' (icacls exit $LASTEXITCODE)." }
+}
+Set-LauncherAcl $launcherDataRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)','*S-1-5-32-545:(OI)(CI)(RX)')
+Set-LauncherAcl $launcherConfigRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)','*S-1-5-32-545:(OI)(CI)(M)')
+Set-LauncherAcl $launcherPrivateRoot @('*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)')
+
 $releasesPath = Join-Path $rootPath 'releases'
 # Fail before copying rather than half way through, with a message that says
 # what to free rather than a bare IO exception.
@@ -34,7 +55,7 @@ try {
     }
 } catch [System.ArgumentException] { }
 $releasePath = Join-Path $releasesPath $ReleaseVersion
-$requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql')
+$requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1')
 if (Test-Path -LiteralPath $releasePath -PathType Container) {
     # Re-running with the same version is safe only when every file is byte-identical.
     # This permits repair/restart without mutating an immutable release.

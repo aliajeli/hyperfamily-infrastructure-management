@@ -15,7 +15,7 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this script from an elevated PowerShell session.'
 }
-foreach ($requiredFile in @($serviceExe, $nodeExe, (Join-Path $installPath 'backend-dist\main.js'), (Join-Path $installPath 'wwwroot\index.html'))) {
+foreach ($requiredFile in @($serviceExe, $nodeExe, (Join-Path $installPath 'backend-dist\main.js'), (Join-Path $installPath 'wwwroot\index.html'), (Join-Path $installPath 'launcher\HyperFamily.Launcher.exe'), (Join-Path $installPath 'scripts\install-launcher-protocol.ps1'))) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required application file not found: $requiredFile"
     }
@@ -73,7 +73,22 @@ try {
     if (-not $healthy) {
         throw "Backend health check failed within 30 seconds. Last result: $lastHealthError"
     }
-    Write-Host 'HyperFamily Infrastructure service and backend are healthy. Open http://127.0.0.1:4317/ in a browser.'
+
+    # Register the native protocol only after the backend health check succeeds.
+    # A failure enters the existing rollback path below.
+    $launcherExe = Join-Path $installPath 'launcher\HyperFamily.Launcher.exe'
+    $protocolInstaller = Join-Path $installPath 'scripts\install-launcher-protocol.ps1'
+    & $protocolInstaller -LauncherPath $launcherExe -Scope Machine
+    $protocolCommandPath = 'Registry::HKEY_LOCAL_MACHINE\Software\Classes\hyperfamily-launcher\shell\open\command'
+    if (-not (Test-Path -LiteralPath $protocolCommandPath)) {
+        throw 'The Native Launcher URI handler was not registered in the machine registry.'
+    }
+    $registeredCommand = (Get-Item -LiteralPath $protocolCommandPath).GetValue('')
+    if ($registeredCommand -notlike ('*' + $launcherExe + '*') -or $registeredCommand -notlike '*"%1"*') {
+        throw "The registered Native Launcher command is incorrect: $registeredCommand"
+    }
+
+    Write-Host 'HyperFamily service, backend and Native Launcher protocol are healthy. Open http://127.0.0.1:4317/ in a browser.'
 }
 catch {
     $installError = $_

@@ -1029,12 +1029,10 @@ export const api = {
    * never stored, so it cannot leak from the browser's storage.
    */
   deviceAccess: {
-    settings: () => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings'),
-    saveSettings: (winboxPath:string) => request<{winboxPath:string;configured:boolean}>('/api/v1/device-access/settings', json('PUT',{winboxPath})),
-    uploadWinbox: (file:File) => { const data=new FormData(); data.append('file',file,file.name); return request<{winboxPath:string;configured:boolean;fileName:string;size:number;sha256:string}>('/api/v1/device-access/winbox',{method:'POST',body:data}); },
-    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null}[]>('/api/v1/device-access/devices'),
+    settings: () => request<{launcherReady:boolean;winboxPath:string;configured:boolean;teamviewerPath:string;teamviewerConfigured:boolean}>('/api/v1/device-access/settings'),
+    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null;teamviewer_id:string}[]>('/api/v1/device-access/devices'),
     saveDevice: (id:string,input:{port:number;credentialId:string|null}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
-    launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
+    saveTeamViewerId: (id:string,teamviewerId:string) => request('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer',json('PUT',{teamviewerId})),
     credentials: () => request<{id:string;name:string;username:string;domain:string;assigned_count:number}[]>('/api/v1/device-access/credentials'),
     createCredential: (input:{name:string;username:string;password:string;domain:string}) => request('/api/v1/device-access/credentials',json('POST',input)),
     updateCredential: (id:string,input:Record<string,string>) => request('/api/v1/device-access/credentials/'+encodeURIComponent(id),json('PUT',input)),

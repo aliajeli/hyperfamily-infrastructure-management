@@ -1,6 +1,8 @@
 # HyperFamily Infrastructure Management
 
-The target product is a browser-only web application hosted by a local Windows Service. Electron is not a supported runtime or delivery format.
+The target product is a browser-first web application hosted by a local Windows Service. Electron is not the primary runtime or delivery format. A small signed Windows Native Launcher is installed alongside the service only for user-session operations such as opening Winbox and TeamViewer; it does not replace the browser UI or run as a privileged service.
+
+The Native Launcher runs in the signed-in user's desktop session. It receives only short-lived RSA-signed launch tickets, verifies them with a public key, validates the requested application and arguments, and starts the locally configured executable. The private signing key remains accessible only to the SYSTEM service and Administrators. The endpoint diagnostics agent remains a separate LocalSystem service with a strict request whitelist; it is not used to display GUI windows.
 
 ## Frontend development
 
@@ -119,7 +121,7 @@ Backup listing, creation, preview and download require an authenticated administ
 
 A push to `develop`, `beta` or `main` builds the x64 Inno Setup installer and publishes the release for that channel (see **Release channels, tags and publishing**). Every release carries `HyperFamily-Infrastructure-Setup-x64.exe`, `HyperFamily-Infrastructure-Payload-x64.zip` (the full update package), an incremental `HyperFamily-Infrastructure-Delta-x64.zip` with `DELTA-INFO.json` when a previous payload exists on the channel, and `SHA256SUMS.txt`. The tag-triggered Windows Release workflow is kept only for re-publishing an existing tag by hand.
 
-The installer configures the local Windows Service and opens the browser workspace at `http://127.0.0.1:4317/`. It does not install Electron. PowerShell script execution is scoped to the installer process; no machine-wide ExecutionPolicy change is made. The installer is currently unsigned because no code-signing certificate is configured, so Windows SmartScreen or endpoint policy may display a warning.
+The installer configures the local Windows Service, the Native Launcher URI handler and opens the browser workspace at `http://127.0.0.1:4317/`. It does not install Electron. PowerShell script execution is scoped to the installer process; no machine-wide ExecutionPolicy change is made. The installer is currently unsigned because no code-signing certificate is configured, so Windows SmartScreen or endpoint policy may display a warning.
 
 The versioned installer is idempotent for a byte-identical existing release: it verifies every file by SHA-256 and reuses the immutable release. It refuses to overwrite a version if any file differs.
 

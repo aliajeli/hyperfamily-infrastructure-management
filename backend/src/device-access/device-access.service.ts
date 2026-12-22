@@ -1,14 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
 import { sealSecret } from '../cameras/camera-crypto';
 
 type Input = Record<string, unknown>;
-type WinboxUpload = { originalname: string; buffer: Buffer };
-const MAX_WINBOX_SIZE = 50 * 1024 * 1024;
 
 @Injectable()
 export class DeviceAccessService {
@@ -20,93 +17,122 @@ export class DeviceAccessService {
       .run(randomUUID(), actor, action, 'device_access', id, JSON.stringify(details));
   }
 
-  settings() {
-    const row = this.db.connection
-      .prepare("SELECT preference_value FROM app_preferences WHERE preference_key='winbox_path'")
-      .get() as { preference_value: string } | undefined;
-    return { winboxPath: row?.preference_value ?? '', configured: Boolean(row?.preference_value) };
+  private launcherRoot() {
+    return resolve(dirname(this.db.filePath), 'launcher');
   }
 
-  saveSettings(path: string, actor: string) {
-    const value = path.trim();
-    if (value.length > 500) throw new BadRequestException('Winbox path is too long.');
-    if (value && (!isAbsolute(value) || !/(?:^|[\\/])winbox(?:64)?\.exe$/i.test(value))) {
-      throw new BadRequestException('Path must be an absolute path ending in winbox.exe or winbox64.exe.');
-    }
-    this.db.connection
-      .prepare("INSERT INTO app_preferences(preference_key,preference_value) VALUES('winbox_path',?) ON CONFLICT(preference_key) DO UPDATE SET preference_value=excluded.preference_value,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
-      .run(value);
-    this.audit(actor, 'winbox.path_updated', 'settings', { configured: Boolean(value) });
-    return { winboxPath: value, configured: Boolean(value) };
+  private launcherConfigPath() {
+    return join(this.launcherRoot(), 'config', 'settings.json');
   }
 
-  async uploadWinbox(file: WinboxUpload, actor: string) {
-    const fileName = basename(String(file?.originalname ?? '').replace(/\\/g, '/')).toLowerCase();
-    if (!/^winbox(?:64)?\.exe$/.test(fileName)) {
-      throw new BadRequestException('Select winbox.exe or winbox64.exe.');
-    }
-    if (!Buffer.isBuffer(file?.buffer) || file.buffer.length < 0x40 || file.buffer.length > MAX_WINBOX_SIZE) {
-      throw new BadRequestException('The Winbox executable must be a non-empty Windows EXE no larger than 50 MB.');
-    }
+  private launcherPrivateKeyPath() {
+    return join(this.launcherRoot(), 'private', 'launcher-private-key.pem');
+  }
 
-    const bytes = file.buffer;
-    if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) {
-      throw new BadRequestException('The selected file is not a valid Windows executable (missing MZ signature).');
-    }
-    const peOffset = bytes.readUInt32LE(0x3c);
-    if (
-      peOffset < 0x40 ||
-      peOffset > bytes.length - 4 ||
-      bytes.toString('ascii', peOffset, peOffset + 4) !== 'PE\u0000\u0000'
-    ) {
-      throw new BadRequestException('The selected file is not a valid Windows executable (missing PE signature).');
+  private launcherPublicKeyPath() {
+    return join(this.launcherRoot(), 'launcher-public-key.pem');
+  }
+
+  private ensureSigningKeys() {
+    const privatePath = this.launcherPrivateKeyPath();
+    const publicPath = this.launcherPublicKeyPath();
+    if (existsSync(privatePath) && existsSync(publicPath)) return;
+    if (existsSync(privatePath) || existsSync(publicPath)) {
+      throw new BadRequestException('The Native Launcher signing key pair is incomplete. Repair the HyperFamily installation; keys are not replaced automatically.');
     }
 
-    // The local Windows Service owns the SQLite directory under ProgramData.
-    // Store an application-managed copy there so the interactive Winbox URI
-    // handler can launch it without needing the source file's original path.
-    const managedRoot = resolve(dirname(this.db.filePath), 'winbox');
-    const versionDirectory = join(managedRoot, randomUUID());
-    const targetPath = join(versionDirectory, fileName);
-    const previousPath = this.settings().winboxPath;
-    await mkdir(versionDirectory, { recursive: true });
+    mkdirSync(dirname(privatePath), { recursive: true });
+    mkdirSync(this.launcherRoot(), { recursive: true });
+    const pair = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    // The private key is stored only in the SYSTEM/Administrators-only folder.
+    // The public key is deliberately readable by the interactive Launcher.
+    writeFileSync(privatePath, pair.privateKey, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(publicPath, pair.publicKey, { encoding: 'utf8', flag: 'wx' });
+  }
 
-    try {
-      await writeFile(targetPath, bytes, { flag: 'wx' });
-      const saved = this.saveSettings(targetPath, actor);
-
-      // Remove only an earlier upload in the app-managed directory. Never
-      // delete an arbitrary path previously entered by an administrator.
-      if (previousPath) {
-        const previousDirectory = dirname(resolve(previousPath));
-        const relativeDirectory = relative(managedRoot, previousDirectory);
-        const isManagedUpload =
-          relativeDirectory !== '' &&
-          relativeDirectory !== '.' &&
-          relativeDirectory !== '..' &&
-          !relativeDirectory.startsWith('..' + sep) &&
-          !isAbsolute(relativeDirectory);
-        if (isManagedUpload && previousDirectory !== versionDirectory) {
-          await rm(previousDirectory, { recursive: true, force: true }).catch(() => undefined);
-        }
+  private readLauncherSettings() {
+    const path = this.launcherConfigPath();
+    let settings: { version?: number; applications?: Record<string, { path?: string }> } = { version: 1, applications: {} };
+    if (existsSync(path)) {
+      try {
+        settings = JSON.parse(readFileSync(path, 'utf8'));
+      } catch {
+        throw new BadRequestException('The local Native Launcher settings file is invalid. Reconfigure the applications from Settings > Device Access.');
       }
-
-      return {
-        ...saved,
-        fileName,
-        size: bytes.length,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-      };
-    } catch (error) {
-      await rm(versionDirectory, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
     }
+
+    if (!settings.applications) settings.applications = {};
+    // One-time migration from the previous app-wide Winbox setting. Its managed
+    // executable already resides on this PC under ProgramData.
+    if (!settings.applications.winbox?.path) {
+      const legacy = this.db.connection
+        .prepare("SELECT preference_value FROM app_preferences WHERE preference_key='winbox_path'")
+        .get() as { preference_value: string } | undefined;
+      if (legacy?.preference_value && existsSync(legacy.preference_value)) {
+        settings.applications.winbox = { path: legacy.preference_value };
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, JSON.stringify(settings, null, 2), 'utf8');
+      }
+    }
+    return settings;
+  }
+
+  settings() {
+    this.ensureSigningKeys();
+    const applications = this.readLauncherSettings().applications ?? {};
+    const winboxPath = String(applications.winbox?.path ?? '');
+    const teamviewerPath = String(applications.teamviewer?.path ?? '');
+    const winboxConfigured = Boolean(winboxPath && existsSync(winboxPath));
+    const teamviewerConfigured = Boolean(teamviewerPath && existsSync(teamviewerPath));
+    return {
+      launcherReady: true,
+      configured: winboxConfigured,
+      winboxPath: winboxConfigured ? basename(winboxPath) : '',
+      teamviewerConfigured,
+      teamviewerPath: teamviewerConfigured ? basename(teamviewerPath) : '',
+    };
+  }
+
+  configureApplication(app: string) {
+    if (app !== 'winbox' && app !== 'teamviewer') {
+      throw new BadRequestException('Only Winbox and TeamViewer can be configured.');
+    }
+    return { uri: 'hyperfamily-launcher://configure?app=' + app };
+  }
+
+  private createLaunchUri(payload: Record<string, unknown>) {
+    this.ensureSigningKeys();
+    const privateKey = readFileSync(this.launcherPrivateKeyPath(), 'utf8');
+    const ticket = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const signer = createSign('RSA-SHA256');
+    signer.update(ticket);
+    signer.end();
+    const signature = signer.sign(privateKey, 'base64url');
+    return 'hyperfamily-launcher://launch?' + new URLSearchParams({ ticket, signature }).toString();
   }
 
   devices() {
     return this.db.connection
-      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id,c.name credential_name FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id WHERE d.device_type IN ('router','access_point') ORDER BY d.device_type,d.name")
+      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id,c.name credential_name,COALESCE(a.teamviewer_id,'') teamviewer_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
       .all();
+  }
+
+  saveTeamViewerId(id: string, value: string, actor: string) {
+    const device = this.db.connection.prepare('SELECT id FROM devices WHERE id=?').get(id);
+    if (!device) throw new NotFoundException('Device not found.');
+    const teamviewerId = value.trim();
+    if (teamviewerId && !/^[0-9]{6,20}$/.test(teamviewerId)) {
+      throw new BadRequestException('TeamViewer ID must contain 6 to 20 digits.');
+    }
+    this.db.connection
+      .prepare("INSERT INTO device_access(device_id,port,credential_id,teamviewer_id) VALUES(?,2121,NULL,?) ON CONFLICT(device_id) DO UPDATE SET teamviewer_id=excluded.teamviewer_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      .run(id, teamviewerId);
+    this.audit(actor, 'teamviewer.id_updated', id, { configured: Boolean(teamviewerId) });
+    return { deviceId: id, teamviewerId, configured: Boolean(teamviewerId) };
   }
 
   saveDevice(id: string, port: number, credentialId: string | null, actor: string) {
@@ -183,27 +209,51 @@ export class DeviceAccessService {
     return { success: true };
   }
 
-  launch(id: string) {
+  launch(id: string, actor: string) {
     const device = this.db.connection
       .prepare('SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?')
       .get(id) as any;
     if (!device) throw new NotFoundException('Device not found.');
     if (!['router', 'access_point'].includes(device.device_type)) throw new BadRequestException('Winbox is only available for routers and access points.');
     if (!device.management_ip) throw new BadRequestException('Device has no management IP.');
-    const executable = this.settings().winboxPath;
-    if (!executable) throw new BadRequestException('Select the Winbox executable in Settings > Device Access.');
-    if (!existsSync(executable)) {
-      throw new BadRequestException('The configured Winbox executable is missing from the HyperFamily computer. Select it again in Settings > Device Access.');
+    const executable = this.readLauncherSettings().applications?.winbox?.path ?? '';
+    if (!executable || !existsSync(executable)) {
+      throw new BadRequestException('Winbox is not configured on this workstation. Open Settings > Device Access > Browse for Winbox.');
     }
-    return {
-      uri: 'hyperfamily-winbox://launch?' + new URLSearchParams({
-        exe: executable,
-        ip: device.management_ip,
-        port: String(device.port),
-      }).toString(),
-      deviceName: device.name,
+    const uri = this.createLaunchUri({
+      version: 1,
+      app: 'winbox',
+      deviceId: id,
       ip: device.management_ip,
       port: device.port,
-    };
+      issuedAtUnix: Math.floor(Date.now() / 1000),
+      nonce: randomBytes(16).toString('hex'),
+    });
+    this.audit(actor, 'winbox.launch_requested', id, { ip: device.management_ip, port: device.port });
+    return { uri, deviceName: device.name, ip: device.management_ip, port: device.port };
+  }
+
+  launchTeamViewer(id: string, actor: string) {
+    const device = this.db.connection
+      .prepare("SELECT d.name,COALESCE(a.teamviewer_id,'') teamviewer_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?")
+      .get(id) as any;
+    if (!device) throw new NotFoundException('Device not found.');
+    if (!device.teamviewer_id || !/^[0-9]{6,20}$/.test(device.teamviewer_id)) {
+      throw new BadRequestException('A valid TeamViewer ID has not been configured for this device.');
+    }
+    const executable = this.readLauncherSettings().applications?.teamviewer?.path ?? '';
+    if (!executable || !existsSync(executable)) {
+      throw new BadRequestException('TeamViewer is not configured on this workstation. Open Settings > Device Access > Browse for TeamViewer.');
+    }
+    const uri = this.createLaunchUri({
+      version: 1,
+      app: 'teamviewer',
+      deviceId: id,
+      teamViewerId: device.teamviewer_id,
+      issuedAtUnix: Math.floor(Date.now() / 1000),
+      nonce: randomBytes(16).toString('hex'),
+    });
+    this.audit(actor, 'teamviewer.launch_requested', id, { teamviewerId: device.teamviewer_id });
+    return { uri, deviceName: device.name, teamviewerId: device.teamviewer_id };
   }
 }

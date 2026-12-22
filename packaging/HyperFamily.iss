@@ -34,8 +34,7 @@ Source: "..\staging\*"; DestDir: "{app}\payload"; Flags: recursesubdirs createal
 Source: "..\scripts\install-versioned-release.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\install-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\uninstall-service.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\hyperfamily-winbox-launcher.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\install-winbox-protocol.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\scripts\install-launcher-protocol.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "README-release.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -67,12 +66,6 @@ begin
       RaiseException('Could not launch the HyperFamily service installer.');
     if ExitCode <> 0 then
       RaiseException('HyperFamily installation failed (PowerShell exit code ' + IntToStr(ExitCode) +
-        '). Setup log: ' + ExpandConstant('{log}'));
-    ScriptPath := ExpandConstant('{app}\scripts\install-winbox-protocol.ps1');
-    if not RunPowerShell(ScriptPath, '', ExitCode) then
-      RaiseException('Could not launch the Winbox protocol registration script.');
-    if ExitCode <> 0 then
-      RaiseException('Winbox protocol registration failed (PowerShell exit code ' + IntToStr(ExitCode) +
         '). Setup log: ' + ExpandConstant('{log}'));
   end;
 end;

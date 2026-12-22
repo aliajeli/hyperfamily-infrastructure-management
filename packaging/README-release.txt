@@ -12,18 +12,20 @@ Install:
 The service is intentionally bound to loopback. LAN access is disabled until the security
 and HTTPS acceptance gates are complete. Branch/device inventory is persisted in SQLite.
 
-Winbox:
-- Open Settings > Device Access and click Browse for Winbox.
-- The browser opens its standard file chooser. Select winbox.exe or winbox64.exe.
-- The selected file is validated and copied into %ProgramData%\HyperFamily\Infrastructure\winbox.
-  The original file is not modified. The browser does not disclose the source file's absolute
-  path, so HyperFamily keeps an application-managed local copy.
-- The installer registers the hyperfamily-winbox URI handler machine-wide. Open in Winbox
-  starts the configured executable in the interactive desktop session.
-- Because the service currently listens only on 127.0.0.1, the browser and service must run
-  on the same PC.
-
-Monitoring jobs, topology and remote-desktop screens remain limited by their documented acceptance gates.
+Native Application Launcher:
+- The installer deploys HyperFamily.Launcher.exe and registers the hyperfamily-launcher URI handler.
+- The launcher runs as the signed-in Windows user, not as the LocalSystem service.
+- Open Settings > Device Access and choose Browse for Winbox or Browse for TeamViewer.
+  Windows opens its native file picker; the selected executable path is stored locally
+  under %ProgramData%\HyperFamily\Infrastructure\launcher\config.
+- The server service signs one-time launch tickets using a private RSA key stored in a
+  SYSTEM/Administrators-only folder. The launcher validates the ticket with the public key.
+  Executable paths and passwords are never sent in launch URLs.
+- Winbox is started with the device's management IP and configured port (default 2121).
+  TeamViewer is started with its partner ID; authentication remains inside TeamViewer.
+- Each Windows workstation must have the relevant program installed and configured locally.
+  The current application listener remains loopback-only, so browser and service run on
+  the same PC until the separate LAN/HTTPS acceptance gate is completed.
 
 Uninstall:
 Use Windows Apps & Features. The service is removed, while application data under

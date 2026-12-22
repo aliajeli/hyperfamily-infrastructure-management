@@ -81,47 +81,30 @@ jobs:
             Write-Host "::error title=Unit tests failed::$safe"
             exit $code
           }
-      - name: Validate Winbox URI handler registration
+      - name: Validate Native Launcher source and protocol registration script
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & scripts/install-winbox-protocol.ps1 -Scope CurrentUser
-          $urlProtocol = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\hyperfamily-winbox' -Name 'URL Protocol').'URL Protocol'
-          $command = (Get-Item -LiteralPath 'HKCU:\Software\Classes\hyperfamily-winbox\shell\open\command').GetValue('')
-          if ($urlProtocol -ne '') { throw 'Winbox URL Protocol marker was not registered.' }
-          if ($command -notlike '*hyperfamily-winbox-launcher.ps1*' -or $command -notlike '*"%1"*') { throw "Winbox URI handler command is invalid: $command" }
-          if (-not (Test-Path -LiteralPath 'scripts/hyperfamily-winbox-launcher.ps1' -PathType Leaf)) { throw 'Winbox launcher script is missing.' }
-          $launcherErrors = $null
-          $launcherTokens = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/hyperfamily-winbox-launcher.ps1').Path, [ref]$launcherTokens, [ref]$launcherErrors) | Out-Null
-          if ($launcherErrors.Count -gt 0) { throw "Winbox launcher PowerShell syntax is invalid: $($launcherErrors -join '; ')" }
-          $apiSource = Get-Content -LiteralPath 'theme/src/lib/api.ts' -Raw
-          if ($apiSource.Contains('window.open(')) { throw 'Winbox launch must not create an about:blank tab.' }
-          if (-not $apiSource.Contains('window.location.assign(result.uri)')) { throw 'Winbox launch must dispatch the registered URI from the current browser tab.' }
-
-          # Exercise the actual PowerShell URI parser and Start-Process invocation with a
-          # harmless placeholder executable. The mocked process launcher records the exact
-          # executable, working directory and connection argument without starting a binary.
-          $testDirectory = Join-Path $env:RUNNER_TEMP 'hyperfamily-winbox-launch-test'
-          New-Item -ItemType Directory -Force $testDirectory | Out-Null
-          $fakeExecutable = Join-Path $testDirectory 'winbox64.exe'
-          Set-Content -LiteralPath $fakeExecutable -Value 'test-only placeholder' -NoNewline
-          $captureFile = Join-Path $testDirectory 'launch-arguments.txt'
-          $env:HYPERFAMILY_WINBOX_TEST_CAPTURE = $captureFile
-          $env:HYPERFAMILY_WINBOX_CI = '1'
-          $encodedExecutable = [uri]::EscapeDataString($fakeExecutable)
-          $testUri = "hyperfamily-winbox://launch?exe=$encodedExecutable&ip=192.0.2.10&port=2121"
-          & scripts/hyperfamily-winbox-launcher.ps1 -Uri $testUri
-          if (-not (Test-Path -LiteralPath $captureFile -PathType Leaf)) { throw 'Winbox launcher did not invoke Start-Process.' }
-          $captured = Get-Content -LiteralPath $captureFile
-          if ($captured.Count -lt 3 -or $captured[0] -ne $fakeExecutable -or $captured[1] -ne '192.0.2.10:2121' -or $captured[2] -ne $testDirectory) {
-            throw "Winbox launch arguments were incorrect: $($captured -join ' | ')"
+          $project = Get-Content -LiteralPath 'launcher/HyperFamily.Launcher/HyperFamily.Launcher.csproj' -Raw
+          $source = Get-Content -LiteralPath 'launcher/HyperFamily.Launcher/Program.cs' -Raw
+          $protocol = Get-Content -LiteralPath 'scripts/install-launcher-protocol.ps1' -Raw
+          foreach ($required in @('net8.0-windows','UseWindowsForms','PublishSingleFile')) {
+            if (-not $project.Contains($required)) { throw "Native Launcher project is missing $required." }
           }
-          Remove-Item Env:\HYPERFAMILY_WINBOX_TEST_CAPTURE -ErrorAction SilentlyContinue
-          Remove-Item Env:\HYPERFAMILY_WINBOX_CI -ErrorAction SilentlyContinue
-          $iss = Get-Content -LiteralPath 'packaging/HyperFamily.iss' -Raw
-          if ($iss -notmatch 'install-winbox-protocol\.ps1' -or $iss -notmatch 'hyperfamily-winbox-launcher\.ps1') { throw 'Installer is missing its Winbox launcher protocol files.' }
-          Write-Host 'Winbox URI handler registration and installer references validated.'
+          foreach ($required in @('VerifyData','RSASignaturePadding.Pkcs1','UseShellExecute = false','Process.Start','OpenFileDialog','ArgumentList.Add')) {
+            if (-not $source.Contains($required)) { throw "Native Launcher implementation is missing $required." }
+          }
+          if ($source.Contains('HMACSHA256') -or $source.Contains('launcher-key.bin')) {
+            throw 'Native Launcher must verify public-key signatures; a shared secret must not be installed on workstations.'
+          }
+          if ($protocol -notmatch 'hyperfamily-launcher' -or $protocol -notmatch '"%1"') {
+            throw 'Native Launcher URI protocol registration is incomplete.'
+          }
+          $scriptErrors = $null
+          $scriptTokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/install-launcher-protocol.ps1').Path, [ref]$scriptTokens, [ref]$scriptErrors) | Out-Null
+          if ($scriptErrors.Count -gt 0) { throw "Native Launcher protocol installer syntax is invalid: $($scriptErrors -join '; ')" }
+          Write-Host 'Native Launcher source and protocol registration script validated.'
 
       - name: Publish production Node dependencies
         shell: pwsh
@@ -136,6 +119,16 @@ jobs:
           # compile on every change that touches the protocol it speaks.
           dotnet build agent/HyperFamily.Agent/HyperFamily.Agent.csproj --configuration Release
           if ($LASTEXITCODE -ne 0) { throw "Endpoint agent build failed with exit code $LASTEXITCODE." }
+      - name: Publish Native Launcher and run its self-tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish launcher/HyperFamily.Launcher/HyperFamily.Launcher.csproj --configuration Release --runtime win-x64 --self-contained true --output staging/launcher
+          if ($LASTEXITCODE -ne 0) { throw "Native Launcher publish failed with exit code $LASTEXITCODE." }
+          $launcher = Join-Path (Resolve-Path 'staging/launcher').Path 'HyperFamily.Launcher.exe'
+          if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Native Launcher executable was not published.' }
+          & $launcher --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Native Launcher self-tests failed with exit code $LASTEXITCODE." }
       - name: Stage browser, backend and Node runtime
         shell: pwsh
         run: |
@@ -151,7 +144,7 @@ jobs:
             } finally { Write-Host '::endgroup::' }
           }
           Step 'directories' {
-            New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot | Out-Null
+            New-Item -ItemType Directory -Force staging/runtime, staging/backend-dist, staging/backend/db/migrations, staging/wwwroot, staging/launcher | Out-Null
           }
           Step 'node runtime' {
             $node = (Get-Command node.exe -ErrorAction Stop).Source
@@ -171,7 +164,7 @@ jobs:
           }
           Step 'scripts' {
             New-Item -ItemType Directory -Force staging/scripts | Out-Null
-            Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs, scripts/hyperfamily-winbox-launcher.ps1, scripts/install-winbox-protocol.ps1 staging/scripts/ -Force
+            Copy-Item scripts/install-versioned-release.ps1, scripts/install-service.ps1, scripts/uninstall-service.ps1, scripts/apply-update.ps1, scripts/import-legacy-database.cjs, scripts/install-launcher-protocol.ps1 staging/scripts/ -Force
           }
           Step 'production node_modules' {
             # robocopy handles npm's deep trees, long paths and junctions that
@@ -186,7 +179,7 @@ jobs:
             }
           }
           Step 'verify payload' {
-            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1')) {
+            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','scripts\install-launcher-protocol.ps1','launcher\HyperFamily.Launcher.exe')) {
               if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Staged payload is missing $file" }
             }
             Write-Host 'Staged payload verified.'
