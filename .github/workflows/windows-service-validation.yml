@@ -180,7 +180,7 @@ jobs:
             }
           }
           Step 'verify payload' {
-            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','scripts\install-launcher-protocol.ps1','launcher\HyperFamily.Launcher.exe')) {
+            foreach ($file in @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','scripts\apply-update.ps1','scripts\assemble-delta.ps1','scripts\install-launcher-protocol.ps1','launcher\HyperFamily.Launcher.exe')) {
               if (-not (Test-Path -LiteralPath (Join-Path staging $file) -PathType Leaf)) { throw "Staged payload is missing $file" }
             }
             Write-Host 'Staged payload verified.'
