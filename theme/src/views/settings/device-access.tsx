@@ -190,7 +190,7 @@ export function DeviceAccessSettings() {
         </div>
       </CardHeader>
       <CardContent className="space-y-2 pt-3">
-        <p className="text-[11px] text-muted-foreground">Credentials remain reference data in HyperFamily. They are not injected into Winbox command-line arguments; sign in inside Winbox.</p>
+        <p className="text-[11px] text-muted-foreground">Assigned credentials are securely retrieved by the local launcher through a one-time loopback handoff and supplied to Winbox for automatic sign-in.</p>
         {networkDevices.length===0&&<p className="text-xs text-muted-foreground">No routers or access points are registered.</p>}
         {networkDevices.map(d=><DeviceRow key={d.id} device={d} credentials={credentials} onSave={saveDevice}/>)}
       </CardContent>
