@@ -104,7 +104,11 @@ export function CalendarWidget() {
   const selectedEvents = eventsByDate.get(selectedKey) ?? [];
   const selectedHolidays = holidayByDate.get(selectedKey) ?? [];
 
-  const moveMonth = (direction: -1 | 1) => setVisibleMonth(monthStart(addDays(visibleMonth, direction === 1 ? 40 : -1)));
+  const moveMonth = (direction: -1 | 1) => {
+    const next = monthStart(addDays(visibleMonth, direction === 1 ? 40 : -1));
+    setVisibleMonth(next);
+    setSelectedDate(next);
+  };
   const openNewEvent = () => {
     setTitle(''); setDescription(''); setTime(''); setReminder('0'); setDialogOpen(true);
   };
