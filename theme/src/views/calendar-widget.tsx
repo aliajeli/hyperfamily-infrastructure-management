@@ -216,9 +216,9 @@ export function CalendarWidget() {
                   <div key={event.id} className="group flex items-start gap-2 rounded-md border border-border/70 bg-card p-2">
                     <span className="mt-0.5 size-1.5 shrink-0 rounded-full bg-primary" />
                     <div className="min-w-0 flex-1">
-                      <p className="break-words text-xs font-semibold">{event.title}</p>
+                      <p className="break-words text-xs font-semibold" dir="auto">{event.title}</p>
                       <p className="mt-0.5 text-[10px] text-muted-foreground">{isAllDay(event) ? 'All day' : eventTime(event)} · reminder {event.reminderMinutes ? String(event.reminderMinutes) + ' min before' : 'at event time'}</p>
-                      {event.description && <p className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground">{event.description}</p>}
+                      {event.description && <p className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground" dir="auto">{event.description}</p>}
                     </div>
                     <button type="button" onClick={() => void deleteEvent(event.id)} className="rounded p-1 text-muted-foreground opacity-70 hover:bg-destructive/10 hover:text-destructive" aria-label={'Delete ' + event.title}><IconTrash className="size-3.5" /></button>
                   </div>
