@@ -20,6 +20,7 @@ import { SwitchDetailsView } from '@/views/switch-details-view';
 import { TerminalView } from '@/views/terminal-view';
 import { TerminalLauncher } from '@/components/terminal/terminal-panel';
 import { cn } from '@/lib/utils';
+import { api } from '@/lib/api';
 
 type Theme =
   | 'hyperfamily-dark'
@@ -56,6 +57,40 @@ function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const { route, navigate } = console;
+
+  useEffect(() => {
+    let stopped = false;
+    const checkCalendarReminders = async () => {
+      try {
+        const events = await api.calendar.events();
+        if (stopped) return;
+        const now = Date.now();
+        for (const event of events) {
+          if (event.notificationSentAt) continue;
+          const dueAt = Date.parse(event.startsAtUtc) - event.reminderMinutes * 60_000;
+          const age = now - dueAt;
+          if (age < 0 || age > 15 * 60_000) continue;
+          const acknowledged = await api.calendar.acknowledge(event.id);
+          if (!acknowledged.acknowledged || stopped) continue;
+          const body = event.title + (event.description ? ' — ' + event.description : '');
+          console.notify('Calendar reminder: ' + body);
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            const alert = new Notification('HyperFamily calendar reminder', {
+              body,
+              tag: 'hyperfamily-calendar-' + event.id,
+              requireInteraction: true,
+            });
+            alert.onclick = () => { window.focus(); alert.close(); };
+          }
+        }
+      } catch {
+        // A temporary API failure must not interrupt the console shell.
+      }
+    };
+    void checkCalendarReminders();
+    const timer = window.setInterval(() => void checkCalendarReminders(), 30_000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [console.notify]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('light', theme === 'hyperfamily-light');
