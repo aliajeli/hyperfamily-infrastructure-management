@@ -284,6 +284,7 @@ export type SystemStatus = {
 
 export type UpdateStatus = {
   state: string;
+  updatedAt?: string;
   channel?: string;
   version?: string;
   message?: string;
