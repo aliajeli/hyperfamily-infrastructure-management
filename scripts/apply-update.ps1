@@ -187,19 +187,40 @@ try {
         # install time of a delta on a release of ~4000 files.
         [IO.Directory]::CreateDirectory($sourceRoot) | Out-Null
         Copy-ReleaseTree $baseRoot $sourceRoot
+        $releaseRoot = [IO.Path]::GetFullPath($sourceRoot).TrimEnd('\') + '\'
+        $archiveRoot = [IO.Path]::GetFullPath($expandedRoot).TrimEnd('\') + '\'
+        $basePrefix = [IO.Path]::GetFullPath($baseRoot).TrimEnd('\') + '\'
+
         foreach ($relative in @($deltaManifest.deletedFiles)) {
             $name = [string]$relative
-            if (-not $name -or [IO.Path]::IsPathRooted($name) -or $name -match '(^|[\\/])\.\.([\\/]|$)' -or $name        $archiveRoot = [IO.Path]::GetFullPath($expandedRoot).TrimEnd('\') + '\'
-        $basePrefix = [IO.Path]::GetFullPath($baseRoot).TrimEnd('\') + '\'
+            if (-not $name -or [IO.Path]::IsPathRooted($name) -or $name -match '(^|[\\/])\.\.([\\/]|$)' -or $name.Contains(':')) {
+                throw "Unsafe deleted path in delta manifest: $name"
+            }
+            $target = [IO.Path]::GetFullPath((Join-Path $sourceRoot $name))
+            if (-not $target.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Deleted path escapes release directory: $name"
+            }
+            if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
+        }
+
         if ($deltaManifest.schemaVersion -eq 1) {
             # Backward compatibility for previously published file-level delta packages.
             foreach ($entry in @($deltaManifest.files)) {
                 $relative = [string]$entry.path
-                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[\\/])\.\.([\\/]|$)' -or $relative.Contains(':')) { throw "Unsafe file path in delta manifest: $relative" }
+                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[\\/])\.\.([\\/]|$)' -or $relative.Contains(':')) {
+                    throw "Unsafe file path in delta manifest: $relative"
+                }
                 $from = [IO.Path]::GetFullPath((Join-Path $expandedRoot $relative))
-                if (-not $from.StartsWith($archiveRoot, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "Incremental package is missing file: $relative" }
-                if ((Get-Sha256 $from) -ne ([string]$entry.sha256).ToLowerInvariant()) { throw "SHA-256 mismatch for incremental file: $relative" }
-                $to = Join-Path $sourceRoot $relative
+                if (-not $from.StartsWith($archiveRoot, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $from -PathType Leaf)) {
+                    throw "Incremental package is missing file: $relative"
+                }
+                if ((Get-Sha256 $from) -ne ([string]$entry.sha256).ToLowerInvariant()) {
+                    throw "SHA-256 mismatch for incremental file: $relative"
+                }
+                $to = [IO.Path]::GetFullPath((Join-Path $sourceRoot $relative))
+                if (-not $to.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Incremental target path escapes release directory: $relative"
+                }
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
                 Copy-Item -LiteralPath $from -Destination $to -Force
             }
@@ -219,7 +240,6 @@ try {
                     throw "Unsafe file path in block-delta manifest: $relative"
                 }
                 $to = [IO.Path]::GetFullPath((Join-Path $sourceRoot $relative))
-                $releaseRoot = [IO.Path]::GetFullPath($sourceRoot).TrimEnd('\') + '\'
                 if (-not $to.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase)) {
                     throw "Reconstructed file path escapes the release directory: $relative"
                 }
@@ -248,21 +268,21 @@ try {
                     $outputStream = [IO.File]::Create($to)
                     try {
                         $written = [long]0
-                        foreach ($block in @($entry.blocks)) {
-                            $offset = [long]$block.offset
-                            $length = [long]$block.length
+                        foreach ($chunk in @($entry.blocks)) {
+                            $offset = [long]$chunk.offset
+                            $length = [long]$chunk.length
                             if ($offset -ne $written -or $length -lt 1 -or $length -gt 1048576) {
                                 throw "Invalid block sequence or length while rebuilding: $relative"
                             }
-                            if ([string]$block.source -eq 'base') {
-                                $baseOffset = [long]$block.baseOffset
+                            if ([string]$chunk.source -eq 'base') {
+                                $baseOffset = [long]$chunk.baseOffset
                                 if ($baseOffset -lt 0 -or ($baseOffset + $length) -gt $baseStream.Length) {
                                     throw "Base block range is outside the source file: $relative"
                                 }
                                 $baseStream.Position = $baseOffset
                                 Copy-StreamBytes $baseStream $outputStream $length
-                            } elseif ([string]$block.source -eq 'delta') {
-                                $patchOffset = [long]$block.patchOffset
+                            } elseif ([string]$chunk.source -eq 'delta') {
+                                $patchOffset = [long]$chunk.patchOffset
                                 if ($patchOffset -lt 0 -or ($patchOffset + $length) -gt $patchStream.Length) {
                                     throw "Patch block range is outside the delta data: $relative"
                                 }
@@ -290,11 +310,6 @@ try {
             }
         } else {
             throw 'Unsupported incremental package schema version.'
-        }lIgnoreCase) -or -not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "Incremental package is missing file: $relative" }
-            if ((Get-Sha256 $from) -ne ([string]$entry.sha256).ToLowerInvariant()) { throw "SHA-256 mismatch for incremental file: $relative" }
-            $to = Join-Path $sourceRoot $relative
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            Copy-Item -LiteralPath $from -Destination $to -Force
         }
         $buildInfoPath = Join-Path $sourceRoot 'build-info.json'
         if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) { throw 'Assembled release is missing build-info.json.' }
