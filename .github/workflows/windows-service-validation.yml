@@ -500,17 +500,45 @@ jobs:
           Copy-Item (Join-Path (Resolve-Path staging).Path '*') $new -Recurse -Force
           Set-Content -LiteralPath (Join-Path $new 'delta-test.txt') -Value 'changed in v2'
           Set-Content -LiteralPath (Join-Path $old 'obsolete-test.txt') -Value 'remove this file'
+          $oldLarge = New-Object byte[] (32768 * 8)
+          for ($index = 0; $index -lt $oldLarge.Length; $index++) {
+            $oldLarge[$index] = [byte](($index * 31 + [Math]::Floor($index / 32768) * 7) % 251)
+          }
+          [IO.File]::WriteAllBytes((Join-Path $old 'block-test.bin'), $oldLarge)
+          $newLarge = [byte[]]$oldLarge.Clone()
+          for ($index = (32768 * 3); $index -lt (32768 * 4); $index++) {
+            $newLarge[$index] = [byte](($index * 13 + 19) % 251)
+          }
+          [IO.File]::WriteAllBytes((Join-Path $new 'block-test.bin'), $newLarge)
           Compress-Archive -Path (Join-Path $old '*') -DestinationPath (Join-Path $root 'old.zip') -CompressionLevel Optimal
           & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory $new -PreviousPayloadZip (Join-Path $root 'old.zip') -BaseVersion 'ci-v1' -TargetVersion 'ci-v2' -OutputZip (Join-Path $root 'delta.zip') -InfoPath (Join-Path $root 'DELTA-INFO.json')
           if ($LASTEXITCODE -ne 0) { throw 'Delta package generation failed.' }
           Expand-Archive -LiteralPath (Join-Path $root 'delta.zip') -DestinationPath (Join-Path $root 'verify') -Force
           $manifest = Get-Content -LiteralPath (Join-Path $root 'verify\delta-manifest.json') -Raw | ConvertFrom-Json
           if ($manifest.baseVersion -ne 'ci-v1' -or $manifest.targetVersion -ne 'ci-v2') { throw 'Delta manifest version metadata is incorrect.' }
-          if (-not ($manifest.files | Where-Object { $_.path -eq 'delta-test.txt' })) { throw 'Changed file was omitted from the delta.' }
+          if ($manifest.schemaVersion -ne 2) { throw "Expected delta schema v2, got $($manifest.schemaVersion)." }
+          if (-not ($manifest.files | Where-Object { $_.path -eq 'delta-test.txt' -and $_.mode -eq 'full' })) { throw 'Changed small file was omitted from full-file delta entries.' }
+          if (-not ($manifest.files | Where-Object { $_.path -eq 'block-test.bin' -and $_.mode -eq 'blocks' })) { throw 'Large file did not use block-level delta reconstruction.' }
           if (-not ($manifest.deletedFiles -contains 'obsolete-test.txt')) { throw 'Deleted file was omitted from the delta.' }
+          $assembled = Join-Path $root 'assembled'
+          New-Item -ItemType Directory -Force $assembled | Out-Null
+          & pwsh -NoProfile -File scripts/assemble-delta.ps1 -BaseDirectory $old -ExpandedDirectory (Join-Path $root 'verify') -DestinationDirectory $assembled -ManifestPath (Join-Path $root 'verify\delta-manifest.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Block-delta assembly validation failed.' }
+          if (Test-Path -LiteralPath (Join-Path $assembled 'obsolete-test.txt')) { throw 'Deleted file remained after delta assembly.' }
+          $expectedFiles = @(Get-ChildItem -LiteralPath $new -File -Recurse)
+          $assembledFiles = @(Get-ChildItem -LiteralPath $assembled -File -Recurse)
+          if ($expectedFiles.Count -ne $assembledFiles.Count) { throw 'Assembled delta has a different file count from the target release.' }
+          foreach ($expected in $expectedFiles) {
+            $relative = $expected.FullName.Substring($new.Length).TrimStart('\','/')
+            $actual = Join-Path $assembled $relative
+            if (-not (Test-Path -LiteralPath $actual -PathType Leaf)) { throw "Assembled delta is missing $relative" }
+            if ((Get-FileHash -LiteralPath $expected.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+              throw "Assembled delta content differs for $relative"
+            }
+          }
           $info = Get-Content -LiteralPath (Join-Path $root 'DELTA-INFO.json') -Raw | ConvertFrom-Json
-          if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1) { throw 'Delta metadata is invalid.' }
-          Write-Host "Delta package generation validated. Archive size: $($info.size) bytes."
+          if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1 -or $info.reusedBlockBytes -lt 1) { throw 'Delta metadata is invalid or did not reuse unchanged blocks.' }
+          Write-Host "Block-delta generation and reconstruction validated. Archive size: $($info.size) bytes; reused unchanged blocks: $($info.reusedBlockBytes)."
 
       - name: Publish channel release
         if: success() && github.event_name == 'push' && steps.version.outputs.channel != 'validate'
