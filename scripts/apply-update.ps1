@@ -184,7 +184,6 @@ try {
         $assembler = Join-Path $PSScriptRoot 'assemble-delta.ps1'
         if (-not (Test-Path -LiteralPath $assembler -PathType Leaf)) { throw 'The incremental update assembler is missing from this release.' }
         & $assembler -BaseDirectory $baseRoot -ExpandedDirectory $expandedRoot -DestinationDirectory $sourceRoot -ManifestPath $deltaManifestPath
-        if ($LASTEXITCODE -ne 0) { throw "Incremental update assembler exited with code $LASTEXITCODE." }
         $buildInfoPath = Join-Path $sourceRoot 'build-info.json'
         if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) { throw 'Assembled release is missing build-info.json.' }
         $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json

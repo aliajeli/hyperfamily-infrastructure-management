@@ -55,7 +55,7 @@ try {
     }
 } catch [System.ArgumentException] { }
 $releasePath = Join-Path $releasesPath $ReleaseVersion
-$requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1')
+$requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1','scripts\assemble-delta.ps1')
 if (Test-Path -LiteralPath $releasePath -PathType Container) {
     # Re-running with the same version is safe only when every file is byte-identical.
     # This permits repair/restart without mutating an immutable release.
