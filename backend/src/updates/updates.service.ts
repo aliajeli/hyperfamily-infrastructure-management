@@ -362,16 +362,47 @@ export class UpdatesService implements OnModuleDestroy {
     const plan = await this.resolvePlan(channel);
     const release = plan.release;
     const currentVersion = plan.currentVersion;
-    if (currentVersion === release.tag_name) return { state: 'current', channel, currentVersion, version: release.tag_name, message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url };
-    const selected = plan.selected!;
-    const fallback = plan.deltaFallback;
-    return { state: 'available', channel, currentVersion, version: release.tag_name,
-      message: selected.type === 'delta'
-        ? 'An incremental update from ' + currentVersion + ' is available (' + selected.totalSize + ' bytes instead of ' +
-          (release.assets.find(asset => asset.name === PAYLOAD)?.size ?? 0) + ').'
-        : 'A full update package is required for this version.' + (fallback ? ' ' + fallback : ''),
-      size: selected.totalSize, packageType: selected.type, baseVersion: selected.baseVersion,
-      deltaFallback: fallback, releaseUrl: release.html_url };
+    const result = currentVersion === release.tag_name
+      ? { state: 'current' as const, channel, currentVersion, version: release.tag_name,
+          message: 'This installation is up to date.', size: 0, packageType: null, releaseUrl: release.html_url }
+      : (() => {
+          const selected = plan.selected!;
+          const fallback = plan.deltaFallback;
+          return {
+            state: 'available' as const, channel, currentVersion, version: release.tag_name,
+            message: selected.type === 'delta'
+              ? 'An incremental update from ' + currentVersion + ' is available (' + selected.totalSize + ' bytes instead of ' +
+                (release.assets.find(asset => asset.name === PAYLOAD)?.size ?? 0) + ').'
+              : 'A full update package is required for this version.' + (fallback ? ' ' + fallback : ''),
+            size: selected.totalSize, packageType: selected.type, baseVersion: selected.baseVersion,
+            deltaFallback: fallback, releaseUrl: release.html_url,
+          };
+        })();
+
+    // Persist a successful check so startup notifications, the Updates page and
+    // the Download button all share the same verified package plan/status.
+    this.refreshPersistedState();
+    if (autoCheckCanRecord(this.state)) {
+      this.set({
+        ...this.state,
+        state: result.state,
+        channel,
+        version: result.version,
+        message: result.message,
+        packageType: (result.packageType ?? undefined) as PackageType | undefined,
+        baseVersion: ('baseVersion' in result ? result.baseVersion : undefined) as string | undefined,
+        releaseUrl: result.releaseUrl,
+        totalBytes: result.size,
+        transferredBytes: result.state === 'available' ? 0 : undefined,
+        percent: undefined,
+        phase: undefined,
+        bytesPerSecond: undefined,
+        downloadedPath: undefined,
+        deltaFallback: ('deltaFallback' in result ? result.deltaFallback : undefined) as string | undefined,
+        helperPid: undefined,
+      });
+    }
+    return result;
   }
 
   /**

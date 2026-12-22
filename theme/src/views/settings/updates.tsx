@@ -320,13 +320,13 @@ export function UpdatesSettings() {
 
           {(status?.message || check?.version) && (
             <div className="space-y-1 rounded-md border border-border/70 bg-secondary/40 p-2 text-[11px]">
-              {check?.version && (
+              {(check?.version || (status?.state === 'available' && status.version)) && (
                 <p className="text-muted-foreground">
-                  Available: <span className="font-semibold text-foreground">{check.version}</span>
+                  Available: <span className="font-semibold text-foreground">{check?.version ?? status?.version}</span>
                   {' · '}
-                  {check.packageType === 'delta' ? 'incremental package' : 'full package'}
+                  {(check?.packageType ?? status?.packageType) === 'delta' ? 'incremental package' : 'full package'}
                   {' · '}
-                  {fmtBytes(check.size)}
+                  {fmtBytes(check?.size ?? status?.totalBytes)}
                 </p>
               )}
               {status?.version && <p className="text-muted-foreground">Target: <span className="font-semibold text-foreground">{status.version}</span></p>}
