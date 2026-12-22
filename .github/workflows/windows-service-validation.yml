@@ -540,6 +540,39 @@ jobs:
           if ($info.baseVersion -ne 'ci-v1' -or $info.targetVersion -ne 'ci-v2' -or $info.size -lt 1 -or $info.reusedBlockBytes -lt 1) { throw 'Delta metadata is invalid or did not reuse unchanged blocks.' }
           Write-Host "Block-delta generation and reconstruction validated. Archive size: $($info.size) bytes; reused unchanged blocks: $($info.reusedBlockBytes)."
 
+          # The first release with schema-v2 block assembly must emit v1 for
+          # existing installations whose base payload predates the assembler.
+          $legacyOld = Join-Path $root 'legacy-old'
+          New-Item -ItemType Directory -Force $legacyOld | Out-Null
+          Copy-Item (Join-Path $old '*') $legacyOld -Recurse -Force
+          $legacyAssembler = Join-Path $legacyOld 'scripts/assemble-delta.ps1'
+          if (Test-Path -LiteralPath $legacyAssembler) { Remove-Item -LiteralPath $legacyAssembler -Force }
+          $legacyZip = Join-Path $root 'legacy-old.zip'
+          Compress-Archive -Path (Join-Path $legacyOld '*') -DestinationPath $legacyZip -CompressionLevel Optimal
+          $legacyDelta = Join-Path $root 'legacy-delta.zip'
+          $legacyInfo = Join-Path $root 'legacy-DELTA-INFO.json'
+          & pwsh -NoProfile -File scripts/create-delta-package.ps1 -CurrentDirectory $new -PreviousPayloadZip $legacyZip -BaseVersion 'legacy-v1' -TargetVersion 'legacy-v2' -OutputZip $legacyDelta -InfoPath $legacyInfo
+          if ($LASTEXITCODE -ne 0) { throw 'Backward-compatible schema-v1 delta generation failed.' }
+          $legacyVerify = Join-Path $root 'legacy-verify'
+          Expand-Archive -LiteralPath $legacyDelta -DestinationPath $legacyVerify -Force
+          $legacyManifest = Get-Content -LiteralPath (Join-Path $legacyVerify 'delta-manifest.json') -Raw | ConvertFrom-Json
+          if ($legacyManifest.schemaVersion -ne 1) { throw 'A base payload without the assembler did not receive schema-v1 delta.' }
+          if (-not (Test-Path -LiteralPath (Join-Path $legacyVerify 'delta-test.txt') -PathType Leaf)) { throw 'Schema-v1 delta did not store changed files at their original paths.' }
+          $legacyAssembled = Join-Path $root 'legacy-assembled'
+          New-Item -ItemType Directory -Force $legacyAssembled | Out-Null
+          & pwsh -NoProfile -File scripts/assemble-delta.ps1 -BaseDirectory $legacyOld -ExpandedDirectory $legacyVerify -DestinationDirectory $legacyAssembled -ManifestPath (Join-Path $legacyVerify 'delta-manifest.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Schema-v1 compatibility assembly failed.' }
+          if (Test-Path -LiteralPath (Join-Path $legacyAssembled 'obsolete-test.txt')) { throw 'Schema-v1 assembly did not delete the obsolete file.' }
+          foreach ($expected in @(Get-ChildItem -LiteralPath $new -File -Recurse)) {
+            $relative = $expected.FullName.Substring($new.Length).TrimStart('\','/')
+            $actual = Join-Path $legacyAssembled $relative
+            if (-not (Test-Path -LiteralPath $actual -PathType Leaf)) { throw "Schema-v1 assembly is missing $relative" }
+            if ((Get-FileHash -LiteralPath $expected.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+              throw "Schema-v1 assembly content differs for $relative"
+            }
+          }
+          Write-Host 'Backward-compatible schema-v1 delta generation and assembly validated.'
+
       - name: Publish channel release
         if: success() && github.event_name == 'push' && steps.version.outputs.channel != 'validate'
         shell: pwsh
