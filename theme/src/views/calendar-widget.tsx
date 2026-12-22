@@ -1,0 +1,256 @@
+import { useEffect, useMemo, useState } from 'react';
+import { IconBell, IconCalendarEvent, IconChevronLeft, IconChevronRight, IconClock, IconPlus, IconTrash } from '@tabler/icons-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { api, type CalendarEvent } from '@/lib/api';
+import holidayData from '@/data/iran-holidays.json';
+
+type Holiday = { date: string; title: string; year: number; source: string };
+const holidays = holidayData as Holiday[];
+const TEHRAN = 'Asia/Tehran';
+const jalaliFormatter = new Intl.DateTimeFormat('en-US-u-ca-persian-nu-latn', { timeZone: TEHRAN, year: 'numeric', month: 'numeric', day: 'numeric' });
+const gregorianFormatter = new Intl.DateTimeFormat('en-US-u-ca-gregory-nu-latn', { timeZone: TEHRAN, year: 'numeric', month: '2-digit', day: '2-digit' });
+const faNumber = new Intl.NumberFormat('fa-IR');
+const faMonth = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: TEHRAN, month: 'long', year: 'numeric' });
+const faFullDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: TEHRAN, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const faClock = new Intl.DateTimeFormat('fa-IR', { timeZone: TEHRAN, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+function parts(formatter: Intl.DateTimeFormat, date: Date) {
+  return Object.fromEntries(formatter.formatToParts(date).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]));
+}
+function jalaliKey(date: Date) {
+  const p = parts(jalaliFormatter, date);
+  return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
+}
+function normalizeTehranDate(date: Date) {
+  const p = parts(gregorianFormatter, date);
+  return new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), 12));
+}
+function addDays(date: Date, amount: number) { return new Date(date.getTime() + amount * 86_400_000); }
+function monthStart(anchor: Date) {
+  const normalized = normalizeTehranDate(anchor);
+  for (let offset = 0; offset < 35; offset += 1) {
+    const candidate = addDays(normalized, -offset);
+    if (Number(parts(jalaliFormatter, candidate).day) === 1) return candidate;
+  }
+  return normalized;
+}
+function gregorianKey(date: Date) {
+  const p = parts(gregorianFormatter, date);
+  return p.year + '-' + p.month + '-' + p.day;
+}
+function tehranTimestamp(date: Date, time: string) {
+  const [year, month, day] = gregorianKey(date).split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  return new Date(Date.UTC(year, month - 1, day, hour, minute) - 210 * 60_000).toISOString();
+}
+function eventTime(event: CalendarEvent) { return faClock.format(new Date(event.startsAtUtc)); }
+function isAllDay(event: CalendarEvent) { return event.isAllDay === true || event.isAllDay === 1; }
+
+export function CalendarWidget() {
+  const [now, setNow] = useState(() => new Date());
+  const [visibleMonth, setVisibleMonth] = useState(() => monthStart(new Date()));
+  const [selectedDate, setSelectedDate] = useState(() => normalizeTehranDate(new Date()));
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [time, setTime] = useState('');
+  const [reminder, setReminder] = useState('0');
+  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported',
+  );
+
+  const loadEvents = async () => {
+    try { setEvents(await api.calendar.events()); setError(''); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Calendar events could not be loaded.'); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => {
+    const clock = window.setInterval(() => setNow(new Date()), 1000);
+    void loadEvents();
+    const refresh = window.setInterval(() => void loadEvents(), 30_000);
+    return () => { window.clearInterval(clock); window.clearInterval(refresh); };
+  }, []);
+
+  const todayKey = jalaliKey(now);
+  const selectedKey = jalaliKey(selectedDate);
+  const currentParts = parts(jalaliFormatter, visibleMonth);
+  const monthTitle = faMonth.format(visibleMonth);
+  const cells = useMemo(() => {
+    const firstDayOffset = (monthStart(visibleMonth).getUTCDay() + 1) % 7;
+    const firstCell = addDays(monthStart(visibleMonth), -firstDayOffset);
+    return Array.from({ length: 42 }, (_, index) => addDays(firstCell, index));
+  }, [visibleMonth]);
+
+  const eventsByDate = useMemo(() => {
+    const grouped = new Map<string, CalendarEvent[]>();
+    for (const event of events) grouped.set(event.jalaliDate, [...(grouped.get(event.jalaliDate) ?? []), event]);
+    return grouped;
+  }, [events]);
+  const holidayByDate = useMemo(() => {
+    const grouped = new Map<string, string[]>();
+    for (const holiday of holidays) grouped.set(holiday.date, [...(grouped.get(holiday.date) ?? []), holiday.title]);
+    return grouped;
+  }, []);
+  const selectedEvents = eventsByDate.get(selectedKey) ?? [];
+  const selectedHolidays = holidayByDate.get(selectedKey) ?? [];
+
+  const moveMonth = (direction: -1 | 1) => setVisibleMonth(monthStart(addDays(visibleMonth, direction === 1 ? 40 : -1)));
+  const openNewEvent = () => {
+    setTitle(''); setDescription(''); setTime(''); setReminder('0'); setDialogOpen(true);
+  };
+  const enableNotifications = async () => {
+    if (!('Notification' in window)) { setPermission('unsupported'); return; }
+    setPermission(await Notification.requestPermission());
+  };
+  const saveEvent = async () => {
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    try {
+      const allDay = !time;
+      const saved = await api.calendar.createEvent({
+        title: title.trim(), description: description.trim(), jalaliDate: selectedKey,
+        startsAtUtc: tehranTimestamp(selectedDate, time || '09:00'),
+        isAllDay: allDay, reminderMinutes: Number(reminder),
+      });
+      setEvents((current) => [...current, saved].sort((a, b) => a.startsAtUtc.localeCompare(b.startsAtUtc)));
+      setDialogOpen(false);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'The event could not be saved.'); }
+    finally { setSaving(false); }
+  };
+  const deleteEvent = async (id: string) => {
+    try { await api.calendar.deleteEvent(id); setEvents((current) => current.filter((event) => event.id !== id)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'The event could not be deleted.'); }
+  };
+
+  return (
+    <>
+      <Card className="dashboard-panel">
+        <CardHeader className="dashboard-panel-header">
+          <div className="min-w-0">
+            <CardTitle className="flex items-center gap-1.5"><IconCalendarEvent className="size-4 text-primary" /> Persian calendar</CardTitle>
+            <CardDescription>Iranian dates, official holidays and your events</CardDescription>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {permission !== 'granted' && permission !== 'unsupported' && (
+              <Button variant="outline" size="xs" onClick={() => void enableNotifications()} title="Enable browser notifications"><IconBell className="size-3.5" /> Enable alerts</Button>
+            )}
+            <Button size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add event</Button>
+          </div>
+        </CardHeader>
+        <CardContent className="grid gap-4 pt-2 xl:grid-cols-[minmax(0,1.25fr)_minmax(250px,0.75fr)]">
+          <div className="min-w-0">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div><p className="text-sm font-semibold">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
+              <div className="flex items-center gap-1">
+                <Button size="icon" variant="outline" onClick={() => { setVisibleMonth(monthStart(new Date())); setSelectedDate(normalizeTehranDate(new Date())); }} title="Today"><IconClock className="size-4" /></Button>
+                <Button size="icon" variant="outline" onClick={() => moveMonth(-1)} aria-label="Previous month"><IconChevronLeft className="size-4" /></Button>
+                <Button size="icon" variant="outline" onClick={() => moveMonth(1)} aria-label="Next month"><IconChevronRight className="size-4" /></Button>
+              </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center">
+              {['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'].map((day, index) => <div key={day} className={'py-1 text-[10px] font-semibold ' + (index === 6 ? 'text-destructive' : 'text-muted-foreground')}>{day}</div>)}
+              {cells.map((date) => {
+                const key = jalaliKey(date);
+                const p = parts(jalaliFormatter, date);
+                const inMonth = Number(p.year) === Number(currentParts.year) && Number(p.month) === Number(currentParts.month);
+                const isToday = key === todayKey;
+                const isSelected = key === selectedKey;
+                const names = holidayByDate.get(key) ?? [];
+                const isFriday = date.getUTCDay() === 5;
+                const hasEvents = (eventsByDate.get(key)?.length ?? 0) > 0;
+                const classes = [
+                  'relative flex min-h-[42px] flex-col items-center justify-center rounded-md border text-xs transition-colors',
+                  !inMonth ? 'border-transparent text-muted-foreground/35' : 'border-border/50',
+                  isFriday || names.length ? 'text-destructive' : '',
+                  isSelected ? 'border-primary bg-primary/10 font-bold ring-1 ring-primary/40' : 'hover:border-primary/40 hover:bg-accent',
+                  isToday && !isSelected ? 'bg-primary/5 font-bold' : '',
+                ].join(' ');
+                return (
+                  <button key={key} type="button" onClick={() => setSelectedDate(date)}
+                    title={[...names, ...(hasEvents ? ['Has events'] : [])].join(' · ')}
+                    aria-label={key + (names.length ? ', ' + names.join(', ') : '')} className={classes}>
+                    <span>{faNumber.format(Number(p.day))}</span>
+                    <span className="mt-0.5 flex h-1.5 items-center gap-0.5">
+                      {(names.length > 0 || isFriday) && <span className="size-1 rounded-full bg-destructive" />}
+                      {hasEvents && <span className="size-1 rounded-full bg-primary" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+              <span className="flex items-center gap-1"><i className="size-1.5 rounded-full bg-destructive" /> Holiday / Friday</span>
+              <span className="flex items-center gap-1"><i className="size-1.5 rounded-full bg-primary" /> Event</span>
+              <span className="flex items-center gap-1"><i className="size-2 rounded-sm border border-primary" /> Today / selected</span>
+            </div>
+            <p className="mt-2 text-[9px] text-muted-foreground">Holiday data: 1405 University of Tehran calendar dataset; 1406 community dataset. Confirm annual updates before relying on religious holiday dates.</p>
+          </div>
+          <div className="flex min-w-0 flex-col rounded-lg border border-border/70 bg-secondary/20 p-3">
+            <div className="mb-3">
+              <p className="text-xs font-semibold">{faFullDate.format(selectedDate)}</p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {selectedKey === todayKey && <Badge variant="success">Today</Badge>}
+                {selectedHolidays.map((holiday) => <Badge key={holiday} variant="warning">{holiday}</Badge>)}
+              </div>
+            </div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Events</span>
+              <Button variant="ghost" size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add</Button>
+            </div>
+            <div className="min-h-[150px] flex-1 space-y-2">
+              {loading ? <p className="text-xs text-muted-foreground">Loading events…</p>
+                : selectedEvents.length ? selectedEvents.map((event) => (
+                  <div key={event.id} className="group flex items-start gap-2 rounded-md border border-border/70 bg-card p-2">
+                    <span className="mt-0.5 size-1.5 shrink-0 rounded-full bg-primary" />
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-xs font-semibold">{event.title}</p>
+                      <p className="mt-0.5 text-[10px] text-muted-foreground">{isAllDay(event) ? 'All day' : eventTime(event)} · reminder {event.reminderMinutes ? String(event.reminderMinutes) + ' min before' : 'at event time'}</p>
+                      {event.description && <p className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground">{event.description}</p>}
+                    </div>
+                    <button type="button" onClick={() => void deleteEvent(event.id)} className="rounded p-1 text-muted-foreground opacity-70 hover:bg-destructive/10 hover:text-destructive" aria-label={'Delete ' + event.title}><IconTrash className="size-3.5" /></button>
+                  </div>
+                )) : <p className="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">No events for this day.</p>}
+            </div>
+            {error && <p className="mt-2 text-[10px] text-destructive" role="alert">{error}</p>}
+            <p className="mt-3 text-[9px] text-muted-foreground">{permission === 'granted' ? 'Browser notifications are enabled.' : permission === 'denied' ? 'Browser notifications are blocked in browser settings; in-app reminders remain available.' : permission === 'unsupported' ? 'This browser does not support notifications.' : 'Enable browser notifications to receive desktop alerts while this app is open.'}</p>
+          </div>
+        </CardContent>
+      </Card>
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Add calendar event</DialogTitle><DialogDescription>{faFullDate.format(selectedDate)} · Asia/Tehran</DialogDescription></DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1 text-xs font-medium">Title
+              <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder="e.g. Branch maintenance" autoFocus />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">Description
+              <Textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="Optional details" />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">Time (leave empty for all-day event)
+              <Input type="time" value={time} onChange={(event) => setTime(event.target.value)} />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">Reminder
+              <select value={reminder} onChange={(event) => setReminder(event.target.value)} className="h-9 w-full rounded-md border border-border bg-input px-3 text-sm text-foreground">
+                <option value="0">At event time</option><option value="5">5 minutes before</option><option value="10">10 minutes before</option><option value="15">15 minutes before</option><option value="30">30 minutes before</option><option value="60">1 hour before</option>
+              </select>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+              <Button onClick={() => void saveEvent()} disabled={!title.trim() || saving}>{saving ? 'Saving…' : 'Save event'}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
