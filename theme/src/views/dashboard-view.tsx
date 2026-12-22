@@ -42,8 +42,8 @@ function AnalogClock({ now }: { now: Date }) {
       <CardContent className="flex flex-col items-center gap-3 pb-4">
         <div className="analog-clock relative aspect-square w-[min(100%,13rem)] rounded-full border border-primary/30 bg-gradient-to-br from-card to-secondary/70 shadow-inner">
           {Array.from({ length: 12 }, (_, index) => (
-            <span key={index} className="absolute left-1/2 top-1/2 h-[44%] w-px origin-center bg-border/80"
-              style={{ transform: `translate(-50%, -50%) rotate(${index * 30}deg) translateY(-50%)` }} />
+            <span key={index} className="absolute left-1/2 top-1/2 h-1 w-px rounded-full bg-muted-foreground/70"
+              style={{ transform: `translate(-50%, -50%) rotate(${index * 30}deg) translateY(-5.5rem)` }} />
           ))}
           <span className="absolute inset-[13%] rounded-full border border-border/60" />
           <span className="absolute bottom-1/2 left-1/2 h-[25%] w-[4px] rounded-full bg-foreground"
