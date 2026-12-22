@@ -2,7 +2,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$SourceDirectory,
     [Parameter(Mandatory = $true)][string]$ReleaseVersion,
-    [string]$InstallRoot = (Join-Path $env:ProgramFiles 'HyperFamily\Infrastructure')
+    [string]$InstallRoot = (Join-Path $env:ProgramFiles 'HyperFamily\Infrastructure'),
+    [string]$StatusPath = '',
+    [string]$UpdateLogPath = '',
+    [ValidateSet('full','delta')][string]$PackageType = 'full',
+    [string]$BaseVersion = '',
+    [string]$ScheduledTaskName = ''
 )
 $ErrorActionPreference = 'Stop'
 $serviceName = 'HyperFamilyInfrastructure'
@@ -22,6 +27,49 @@ foreach ($requiredSource in @('launcher\HyperFamily.Launcher.exe','scripts\insta
     }
 }
 $rootPath = [IO.Path]::GetFullPath($InstallRoot)
+function Write-InstallProgress {
+    param(
+        [Parameter(Mandatory = $true)][int]$Percent,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+    if (-not $StatusPath) { return }
+    try {
+        $previous = $null
+        if (Test-Path -LiteralPath $StatusPath -PathType Leaf) {
+            try { $previous = Get-Content -LiteralPath $StatusPath -Raw | ConvertFrom-Json } catch { }
+        }
+        $channel = if ($previous -and $previous.channel) { [string]$previous.channel } else { 'develop' }
+        $helperStartedAt = if ($previous -and $previous.helperStartedAt) { [string]$previous.helperStartedAt } else { $null }
+        $helperExecutable = $null
+        try { $helperExecutable = (Get-Process -Id $PID -ErrorAction Stop).Path } catch { }
+        $record = [ordered]@{
+            state = 'installing'
+            channel = $channel
+            version = $ReleaseVersion
+            packageType = $PackageType
+            baseVersion = $BaseVersion
+            phase = $Phase
+            percent = [Math]::Min(94, [Math]::Max(55, $Percent))
+            helperPid = $PID
+            helperStartedAt = $helperStartedAt
+            helperExecutable = $helperExecutable
+            helperLogPath = $UpdateLogPath
+            scheduledTaskName = $ScheduledTaskName
+            message = $Message
+            updatedAt = [DateTime]::UtcNow.ToString('o')
+        }
+        $temporary = $StatusPath + '.tmp'
+        [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $temporary -Destination $StatusPath -Force
+        if ($UpdateLogPath) {
+            $entry = [ordered]@{ timestamp=[DateTime]::UtcNow.ToString('o'); event='install-progress'; version=$ReleaseVersion; phase=$Phase; percent=$record.percent; message=$Message }
+            [IO.File]::AppendAllText($UpdateLogPath, (($entry | ConvertTo-Json -Compress) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+        }
+    } catch {
+        # Progress reporting is diagnostic only and must never abort installation.
+    }
+}
 $sourcePrefix = $sourcePath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $rootPrefix = $rootPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 if ($sourcePath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -or
@@ -58,14 +106,17 @@ $releasePath = Join-Path $releasesPath $ReleaseVersion
 $requiredFiles = @('HyperFamily.Service.exe','runtime\node.exe','backend-dist\main.js','wwwroot\index.html','backend\db\migrations\0001_core.sql','launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1','scripts\assemble-delta.ps1')
 if (Test-Path -LiteralPath $releasePath -PathType Container) {
     # Re-running with the same version is safe only when every file is byte-identical.
-    # This permits repair/restart without mutating an immutable release.
+    # Keep the operator informed while verifying an existing immutable candidate.
+    Write-InstallProgress -Percent 60 -Phase 'verifying-release' -Message 'Verifying the existing immutable release.'
     $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePath -File -Recurse | Sort-Object FullName)
     $existingFiles = @(Get-ChildItem -LiteralPath $releasePath -File -Recurse | Sort-Object FullName)
     if ($sourceFiles.Count -ne $existingFiles.Count) {
         throw "Release '$ReleaseVersion' already exists with different contents; immutable releases cannot be overwritten."
     }
+    $verifiedFiles = 0
+    $lastProgress = 59
     foreach ($sourceFile in $sourceFiles) {
-        $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart('\','/')
+        $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
         $existingFile = Join-Path $releasePath $relativePath
         if (-not (Test-Path -LiteralPath $existingFile -PathType Leaf)) {
             throw "Release '$ReleaseVersion' is immutable and differs from the supplied payload at '$relativePath'."
@@ -75,12 +126,19 @@ if (Test-Path -LiteralPath $releasePath -PathType Container) {
         if ($sourceHash -ne $existingHash) {
             throw "Release '$ReleaseVersion' is immutable and differs from the supplied payload at '$relativePath'."
         }
+        $verifiedFiles += 1
+        $percent = if ($sourceFiles.Count -gt 0) { 60 + [Math]::Floor(18 * ($verifiedFiles / $sourceFiles.Count)) } else { 78 }
+        if ($percent -gt $lastProgress) {
+            $lastProgress = [int]$percent
+            Write-InstallProgress -Percent $lastProgress -Phase 'verifying-release' -Message ("Verified {0} of {1} immutable release files." -f $verifiedFiles, $sourceFiles.Count)
+        }
     }
     foreach ($relativePath in $requiredFiles) {
         if (-not (Test-Path -LiteralPath (Join-Path $releasePath $relativePath) -PathType Leaf)) {
             throw "Existing release is incomplete; required file is missing: $relativePath"
         }
     }
+    Write-InstallProgress -Percent 78 -Phase 'verifying-release' -Message 'The existing immutable release passed verification.'
     Write-Host "Verified byte-identical immutable release '$ReleaseVersion'; reusing it."
 }
 else {
@@ -96,20 +154,48 @@ else {
     $stagingPath = Join-Path $releasesPath ('.staging-' + $ReleaseVersion + '-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stagingPath | Out-Null
     try {
-        # A copy can fail on a transient file lock (antivirus, indexing). It is
-        # retried before the candidate is rejected, because the operator cannot
-        # tell a locked file from a corrupt package.
-        foreach ($copyAttempt in 1..3) {
-            try {
-                Copy-Item -Path (Join-Path $sourcePath '*') -Destination $stagingPath -Recurse -Force -ErrorAction Stop
-                break
+        Write-InstallProgress -Percent 60 -Phase 'staging' -Message 'Preparing the new immutable release directory.'
+        $sourceDirectories = @(Get-ChildItem -LiteralPath $sourcePath -Directory -Recurse -ErrorAction Stop)
+        foreach ($sourceDirectory in $sourceDirectories) {
+            $relativeDirectory = $sourceDirectory.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
+            [IO.Directory]::CreateDirectory((Join-Path $stagingPath $relativeDirectory)) | Out-Null
+        }
+
+        $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePath -File -Recurse -ErrorAction Stop)
+        if ($sourceFiles.Count -eq 0) { throw 'The release payload contains no files.' }
+        $totalBytes = [long](($sourceFiles | Measure-Object -Property Length -Sum).Sum)
+        $copiedBytes = [long]0
+        $lastProgress = 59
+        $fileIndex = 0
+        foreach ($sourceFile in $sourceFiles) {
+            $fileIndex += 1
+            $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
+            $targetFile = Join-Path $stagingPath $relativePath
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($targetFile)) | Out-Null
+            $copyFailure = $null
+            for ($copyAttempt = 1; $copyAttempt -le 3; $copyAttempt++) {
+                try {
+                    [IO.File]::Copy($sourceFile.FullName, $targetFile, $true)
+                    $copyFailure = $null
+                    break
+                }
+                catch {
+                    $copyFailure = $_
+                    if ($copyAttempt -lt 3) {
+                        Write-Warning "Staging copy of '$relativePath' failed on attempt $copyAttempt ($($_.Exception.Message)); retrying in 2 seconds."
+                        Start-Sleep -Seconds 2
+                    }
+                }
             }
-            catch {
-                if ($copyAttempt -eq 3) { throw }
-                Write-Warning "Staging copy attempt $copyAttempt failed ($($_.Exception.Message)); retrying in 3 seconds."
-                Start-Sleep -Seconds 3
+            if ($copyFailure) { throw $copyFailure.Exception }
+            $copiedBytes += [long]$sourceFile.Length
+            $percent = if ($totalBytes -gt 0) { 60 + [Math]::Floor(18 * ($copiedBytes / $totalBytes)) } else { 78 }
+            if ($percent -gt $lastProgress) {
+                $lastProgress = [int]$percent
+                Write-InstallProgress -Percent $lastProgress -Phase 'staging' -Message ("Copied {0} of {1} release files." -f $fileIndex, $sourceFiles.Count)
             }
         }
+        Write-InstallProgress -Percent 78 -Phase 'staging' -Message 'The release files have been copied and are ready for validation.'
         foreach ($relativePath in $requiredFiles) {
             $candidate = Join-Path $stagingPath $relativePath
             if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Candidate release is incomplete; required file is missing: $relativePath" }
@@ -117,6 +203,7 @@ else {
         # The immutable directory is promoted with a rename, so a partial copy is
         # never visible as an installed release.
         if (Test-Path -LiteralPath $releasePath) { throw "Release '$ReleaseVersion' appeared while it was being staged." }
+        Write-InstallProgress -Percent 80 -Phase 'promoting' -Message 'Promoting the validated staging directory to its immutable release path.'
         Move-Item -LiteralPath $stagingPath -Destination $releasePath
     }
     finally {
@@ -124,7 +211,9 @@ else {
     }
 }
 try {
+    Write-InstallProgress -Percent 84 -Phase 'activating' -Message 'Updating the Windows Service path and restarting the service.'
     & $installerPath -InstallDirectory $releasePath
+    Write-InstallProgress -Percent 91 -Phase 'service-ready' -Message 'The Windows Service and backend health check passed.'
     $manifestPath = Join-Path $rootPath 'active-release.json'
     $manifestTemp = Join-Path $rootPath ('.active-release-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
