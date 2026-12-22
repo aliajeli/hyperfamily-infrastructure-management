@@ -144,7 +144,7 @@ function Shell() {
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
-      <div className={cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[74px]' : 'lg:pl-[248px]')}>
+      <div className={cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[4.625rem]' : 'lg:pl-[15.5rem]')}>
         <Header
           page={pageTitle(route.page)}
           onOpenMobile={() => setMobileOpen(true)}

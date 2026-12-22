@@ -47,7 +47,7 @@ export function Sidebar({
         aria-label="Main navigation"
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200',
-          collapsed ? 'w-[74px]' : 'w-[248px]',
+          collapsed ? 'w-[4.625rem]' : 'w-[15.5rem]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}
       >

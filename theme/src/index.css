@@ -310,7 +310,7 @@
 
 
 /* Compact dashboard layout for short desktop viewports. */
-@media (min-width: 1024px) and (max-height: 820px) {
+@media (min-width: 1024px) and (min-height: 700px) {
   #root main.dashboard-page {
     padding: 0.875rem 1rem !important;
   }
@@ -435,4 +435,17 @@ button:disabled,
 }
 .dashboard-branch-card {
   min-height: 4.25rem;
+}
+
+
+/* Keep small fixed-pixel typography proportional to the desktop workspace scale. */
+@media (min-width: 1200px) and (min-height: 700px) {
+  :where([class~="text-[9px]"]) { font-size: 0.5625rem !important; }
+  :where([class~="text-[10px]"]) { font-size: 0.625rem !important; }
+  :where([class~="text-[11px]"]) { font-size: 0.6875rem !important; }
+  :where([class~="text-[12px]"]) { font-size: 0.75rem !important; }
+  :where([class~="text-[13px]"]) { font-size: 0.8125rem !important; }
+  :where([class~="text-[14px]"]) { font-size: 0.875rem !important; }
+  :where([class~="text-[18px]"]) { font-size: 1.125rem !important; }
+  :where([class~="size-[18px]"]) { width: 1.125rem !important; height: 1.125rem !important; }
 }
