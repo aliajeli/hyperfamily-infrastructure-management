@@ -39,10 +39,19 @@ function Write-InstallProgress {
         if (Test-Path -LiteralPath $StatusPath -PathType Leaf) {
             try { $previous = Get-Content -LiteralPath $StatusPath -Raw | ConvertFrom-Json } catch { }
         }
-        $channel = if ($previous -and $previous.channel) { [string]$previous.channel } else { 'develop' }
-        $helperStartedAt = if ($previous -and $previous.helperStartedAt) { [string]$previous.helperStartedAt } else { $null }
+        $channel = 'develop'
+        if ($null -ne $previous -and -not [string]::IsNullOrWhiteSpace([string]$previous.channel)) {
+            $channel = [string]$previous.channel
+        }
+        $helperStartedAt = $null
+        if ($null -ne $previous -and -not [string]::IsNullOrWhiteSpace([string]$previous.helperStartedAt)) {
+            $helperStartedAt = [string]$previous.helperStartedAt
+        }
         $helperExecutable = $null
-        try { $helperExecutable = (Get-Process -Id $PID -ErrorAction Stop).Path } catch { }
+        try {
+            $currentProcess = Get-Process -Id $PID -ErrorAction Stop
+            if ($null -ne $currentProcess) { $helperExecutable = [string]$currentProcess.Path }
+        } catch { }
         $record = [ordered]@{
             state = 'installing'
             channel = $channel
@@ -116,7 +125,10 @@ if (Test-Path -LiteralPath $releasePath -PathType Container) {
     $verifiedFiles = 0
     $lastProgress = 59
     foreach ($sourceFile in $sourceFiles) {
-        $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
+        $relativePath = [IO.Path]::GetRelativePath($sourcePath, $sourceFile.FullName)
+        if ([IO.Path]::IsPathRooted($relativePath) -or $relativePath -eq '..' -or $relativePath.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
+            throw "A release file resolved outside the source tree: $($sourceFile.FullName)"
+        }
         $existingFile = Join-Path $releasePath $relativePath
         if (-not (Test-Path -LiteralPath $existingFile -PathType Leaf)) {
             throw "Release '$ReleaseVersion' is immutable and differs from the supplied payload at '$relativePath'."
@@ -157,7 +169,13 @@ else {
         Write-InstallProgress -Percent 60 -Phase 'staging' -Message 'Preparing the new immutable release directory.'
         $sourceDirectories = @(Get-ChildItem -LiteralPath $sourcePath -Directory -Recurse -ErrorAction Stop)
         foreach ($sourceDirectory in $sourceDirectories) {
-            $relativeDirectory = $sourceDirectory.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
+            if ($null -eq $sourceDirectory -or [string]::IsNullOrWhiteSpace($sourceDirectory.FullName)) {
+                throw 'The release directory enumeration returned an empty path.'
+            }
+            $relativeDirectory = [IO.Path]::GetRelativePath($sourcePath, $sourceDirectory.FullName)
+            if ([IO.Path]::IsPathRooted($relativeDirectory) -or $relativeDirectory -eq '..' -or $relativeDirectory.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
+                throw "A release directory resolved outside the source tree: $($sourceDirectory.FullName)"
+            }
             [IO.Directory]::CreateDirectory((Join-Path $stagingPath $relativeDirectory)) | Out-Null
         }
 
@@ -169,7 +187,13 @@ else {
         $fileIndex = 0
         foreach ($sourceFile in $sourceFiles) {
             $fileIndex += 1
-            $relativePath = $sourceFile.FullName.Substring($sourcePath.Length).TrimStart([char]92, [char]47)
+            if ($null -eq $sourceFile -or [string]::IsNullOrWhiteSpace($sourceFile.FullName)) {
+                throw 'The release file enumeration returned an empty path.'
+            }
+            $relativePath = [IO.Path]::GetRelativePath($sourcePath, $sourceFile.FullName)
+            if ([IO.Path]::IsPathRooted($relativePath) -or $relativePath -eq '..' -or $relativePath.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
+                throw "A release file resolved outside the source tree: $($sourceFile.FullName)"
+            }
             $targetFile = Join-Path $stagingPath $relativePath
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($targetFile)) | Out-Null
             $copyFailure = $null
