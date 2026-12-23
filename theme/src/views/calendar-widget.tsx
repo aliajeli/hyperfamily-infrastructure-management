@@ -137,7 +137,7 @@ export function CalendarWidget() {
 
   return (
     <>
-      <Card className="dashboard-panel dashboard-calendar-card h-full">
+      <Card className="dashboard-panel dashboard-calendar-card">
         <CardHeader className="dashboard-panel-header">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-1.5"><IconCalendarEvent className="size-4 text-primary" /> Persian calendar</CardTitle>
@@ -150,7 +150,7 @@ export function CalendarWidget() {
             <Button size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add event</Button>
           </div>
         </CardHeader>
-        <CardContent className="dashboard-calendar-content grid min-h-0 flex-1 gap-2 overflow-hidden pt-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(220px,0.75fr)]">
+        <CardContent className="dashboard-calendar-content grid gap-3 pt-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(220px,0.75fr)]">
           <div className="min-w-0">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div><p className="text-sm font-semibold" lang="fa" dir="rtl">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
