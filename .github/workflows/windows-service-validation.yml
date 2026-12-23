@@ -201,9 +201,36 @@ jobs:
           $marker = Join-Path $dataDirectory 'ci-preservation-marker.txt'
           New-Item -ItemType Directory -Force $testRoot, $dataDirectory | Out-Null
           Set-Content -LiteralPath $marker -Value 'preserve-across-upgrade-and-uninstall'
+          # Reproduce the old installed apply-update.ps1 call: it invokes the
+          # new versioned installer with only SourceDirectory, ReleaseVersion and
+          # InstallRoot, so the installer must discover the update-status file itself.
+          $originalProgramData = $env:ProgramData
+          $testProgramData = Join-Path $env:RUNNER_TEMP 'hyperfamily-legacy-updater-data'
+          $env:ProgramData = $testProgramData
+          $updateDataDirectory = Join-Path $testProgramData 'HyperFamily\Infrastructure'
+          New-Item -ItemType Directory -Force $updateDataDirectory | Out-Null
+          $updateStatusPath = Join-Path $updateDataDirectory 'update-status.json'
+          $updateLogPath = Join-Path $updateDataDirectory 'updates\helper-ci-v1.log'
+          New-Item -ItemType Directory -Force (Split-Path -Parent $updateLogPath) | Out-Null
+          $legacyStatus = [ordered]@{
+            state='installing'; channel='develop'; version='ci-v1'; packageType='full';
+            baseVersion=''; phase='preparing-installer'; percent=55; helperPid=$PID;
+            helperStartedAt=[DateTime]::UtcNow.ToString('o'); helperLogPath=$updateLogPath;
+            scheduledTaskName='\\HyperFamily-Infrastructure-Update-ci-compat';
+            message='Installing from the legacy update helper.'; updatedAt=[DateTime]::UtcNow.ToString('o')
+          }
+          [IO.File]::WriteAllText($updateStatusPath, ($legacyStatus | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
           try {
             & $legacyPowerShell -NoProfile -ExecutionPolicy Bypass -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Initial v1 installation failed: $LASTEXITCODE" }
+            $legacyInstallStatus = Get-Content -LiteralPath $updateStatusPath -Raw | ConvertFrom-Json
+            if ($legacyInstallStatus.state -ne 'installing' -or $legacyInstallStatus.phase -ne 'service-ready' -or $legacyInstallStatus.percent -lt 91) {
+              throw "Legacy updater status discovery failed; expected service-ready at 91%, got $($legacyInstallStatus.phase) at $($legacyInstallStatus.percent)%."
+            }
+            if ($legacyInstallStatus.helperLogPath -ne $updateLogPath -or $legacyInstallStatus.scheduledTaskName -ne '\\HyperFamily-Infrastructure-Update-ci-compat') {
+              throw 'The installer did not preserve the helper log or scheduled task metadata from the legacy status file.'
+            }
+            Write-Host 'Legacy updater status discovery and installer progress reporting validated.'
             # Reinstall the same immutable version: byte-identical payload must be reused and service health restored.
             & $legacyPowerShell -NoProfile -ExecutionPolicy Bypass -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Idempotent v1 reinstallation failed: $LASTEXITCODE" }
@@ -307,6 +334,8 @@ jobs:
           }
 
           finally {
+            $env:ProgramData = $originalProgramData
+            if (Test-Path -LiteralPath $testProgramData) { Remove-Item -LiteralPath $testProgramData -Recurse -Force -ErrorAction SilentlyContinue }
             $service = Get-Service -Name 'HyperFamilyInfrastructure' -ErrorAction SilentlyContinue
             if ($service) {
               if ($service.Status -ne 'Stopped') {
