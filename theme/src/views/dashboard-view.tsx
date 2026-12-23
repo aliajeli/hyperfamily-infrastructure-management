@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { IconActivity, IconAlertTriangle, IconBuildingWarehouse, IconCircleCheck, IconRefresh } from '@tabler/icons-react';
+import { IconActivity, IconAlertTriangle, IconBuildingWarehouse, IconRefresh } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
