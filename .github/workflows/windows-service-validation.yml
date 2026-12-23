@@ -191,7 +191,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # The live updater launches Windows PowerShell 5.1, not PowerShell 7.
           # Exercise the installer with the same host used by Task Scheduler on clients.
-          $legacyPowerShell = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+          $legacyPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           if (-not (Test-Path -LiteralPath $legacyPowerShell -PathType Leaf)) { throw "Windows PowerShell host was not found: $legacyPowerShell" }
           $legacyVersion = & $legacyPowerShell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           Write-Host "Installer host: Windows PowerShell $legacyVersion"

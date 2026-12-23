@@ -49,6 +49,37 @@ foreach ($requiredSource in @('launcher\HyperFamily.Launcher.exe','scripts\insta
     }
 }
 $rootPath = [IO.Path]::GetFullPath($InstallRoot)
+
+# Use a .NET Framework-compatible relative-path routine: the live updater is
+# launched by Windows PowerShell 5.1 on client machines.
+function Get-RelativePathWithinRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseDirectory,
+        [Parameter(Mandatory = $true)][string]$TargetPath
+    )
+    if ([string]::IsNullOrWhiteSpace($BaseDirectory) -or [string]::IsNullOrWhiteSpace($TargetPath)) {
+        throw 'A source or target path was empty while resolving a release file.'
+    }
+    $baseFull = [IO.Path]::GetFullPath($BaseDirectory)
+    $targetFull = [IO.Path]::GetFullPath($TargetPath)
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $basePrefix = $baseFull.TrimEnd([char[]]@([char]92, [char]47))
+    if ([string]::IsNullOrEmpty($basePrefix)) {
+        $basePrefix = [IO.Path]::GetPathRoot($baseFull)
+    }
+    if (-not $basePrefix.EndsWith([string]$separator) -and -not $basePrefix.EndsWith([string][IO.Path]::AltDirectorySeparatorChar)) {
+        $basePrefix += $separator
+    }
+    if (-not $targetFull.StartsWith($basePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "A release file resolved outside its source tree: $targetFull"
+    }
+    $relative = $targetFull.Substring($basePrefix.Length)
+    if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or
+        ($relative.Split([char[]]@([char]92, [char]47)) -contains '..')) {
+        throw "A release file resolved to an invalid relative path: $targetFull"
+    }
+    return $relative
+}
 function Write-InstallProgress {
     param(
         [Parameter(Mandatory = $true)][int]$Percent,
@@ -148,7 +179,7 @@ if (Test-Path -LiteralPath $releasePath -PathType Container) {
     $verifiedFiles = 0
     $lastProgress = 59
     foreach ($sourceFile in $sourceFiles) {
-        $relativePath = [IO.Path]::GetRelativePath($sourcePath, $sourceFile.FullName)
+        $relativePath = Get-RelativePathWithinRoot -BaseDirectory $sourcePath -TargetPath $sourceFile.FullName
         if ([IO.Path]::IsPathRooted($relativePath) -or $relativePath -eq '..' -or $relativePath.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
             throw "A release file resolved outside the source tree: $($sourceFile.FullName)"
         }
@@ -206,7 +237,7 @@ else {
             if ($null -eq $sourceFile -or [string]::IsNullOrWhiteSpace($sourceFile.FullName)) {
                 throw 'The release file enumeration returned an empty path.'
             }
-            $relativePath = [IO.Path]::GetRelativePath($sourcePath, $sourceFile.FullName)
+            $relativePath = Get-RelativePathWithinRoot -BaseDirectory $sourcePath -TargetPath $sourceFile.FullName
             if ([IO.Path]::IsPathRooted($relativePath) -or $relativePath -eq '..' -or $relativePath.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
                 throw "A release file resolved outside the source tree: $($sourceFile.FullName)"
             }
