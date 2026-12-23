@@ -189,6 +189,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # The live updater launches Windows PowerShell 5.1, not PowerShell 7.
+          # Exercise the installer with the same host used by Task Scheduler on clients.
+          $legacyPowerShell = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+          if (-not (Test-Path -LiteralPath $legacyPowerShell -PathType Leaf)) { throw "Windows PowerShell host was not found: $legacyPowerShell" }
+          $legacyVersion = & $legacyPowerShell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          Write-Host "Installer host: Windows PowerShell $legacyVersion"
           $sourcePath = (Resolve-Path staging).Path
           $testRoot = Join-Path $env:RUNNER_TEMP 'hyperfamily-versioned-install-test'
           $dataDirectory = Join-Path $env:ProgramData 'HyperFamily\Infrastructure'
@@ -196,10 +202,10 @@ jobs:
           New-Item -ItemType Directory -Force $testRoot, $dataDirectory | Out-Null
           Set-Content -LiteralPath $marker -Value 'preserve-across-upgrade-and-uninstall'
           try {
-            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
+            & $legacyPowerShell -NoProfile -ExecutionPolicy Bypass -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Initial v1 installation failed: $LASTEXITCODE" }
             # Reinstall the same immutable version: byte-identical payload must be reused and service health restored.
-            & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
+            & $legacyPowerShell -NoProfile -ExecutionPolicy Bypass -File scripts/install-versioned-release.ps1 -SourceDirectory $sourcePath -ReleaseVersion 'ci-v1' -InstallRoot $testRoot
             if ($LASTEXITCODE -ne 0) { throw "Idempotent v1 reinstallation failed: $LASTEXITCODE" }
             $releaseDirectories = @(Get-ChildItem -LiteralPath (Join-Path $testRoot 'releases') -Directory | Where-Object { $_.Name -eq 'ci-v1' })
             if ($releaseDirectories.Count -ne 1) { throw 'Idempotent reinstallation created or removed an unexpected immutable release directory.' }
@@ -215,7 +221,7 @@ jobs:
             Set-Content -LiteralPath (Join-Path $brokenSource 'backend-dist\main.js') -Value 'this is deliberately invalid javascript !!!'
             $upgradeFailed = $false
             try {
-              & pwsh -NoProfile -File scripts/install-versioned-release.ps1 -SourceDirectory $brokenSource -ReleaseVersion 'ci-v2' -InstallRoot $testRoot
+              & $legacyPowerShell -NoProfile -ExecutionPolicy Bypass -File scripts/install-versioned-release.ps1 -SourceDirectory $brokenSource -ReleaseVersion 'ci-v2' -InstallRoot $testRoot
               if ($LASTEXITCODE -ne 0) { throw "v2 installer exited with code $LASTEXITCODE" }
             } catch {
               $upgradeFailed = $true
