@@ -289,6 +289,8 @@ export class UpdatesService implements OnModuleDestroy {
   /** Hourly automatic channel check; both handles are unref'd so tests and CLI use never hang. */
   private autoCheckStartup?: NodeJS.Timeout;
   private autoCheckInterval?: NodeJS.Timeout;
+  /** Publishes status changes written by the detached SYSTEM helper after this service restarts. */
+  private helperStatusPoller?: NodeJS.Timeout;
 
   constructor() {
     mkdirSync(this.updateRoot, { recursive: true });
@@ -296,13 +298,30 @@ export class UpdatesService implements OnModuleDestroy {
     this.state = recoverPersistedUpdate(persisted, this.isProcessRunning(persisted.helperPid));
     if (this.state.state !== persisted.state || this.state.message !== persisted.message) this.persistState();
     this.scheduleAutoCheck();
+    // The installer runs outside Node under Task Scheduler and writes this file directly.
+    // An older browser bundle has no polling fallback, so mirror those snapshots to SSE.
+    this.helperStatusPoller = setInterval(() => {
+      if (this.state.state !== 'installing') return;
+      const previousUpdatedAt = this.state.updatedAt;
+      try {
+        this.refreshPersistedState();
+        if (this.state.updatedAt !== previousUpdatedAt) {
+          this.updateEvents.next(this.publicSnapshot());
+        }
+      } catch {
+        // A transient file replacement must not take down the API or service.
+      }
+    }, 1_000);
+    this.helperStatusPoller.unref?.();
   }
 
   onModuleDestroy(): void {
     if (this.autoCheckStartup) clearTimeout(this.autoCheckStartup);
     if (this.autoCheckInterval) clearInterval(this.autoCheckInterval);
+    if (this.helperStatusPoller) clearInterval(this.helperStatusPoller);
     this.autoCheckStartup = undefined;
     this.autoCheckInterval = undefined;
+    this.helperStatusPoller = undefined;
   }
 
   /**

@@ -322,6 +322,57 @@ test('a cross-channel base still applies when the installed build matches it exa
   assert.equal(deltaBaseAccepts('0.8.1-develop.99', '0.8.1-develop.99'), true);
 });
 
+test('publishes helper-written install progress and completion to existing SSE clients', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'hyperfamily-helper-status-stream-'));
+  const previousPath = process.env.HYPERFAMILY_DATABASE_PATH;
+  const previousDisable = process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK;
+  process.env.HYPERFAMILY_DATABASE_PATH = join(directory, 'hyperfamily-web.sqlite');
+  process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK = '1';
+  const statusPath = join(directory, 'update-status.json');
+  const baseTime = Date.now();
+  const writeStatus = (state, phase, percent, offset) => writeFileSync(statusPath, JSON.stringify({
+    state, phase, percent, version: '9.9.9', helperPid: process.pid,
+    updatedAt: new Date(baseTime + offset).toISOString(),
+    message: phase,
+  }));
+  let service;
+  let subscription;
+  try {
+    writeStatus('installing', 'installing', 55, 0);
+    const { UpdatesService } = require('../backend-dist/updates/updates.service');
+    service = new UpdatesService();
+    const snapshots = [];
+    subscription = service.events().subscribe(({ data }) => snapshots.push(data));
+
+    writeStatus('installing', 'staging', 65, 2_000);
+    const progressDeadline = Date.now() + 4_000;
+    while (!snapshots.some(item => item.phase === 'staging' && item.percent === 65) && Date.now() < progressDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(snapshots.some(item => item.phase === 'staging' && item.percent === 65),
+      'an external helper progress write must be forwarded to the existing EventSource connection');
+
+    writeStatus('completed', 'completed', 100, 4_000);
+    const completionDeadline = Date.now() + 4_000;
+    while (!snapshots.some(item => item.state === 'completed') && Date.now() < completionDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(snapshots.some(item => item.state === 'completed'),
+      'the old page must receive completion after the new service has started');
+  } finally {
+    subscription?.unsubscribe();
+    service?.onModuleDestroy();
+    if (previousPath === undefined) delete process.env.HYPERFAMILY_DATABASE_PATH;
+    else process.env.HYPERFAMILY_DATABASE_PATH = previousPath;
+    if (previousDisable === undefined) delete process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK;
+    else process.env.HYPERFAMILY_DISABLE_UPDATE_CHECK = previousDisable;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('a finished installation is acknowledged once instead of trapping the page', () => {
   // The helper writes `completed`. Nothing cleared it, so every visit to the
   // Updates page saw a finished install, said "Installed - reloading" and reloaded

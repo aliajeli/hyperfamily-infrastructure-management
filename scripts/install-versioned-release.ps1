@@ -21,6 +21,28 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this script from an elevated PowerShell session.' }
 $sourcePath = (Resolve-Path -LiteralPath $SourceDirectory).Path
 if (-not (Test-Path -LiteralPath $sourcePath -PathType Container)) { throw "SourceDirectory is not a directory: $sourcePath" }
+
+# Backward compatibility: older installed helpers invoke this new installer without
+# forwarding the status/log arguments. Reuse the in-flight status written by the
+# old helper so its progress and final result remain visible to the operator.
+$statusCandidate = $StatusPath
+if (-not $statusCandidate -and $env:ProgramData) {
+    $statusCandidate = Join-Path $env:ProgramData 'HyperFamily\Infrastructure\update-status.json'
+}
+if ($statusCandidate -and (Test-Path -LiteralPath $statusCandidate -PathType Leaf)) {
+    try {
+        $previousInstallStatus = Get-Content -LiteralPath $statusCandidate -Raw | ConvertFrom-Json
+        if ($previousInstallStatus.state -eq 'installing' -and [string]$previousInstallStatus.version -eq $ReleaseVersion) {
+            if (-not $StatusPath) { $StatusPath = $statusCandidate }
+            if (-not $UpdateLogPath -and $previousInstallStatus.helperLogPath) { $UpdateLogPath = [string]$previousInstallStatus.helperLogPath }
+            if (-not $ScheduledTaskName -and $previousInstallStatus.scheduledTaskName) { $ScheduledTaskName = [string]$previousInstallStatus.scheduledTaskName }
+            if ($previousInstallStatus.packageType -in @('full','delta')) { $PackageType = [string]$previousInstallStatus.packageType }
+            if (-not $BaseVersion -and $previousInstallStatus.baseVersion) { $BaseVersion = [string]$previousInstallStatus.baseVersion }
+        }
+    } catch {
+        # Status discovery is compatibility-only; the actual installation remains authoritative.
+    }
+}
 foreach ($requiredSource in @('launcher\HyperFamily.Launcher.exe','scripts\install-launcher-protocol.ps1')) {
     if (-not (Test-Path -LiteralPath (Join-Path $sourcePath $requiredSource) -PathType Leaf)) {
         throw "Source payload is missing the native launcher component: $requiredSource"
@@ -79,6 +101,7 @@ function Write-InstallProgress {
         # Progress reporting is diagnostic only and must never abort installation.
     }
 }
+Write-InstallProgress -Percent 56 -Phase 'preparing-launcher-permissions' -Message 'Preparing secure Native Launcher permissions.'
 $sourcePrefix = $sourcePath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $rootPrefix = $rootPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 if ($sourcePath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -or
