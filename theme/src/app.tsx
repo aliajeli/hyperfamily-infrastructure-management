@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
-import { IconAlertTriangle } from '@tabler/icons-react';
+import { IconAlertTriangle, IconMenu2 } from '@tabler/icons-react';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Sidebar } from '@/components/layout/sidebar';
-import { Header } from '@/components/layout/header';
 import { ConsoleProvider } from '@/state/console-provider';
 import { TerminalProvider } from '@/state/terminal-provider';
 import { useConsole } from '@/state/use-console';
@@ -136,7 +135,7 @@ function Shell() {
       case 'Diagnostics': return <DiagnosticsView />;
       case 'Reports': return <ReportsView />;
       case 'Notifications': return <NotificationsView />;
-      case 'Settings': return <SettingsView showSidebarLabels={showSidebarLabels} onSidebarLabelsChange={updateSidebarLabels} />;
+      case 'Settings': return <SettingsView showSidebarLabels={showSidebarLabels} onSidebarLabelsChange={updateSidebarLabels} theme={theme} onThemeChange={setTheme} />;
       case 'SwitchManager': return <SwitchManagerView />;
       case 'SwitchDetails': return <SwitchDetailsView deviceId={route.deviceId} tab={route.tab} />;
       case 'Terminal': return <TerminalView />;
@@ -154,17 +153,19 @@ function Shell() {
         showLabels={showSidebarLabels}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
+        user={console.user}
+        onSignOut={console.signOut}
       />
-      <div className="flex min-h-screen flex-col transition-[padding] duration-200 lg:pl-[15.5rem]">
-        <Header
-          page={pageTitle(route.page)}
-          onOpenMobile={() => setMobileOpen(true)}
-          theme={theme}
-          onThemeChange={setTheme}
-          user={console.user}
-          onSignOut={console.signOut}
-        />
-        <main data-page={route.page} className={cn('min-w-0 flex-1 overflow-x-clip p-4 lg:p-6', route.page === 'Dashboard' && 'dashboard-page')}>
+      <div className="min-h-screen transition-[padding] duration-200 lg:pl-[15.5rem]">
+        <button
+          type="button"
+          className="fixed left-3 top-3 z-30 grid size-9 place-items-center rounded-xl border border-border bg-card/95 text-foreground shadow-lg backdrop-blur lg:hidden"
+          onClick={() => setMobileOpen(true)}
+          aria-label="Open navigation"
+        >
+          <IconMenu2 className="size-5" />
+        </button>
+        <main data-page={route.page} className={cn('min-w-0 min-h-screen overflow-x-clip p-4 pt-14 lg:p-6', route.page === 'Dashboard' && 'dashboard-page')}>
           {console.error && (
             <div className="mb-3 flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
               <IconAlertTriangle className="size-4 shrink-0" /> {console.error}

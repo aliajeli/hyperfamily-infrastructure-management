@@ -23,6 +23,15 @@ import { AgentsSettings } from '@/views/settings/agents';
 import { DeviceAccessSettings } from '@/views/settings/device-access';
 import { Switch } from '@/components/ui/switch';
 
+type Theme =
+  | 'hyperfamily-dark'
+  | 'hyperfamily-light'
+  | 'midnight-blue'
+  | 'graphite'
+  | 'ocean'
+  | 'emerald'
+  | 'sandstone';
+
 const fmtBytes = (value: number) =>
   value >= 1073741824 ? `${(value / 1073741824).toFixed(2)} GB` : value >= 1048576 ? `${(value / 1048576).toFixed(1)} MB` : `${Math.round(value / 1024)} KB`;
 
@@ -30,7 +39,12 @@ const fmtBytes = (value: number) =>
  * Settings is split into sub-pages: monitoring policy, camera accounts,
  * software updates, backups and service runtime.
  */
-export function SettingsView({ showSidebarLabels, onSidebarLabelsChange }: { showSidebarLabels: boolean; onSidebarLabelsChange: (show: boolean) => void }) {
+export function SettingsView({ showSidebarLabels, onSidebarLabelsChange, theme, onThemeChange }: {
+  showSidebarLabels: boolean;
+  onSidebarLabelsChange: (show: boolean) => void;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
+}) {
   const { notify, route } = useConsole();
   const [tab, setTab] = useState(() => route.page === 'Settings' ? route.tab ?? 'monitoring' : 'monitoring');
 
@@ -108,6 +122,33 @@ export function SettingsView({ showSidebarLabels, onSidebarLabelsChange }: { sho
                 </div>
                 <Switch id="sidebar-button-labels" checked={showSidebarLabels} onCheckedChange={onSidebarLabelsChange} aria-label="Show sidebar button labels" />
               </div>
+            </CardContent>
+          </Card>
+          <Card className="mt-3">
+            <CardHeader>
+              <div>
+                <CardTitle>Application theme</CardTitle>
+                <CardDescription>Choose the colour palette used across the entire console.</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-3">
+              <label className="flex max-w-md flex-col gap-1.5 text-xs font-medium">
+                Theme
+                <select
+                  value={theme}
+                  onChange={(event) => onThemeChange(event.target.value as Theme)}
+                  aria-label="Application theme"
+                  className="h-10 rounded-md border border-border bg-input px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="hyperfamily-dark">HyperFamily Dark</option>
+                  <option value="hyperfamily-light">HyperFamily Light</option>
+                  <option value="midnight-blue">Midnight Blue</option>
+                  <option value="graphite">Graphite</option>
+                  <option value="ocean">Ocean</option>
+                  <option value="emerald">Emerald</option>
+                  <option value="sandstone">Sandstone</option>
+                </select>
+              </label>
             </CardContent>
           </Card>
         </TabsContent>

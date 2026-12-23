@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { IconBell, IconCalendarEvent, IconChevronLeft, IconChevronRight, IconClock, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconArrowsLeftRight, IconBell, IconCalendarEvent, IconChevronLeft, IconChevronRight, IconClock, IconPlus, IconTrash } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,6 +16,8 @@ const gregorianFormatter = new Intl.DateTimeFormat('en-US-u-ca-gregory-nu-latn',
 const faNumber = new Intl.NumberFormat('fa-IR');
 const faMonth = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: TEHRAN, month: 'long', year: 'numeric' });
 const faFullDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: TEHRAN, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const gregorianFullDate = new Intl.DateTimeFormat('en-US-u-ca-gregory', { timeZone: TEHRAN, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const gregorianMonth = new Intl.DateTimeFormat('en-US-u-ca-gregory', { timeZone: TEHRAN, month: 'short', year: 'numeric' });
 const faClock = new Intl.DateTimeFormat('fa-IR', { timeZone: TEHRAN, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 function parts(formatter: Intl.DateTimeFormat, date: Date) {
@@ -42,6 +44,22 @@ function gregorianKey(date: Date) {
   const p = parts(gregorianFormatter, date);
   return p.year + '-' + p.month + '-' + p.day;
 }
+function jalaliToGregorianDate(year: number, month: number, day: number): Date | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) ||
+      year < 1200 || year > 1600 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const daysBeforeMonth = month <= 7 ? (month - 1) * 31 : 6 * 31 + (month - 7) * 30;
+  const approximate = new Date(Date.UTC(year + 621, 2, 20 + daysBeforeMonth + day - 1, 12));
+  for (let offset = -2; offset <= 2; offset += 1) {
+    const candidate = addDays(approximate, offset);
+    const p = parts(jalaliFormatter, candidate);
+    if (Number(p.year) === year && Number(p.month) === month && Number(p.day) === day) return candidate;
+  }
+  return null;
+}
+function latinDigits(value: string) {
+  return value.replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+}
 function tehranTimestamp(date: Date, time: string) {
   const [year, month, day] = gregorianKey(date).split('-').map(Number);
   const [hour, minute] = time.split(':').map(Number);
@@ -58,6 +76,11 @@ export function CalendarWidget() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [converterOpen, setConverterOpen] = useState(false);
+  const [conversionMode, setConversionMode] = useState<'jalali-to-gregorian' | 'gregorian-to-jalali'>('jalali-to-gregorian');
+  const [conversionInput, setConversionInput] = useState('');
+  const [conversionResult, setConversionResult] = useState('');
+  const [conversionError, setConversionError] = useState('');
   const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -89,6 +112,15 @@ export function CalendarWidget() {
     const firstCell = addDays(monthStart(visibleMonth), -firstDayOffset);
     return Array.from({ length: 42 }, (_, index) => addDays(firstCell, index));
   }, [visibleMonth]);
+  const activeMonthCells = cells.filter((date) => {
+    const p = parts(jalaliFormatter, date);
+    return Number(p.year) === Number(currentParts.year) && Number(p.month) === Number(currentParts.month);
+  });
+  const firstGregorianMonth = activeMonthCells[0] ? gregorianMonth.format(activeMonthCells[0]) : '';
+  const lastGregorianMonth = activeMonthCells.length ? gregorianMonth.format(activeMonthCells[activeMonthCells.length - 1]) : '';
+  const gregorianMonthTitle = firstGregorianMonth === lastGregorianMonth
+    ? firstGregorianMonth
+    : firstGregorianMonth + ' – ' + lastGregorianMonth;
 
   const eventsByDate = useMemo(() => {
     const grouped = new Map<string, CalendarEvent[]>();
@@ -134,6 +166,29 @@ export function CalendarWidget() {
     try { await api.calendar.deleteEvent(id); setEvents((current) => current.filter((event) => event.id !== id)); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'The event could not be deleted.'); }
   };
+  const convertDate = () => {
+    setConversionError('');
+    setConversionResult('');
+    const raw = latinDigits(conversionInput.trim());
+    if (conversionMode === 'jalali-to-gregorian') {
+      const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(raw);
+      if (!match) { setConversionError('Enter a Jalali date in YYYY/MM/DD format.'); return; }
+      const converted = jalaliToGregorianDate(Number(match[1]), Number(match[2]), Number(match[3]));
+      if (!converted) { setConversionError('The Jalali date is not valid.'); return; }
+      setConversionResult('Gregorian: ' + gregorianFullDate.format(converted) + ' · ' + gregorianKey(converted));
+      return;
+    }
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    if (!match) { setConversionError('Choose a valid Gregorian date.'); return; }
+    const converted = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
+    const actual = parts(gregorianFormatter, converted);
+    if (Number(actual.year) !== Number(match[1]) || Number(actual.month) !== Number(match[2]) || Number(actual.day) !== Number(match[3])) {
+      setConversionError('The Gregorian date is not valid.'); return;
+    }
+    const jalali = parts(jalaliFormatter, converted);
+    setConversionResult('Jalali: ' + faFullDate.format(converted) + ' · ' +
+      [jalali.year, String(jalali.month).padStart(2, '0'), String(jalali.day).padStart(2, '0')].join('/'));
+  };
 
   return (
     <>
@@ -141,19 +196,26 @@ export function CalendarWidget() {
         <CardHeader className="dashboard-panel-header">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-1.5"><IconCalendarEvent className="size-4 text-primary" /> Persian calendar</CardTitle>
-            <CardDescription>Iranian dates, official holidays and your events</CardDescription>
+            <CardDescription>Persian and Gregorian dates, official holidays and your events</CardDescription>
           </div>
           <div className="flex items-center gap-1.5">
             {permission === 'default' && (
               <Button variant="outline" size="xs" onClick={() => void enableNotifications()} title="Enable browser notifications"><IconBell className="size-3.5" /> Enable alerts</Button>
             )}
+            <Button size="xs" variant="outline" onClick={() => { setConversionInput(''); setConversionResult(''); setConversionError(''); setConverterOpen(true); }}>
+              <IconArrowsLeftRight className="size-3.5" /> Convert date
+            </Button>
             <Button size="xs" onClick={openNewEvent}><IconPlus className="size-3.5" /> Add event</Button>
           </div>
         </CardHeader>
         <CardContent className="dashboard-calendar-content grid gap-3 pt-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(220px,0.75fr)]">
           <div className="min-w-0">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div><p className="text-sm font-semibold" lang="fa" dir="rtl">{monthTitle}</p><p className="text-[10px] text-muted-foreground">Timezone: Asia/Tehran</p></div>
+              <div>
+                <p className="text-sm font-semibold" lang="fa" dir="rtl">{monthTitle}</p>
+                <p className="text-[10px] text-muted-foreground">Gregorian · {gregorianMonthTitle}</p>
+                <p className="text-[9px] text-muted-foreground">Timezone: Asia/Tehran</p>
+              </div>
               <div className="flex items-center gap-1">
                 <Button size="icon" variant="outline" onClick={() => { setVisibleMonth(monthStart(new Date())); setSelectedDate(normalizeTehranDate(new Date())); }} title="Today"><IconClock className="size-4" /></Button>
                 <Button size="icon" variant="outline" onClick={() => moveMonth(-1)} aria-label="Previous month"><IconChevronLeft className="size-4" /></Button>
@@ -182,7 +244,8 @@ export function CalendarWidget() {
                   <button key={key} type="button" onClick={() => setSelectedDate(date)}
                     title={[...names, ...(hasEvents ? ['Has events'] : [])].join(' · ')}
                     aria-label={key + (names.length ? ', ' + names.join(', ') : '')} className={classes}>
-                    <span lang="fa">{faNumber.format(Number(p.day))}</span>
+                    <span lang="fa" className="leading-none">{faNumber.format(Number(p.day))}</span>
+                    <span className="mt-0.5 text-[8px] leading-none text-muted-foreground/75">{Number(parts(gregorianFormatter, date).day)}</span>
                     <span className="mt-0.5 flex h-1.5 items-center gap-0.5">
                       {(names.length > 0 || isFriday) && <span className="size-1 rounded-full bg-destructive" />}
                       {hasEvents && <span className="size-1 rounded-full bg-primary" />}
@@ -201,6 +264,7 @@ export function CalendarWidget() {
           <div className="flex min-w-0 flex-col rounded-lg border border-border/70 bg-secondary/20 p-3">
             <div className="mb-3">
               <p className="text-xs font-semibold" lang="fa" dir="rtl">{faFullDate.format(selectedDate)}</p>
+              <p className="mt-0.5 text-[10px] text-muted-foreground">{gregorianFullDate.format(selectedDate)}</p>
               <div className="mt-1 flex flex-wrap gap-1">
                 {selectedKey === todayKey && <Badge variant="success">Today</Badge>}
                 {selectedHolidays.map((holiday) => <Badge key={holiday} variant="warning"><span lang="fa" dir="rtl">{holiday}</span></Badge>)}
@@ -231,7 +295,7 @@ export function CalendarWidget() {
       </Card>
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Add calendar event</DialogTitle><DialogDescription>{faFullDate.format(selectedDate)} · Asia/Tehran</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Add calendar event</DialogTitle><DialogDescription>{faFullDate.format(selectedDate)} · {gregorianFullDate.format(selectedDate)} · Asia/Tehran</DialogDescription></DialogHeader>
           <div className="space-y-3">
             <label className="block space-y-1 text-xs font-medium">Title
               <Input value={title} onChange={(event) => setTitle(event.target.value)} dir="auto" maxLength={160} placeholder="e.g. Branch maintenance" autoFocus />
@@ -251,6 +315,47 @@ export function CalendarWidget() {
               <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
               <Button onClick={() => void saveEvent()} disabled={!title.trim() || saving}>{saving ? 'Saving…' : 'Save event'}</Button>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={converterOpen} onOpenChange={setConverterOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Gregorian and Jalali date converter</DialogTitle>
+            <DialogDescription>Convert a date in either direction. Dates are interpreted in the Asia/Tehran timezone.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1 text-xs font-medium">
+              Conversion direction
+              <select
+                value={conversionMode}
+                onChange={(event) => {
+                  setConversionMode(event.target.value as 'jalali-to-gregorian' | 'gregorian-to-jalali');
+                  setConversionInput('');
+                  setConversionResult('');
+                  setConversionError('');
+                }}
+                className="h-10 w-full rounded-md border border-border bg-input px-3 text-sm"
+              >
+                <option value="jalali-to-gregorian">Jalali → Gregorian</option>
+                <option value="gregorian-to-jalali">Gregorian → Jalali</option>
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              {conversionMode === 'jalali-to-gregorian' ? 'Jalali date (YYYY/MM/DD)' : 'Gregorian date'}
+              <Input
+                type={conversionMode === 'gregorian-to-jalali' ? 'date' : 'text'}
+                value={conversionInput}
+                onChange={(event) => { setConversionInput(event.target.value); setConversionResult(''); setConversionError(''); }}
+                placeholder="1405/01/01"
+                dir="ltr"
+              />
+            </label>
+            <Button className="w-full" onClick={convertDate} disabled={!conversionInput.trim()}>
+              <IconArrowsLeftRight className="size-4" /> Convert date
+            </Button>
+            {conversionResult && <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-3 text-sm font-semibold text-foreground" role="status">{conversionResult}</div>}
+            {conversionError && <p className="text-xs text-error" role="alert">{conversionError}</p>}
           </div>
         </DialogContent>
       </Dialog>
