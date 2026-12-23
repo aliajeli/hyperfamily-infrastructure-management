@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import {
   IconActivity,
   IconAlertTriangle,
-  IconDeviceCctv,
   IconCheck,
   IconCircleDot,
   IconDeviceDesktop,
@@ -25,16 +24,12 @@ import {
   api,
   deviceTypeLabel,
   launchWinboxDevice,
-  type TopologyAddress,
   type TopologyBranch,
   type TopologyCamera,
   type TopologyDevice,
   type TopologyInterface,
   type TopologyMap,
-  type TopologyManualLink,
-  type TopologyVlan,
 } from '@/lib/api';
-import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
@@ -117,7 +112,7 @@ function iconForNode(node: GraphNode) {
     case 'access_point': return <IconWifi className="size-5" />;
     case 'nvr':
     case 'server': return <IconServerBolt className="size-5" />;
-    case 'camera': return <IconCamera className="size-5" />;
+    case 'camera': return <IconVideo className="size-5" />;
     default: return <IconDeviceDesktop className="size-5" />;
   }
 }
@@ -516,7 +511,6 @@ function TopologyBoard({
   onSelectEdge: (branchId: string, edgeId: string) => void;
 }) {
   const layout = useMemo(() => layoutGraph(graph.nodes, graph.edges), [graph.nodes, graph.edges]);
-  const nodeById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph.nodes]);
   const discovered = graph.edges.filter((edge) => edge.relation === 'discovered').length;
   const manual = graph.edges.filter((edge) => edge.manualLinkId).length;
   const attention = graph.nodes.filter((node) => ['offline', 'warning'].includes(node.status.toLowerCase())).length;

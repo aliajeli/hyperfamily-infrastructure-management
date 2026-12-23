@@ -5,7 +5,6 @@ import {
   IconCheck,
   IconCircleCheck,
   IconFileSpreadsheet,
-  IconNetwork,
   IconPlayerPlay,
   IconRefresh,
   IconSearch,
@@ -19,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { api, deviceTypeLabel, type SystemStatus } from '@/lib/api';
-import { isAttention, statusDot, statusVariant } from '@/lib/status';
+import { isAttention, statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
