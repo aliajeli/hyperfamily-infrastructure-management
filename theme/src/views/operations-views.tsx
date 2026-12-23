@@ -23,62 +23,6 @@ import { isAttention, statusDot, statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
 
-/* ------------------------------------------------------------------ topology */
-
-/** Logical branch-to-device relationships. Relationships are illustrative. */
-export function TopologyView() {
-  const { branches, devices, navigate } = useConsole();
-  const [filter, setFilter] = useState('all');
-  const groups = branches.filter((branch) => filter === 'all' || branch.name === filter)
-    .map((branch) => ({ branch, items: devices.filter((device) => device.branch === branch.name) }));
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-xs text-info">
-        <IconShieldCheck className="size-4 shrink-0" />
-        Illustrative relationships only. No LLDP, CDP, SNMP or network discovery is performed.
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <select value={filter} onChange={(event) => setFilter(event.target.value)} className="h-9 rounded-md border border-border bg-input px-3 text-sm">
-          <option value="all">All branches</option>
-          {branches.map((branch) => <option key={branch.id} value={branch.name}>{branch.name}</option>)}
-        </select>
-        <Badge variant="secondary">{groups.length} branches · {devices.length} devices</Badge>
-      </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {groups.map(({ branch, items }) => {
-          const attention = items.filter((device) => isAttention(device.status)).length;
-          const measured = items.filter((device) => device.status !== 'Unknown').length;
-          return (
-            <Card key={branch.id}>
-              <CardHeader>
-                <div>
-                  <CardTitle className="flex items-center gap-1.5"><IconNetwork className="size-4 text-primary" /> {branch.name}</CardTitle>
-                  <CardDescription>{branch.warehouseId || 'No warehouse id'}</CardDescription>
-                </div>
-                <Badge variant={attention ? 'warning' : items.length && measured > 0 ? 'success' : 'secondary'}>
-                  {attention ? 'attention' : items.length === 0 ? 'empty' : measured === 0 ? 'not measured' : 'healthy'}
-                </Badge>
-              </CardHeader>
-              <CardContent className="space-y-1.5 pt-3">
-                {items.map((device) => (
-                  <div key={device.id} className="flex items-center gap-2 rounded-md border border-border/70 px-2 py-1.5">
-                    <span className={cn('size-1.5 rounded-full', statusDot(device.status))} />
-                    <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{device.name}</span>
-                    <span className="text-[10px] text-muted-foreground">{deviceTypeLabel(device.type)}</span>
-                  </div>
-                ))}
-                {items.length === 0 && <p className="py-3 text-center text-[11px] text-muted-foreground">No devices assigned</p>}
-                <Button variant="ghost" size="xs" className="w-full" onClick={() => navigate({ page: 'Branch', branchId: branch.id })}>Open branch</Button>
-              </CardContent>
-            </Card>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /* -------------------------------------------------------------- diagnostics */
 
 type Check = { name: string; detail: string; passed: boolean; scope: 'inventory' | 'service' };

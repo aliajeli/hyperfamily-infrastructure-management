@@ -109,6 +109,145 @@ export type Device = {
   updated: string;
 };
 
+export type TopologyDevice = {
+  id: string;
+  parentDeviceId: string | null;
+  deviceType: string;
+  name: string;
+  hostname: string;
+  vendor: string;
+  model: string;
+  managementIp: string;
+  macAddress: string;
+  managementVlan: number | null;
+  location: string;
+  status: string;
+  notes: string;
+  updatedAt: string;
+  monitorResult: string | null;
+  latencyMs: number | null;
+  lastCheckedAt: string | null;
+  monitorDetail: string;
+};
+
+export type TopologyInterface = {
+  deviceId: string;
+  interfaceName: string;
+  portIndex: number;
+  description: string;
+  adminStatus: string;
+  operStatus: string;
+  vlanId: number | null;
+  speedMbps: number | null;
+  duplex: string;
+  switchportMode: string;
+  nativeVlanId: number | null;
+  allowedVlans: string;
+  voiceVlanId: number | null;
+  errDisabled: boolean;
+  errDisabledReason: string;
+  poeSupported: boolean;
+  poeEnabled: boolean;
+  poePowerMw: number | null;
+  neighborName: string;
+  neighborPort: string;
+  neighborPlatform: string;
+  neighborAddress: string;
+  neighborProtocol: string;
+  observationSource: string;
+  updatedAt: string;
+};
+
+export type TopologyAddress = {
+  deviceId: string;
+  interfaceName: string;
+  mac: string;
+  ip: string;
+  vlanId: number | null;
+  method: string;
+  source: string;
+  label: string;
+  lastSeenAt: string;
+  capturedAt: string;
+};
+
+export type TopologyMacEntry = {
+  deviceId: string;
+  mac: string;
+  vlanId: number | null;
+  interfaceName: string;
+  entryType: string;
+  source: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  capturedAt: string;
+};
+
+export type TopologyVlan = {
+  deviceId: string;
+  vlanId: number;
+  name: string;
+  status: string;
+  updatedAt: string;
+};
+
+export type TopologyCamera = {
+  id: string;
+  nvrDeviceId: string;
+  channelId: string;
+  name: string;
+  ip: string;
+  managementPort: string;
+  state: 'online' | 'offline' | 'unknown' | string;
+  detectResult: string;
+  sourceInputPort: string;
+  listedBy: string;
+  firstSeenAt: string;
+  lastCheckedAt: string | null;
+};
+
+export type TopologyManualLink = {
+  id: string;
+  branchId: string;
+  sourceDeviceId: string;
+  targetDeviceId: string;
+  sourceInterface: string;
+  targetInterface: string;
+  linkKind: 'physical' | 'logical';
+  medium: 'ethernet' | 'fiber' | 'wireless' | 'logical' | 'unknown';
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TopologyBranch = {
+  id: string;
+  name: string;
+  warehouseId: string;
+  devices: TopologyDevice[];
+  interfaces: TopologyInterface[];
+  addresses: TopologyAddress[];
+  macEntries: TopologyMacEntry[];
+  vlans: TopologyVlan[];
+  cameras: TopologyCamera[];
+  manualLinks: TopologyManualLink[];
+};
+
+export type TopologyMap = {
+  generatedAt: string;
+  branches: TopologyBranch[];
+};
+
+export type CreateTopologyLinkInput = {
+  sourceDeviceId: string;
+  targetDeviceId: string;
+  sourceInterface?: string;
+  targetInterface?: string;
+  linkKind?: 'physical' | 'logical';
+  medium?: 'ethernet' | 'fiber' | 'wireless' | 'logical' | 'unknown';
+  notes?: string;
+};
+
 export type SwitchPort = {
   id: string;
   device_id: string;
@@ -1131,6 +1270,15 @@ export const api = {
         '/api/v1/monitoring/check',
         json('POST', { deviceIds }),
       ),
+  },
+  topology: {
+    /** Read the latest persisted topology observations; no network discovery is started. */
+    get: () => request<TopologyMap>('/api/v1/topology'),
+    /** Record an operator-confirmed connection in inventory metadata only. */
+    createLink: (input: CreateTopologyLinkInput) =>
+      request<TopologyManualLink>('/api/v1/topology/links', json('POST', input)),
+    deleteLink: (id: string) =>
+      request<{ success: boolean }>(`/api/v1/topology/links/${encodeURIComponent(id)}`, json('DELETE')),
   },
   system: { status: () => request<SystemStatus>('/api/v1/system/status') },
   cameras: {
