@@ -493,3 +493,94 @@ button:disabled,
     font-size: clamp(2rem, 9vw, 2.65rem);
   }
 }
+
+
+/* Dashboard workspace: branch inventory is the primary surface, with calendar
+   and Tehran time in a compact footer row. On standard desktop viewports the
+   page occupies the available work area instead of growing the document. */
+@media (min-width: 1024px) and (min-height: 700px) {
+  #root main.dashboard-page {
+    height: calc(100vh - 4rem);
+    min-height: 0;
+    overflow: hidden;
+    padding: 0.75rem 1rem !important;
+  }
+  #root main.dashboard-page .dashboard-layout {
+    height: 100%;
+    min-height: 0;
+    gap: 0.5rem;
+  }
+  #root main.dashboard-page .dashboard-toolbar { min-height: 2rem; }
+  #root main.dashboard-page .dashboard-main {
+    grid-template-rows: minmax(0, 1fr) minmax(13.5rem, 34vh);
+    gap: 0.5rem;
+  }
+  #root main.dashboard-page .dashboard-branches-panel { overflow: hidden; }
+  #root main.dashboard-page .dashboard-panel-header { padding: 0.5rem 0.75rem 0.25rem !important; }
+  #root main.dashboard-page .dashboard-branches-content { padding: 0.4rem 0.55rem 0.55rem !important; }
+  #root main.dashboard-page .dashboard-branch-grid {
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+    grid-auto-rows: minmax(1.45rem, 1fr);
+    align-content: stretch;
+    gap: 0.3rem !important;
+  }
+  #root main.dashboard-page .dashboard-branch-card {
+    min-height: 1.45rem !important;
+    height: 100%;
+    gap: 0.08rem !important;
+    padding: 0.2rem 0.4rem !important;
+    overflow: hidden;
+  }
+  #root main.dashboard-page .dashboard-bottom-grid {
+    grid-template-columns: minmax(0, 1.7fr) minmax(15rem, 0.85fr);
+  }
+  #root main.dashboard-page .dashboard-calendar-card {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #root main.dashboard-page .dashboard-calendar-card > .dashboard-panel-header { flex-shrink: 0; }
+  #root main.dashboard-page .dashboard-calendar-content {
+    min-height: 0;
+    flex: 1;
+    gap: 0.5rem !important;
+    padding: 0.25rem 0.65rem 0.55rem !important;
+  }
+  #root main.dashboard-page .dashboard-calendar-day { min-height: clamp(1.15rem, 2.75vh, 1.55rem) !important; }
+  #root main.dashboard-page .dashboard-calendar-events { min-height: 0 !important; overflow-y: auto; }
+  #root main.dashboard-page .dashboard-clock-card {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #root main.dashboard-page .dashboard-clock-header { padding: 0.5rem 0.75rem 0.25rem; }
+  #root main.dashboard-page .dashboard-clock-content { gap: 0.5rem; padding: 0.5rem !important; }
+  #root main.dashboard-page .dashboard-analog-shell { width: clamp(7rem, 17vh, 9.5rem); max-width: 45%; }
+  #root main.dashboard-page .dashboard-clock-digital { padding: 0.5rem 0.35rem; }
+  #root main.dashboard-page .dashboard-clock-digital .dashboard-digital-time-value {
+    font-size: clamp(1.25rem, 2.5vh, 1.8rem);
+    letter-spacing: 0.02em;
+  }
+  #root main.dashboard-page .dashboard-clock-digital .dashboard-digital-date { font-size: clamp(0.65rem, 1.1vh, 0.78rem); }
+}
+
+/* Tablet and mobile keep the same information, but allow a natural vertical flow. */
+@media (max-width: 1023px), (max-height: 699px) {
+  #root main.dashboard-page { height: auto; min-height: calc(100vh - 4rem); overflow: visible; }
+  #root main.dashboard-page .dashboard-layout { min-height: 62rem; }
+  #root main.dashboard-page .dashboard-main { display: flex; flex-direction: column; }
+  #root main.dashboard-page .dashboard-branches-panel { min-height: 26rem; }
+  #root main.dashboard-page .dashboard-branch-grid {
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    grid-auto-rows: minmax(3rem, auto);
+  }
+  #root main.dashboard-page .dashboard-bottom-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(19rem, auto) 14rem;
+  }
+  #root main.dashboard-page .dashboard-clock-content { justify-content: center; }
+  #root main.dashboard-page .dashboard-analog-shell { width: 7.75rem; }
+  #root main.dashboard-page .dashboard-clock-digital .dashboard-digital-time-value { font-size: clamp(1.5rem, 6vw, 2rem); }
+}

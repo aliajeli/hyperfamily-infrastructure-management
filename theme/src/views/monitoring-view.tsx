@@ -102,7 +102,7 @@ export function MonitoringView() {
         <CardContent className="pt-2">
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {branchRows.map((branch) => (
-              <button key={branch.id} onClick={() => navigate({ page: 'Branch', branchId: branch.id })}
+              <button key={branch.id} onClick={() => navigate({ page: 'Branch', branchId: branch.id, from: 'Monitoring' })}
                 className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-3 text-left transition-colors hover:border-primary/50 hover:bg-accent/50">
                 <span className="flex min-w-0 items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold">{branch.name}</span>

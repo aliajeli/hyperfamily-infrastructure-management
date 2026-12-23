@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils';
 
 const LATENCY_DAYS = 1;
 
-export function BranchView({ branchId, tab }: { branchId: string; tab?: string }) {
+export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId: string; tab?: string; returnTo?: 'Branches' | 'Monitoring' | 'Dashboard' }) {
   const { branches, devices, navigate, deleteBranch } = useConsole();
   const [history, setHistory] = useState<HistorySample[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -67,7 +67,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
       <Card>
         <CardContent className="space-y-2 p-6 text-center text-sm">
           <p className="font-semibold">This branch is no longer registered.</p>
-          <Button size="sm" onClick={() => navigate({ page: 'Branches' })}>Back to branches</Button>
+          <Button size="sm" onClick={() => navigate({ page: returnTo })}>Back</Button>
         </CardContent>
       </Card>
     );
@@ -99,7 +99,7 @@ export function BranchView({ branchId, tab }: { branchId: string; tab?: string }
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="iconSm" onClick={() => navigate({ page: 'Branches' })} aria-label="Back"><IconArrowLeft className="size-4" /></Button>
+          <Button variant="ghost" size="iconSm" onClick={() => navigate({ page: returnTo })} aria-label="Back"><IconArrowLeft className="size-4" /></Button>
           <span className="grid size-9 place-items-center rounded-lg bg-primary/15 text-primary"><IconBuildingWarehouse className="size-5" /></span>
           <div>
             <h2 className="text-base font-semibold leading-tight">{branch.name}</h2>

@@ -32,6 +32,11 @@ type Theme =
   | 'sandstone';
 
 const THEMES: Theme[] = ['hyperfamily-dark', 'hyperfamily-light', 'midnight-blue', 'graphite', 'ocean', 'emerald', 'sandstone'];
+const storedSidebarLabels = () => {
+  try { return localStorage.getItem('hf-sidebar-show-labels') !== 'false'; }
+  catch { return true; }
+};
+
 const storedTheme = (): Theme => {
   const saved = localStorage.getItem('hf-theme-mode');
   if (saved && THEMES.includes(saved as Theme)) return saved as Theme;
@@ -53,7 +58,7 @@ function pageTitle(page: string): string {
 
 function Shell() {
   const console = useConsole();
-  const [collapsed, setCollapsed] = useState(false);
+  const [showSidebarLabels, setShowSidebarLabels] = useState(storedSidebarLabels);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const { route, navigate } = console;
@@ -92,6 +97,12 @@ function Shell() {
     return () => { stopped = true; window.clearInterval(timer); };
   }, [console.notify]);
 
+  const updateSidebarLabels = (show: boolean) => {
+    setShowSidebarLabels(show);
+    try { localStorage.setItem('hf-sidebar-show-labels', show ? 'true' : 'false'); }
+    catch { /* the current session still keeps the preference */ }
+  };
+
   useEffect(() => {
     document.documentElement.classList.toggle('light', theme === 'hyperfamily-light');
     document.documentElement.classList.toggle('dark', theme !== 'hyperfamily-light');
@@ -104,7 +115,8 @@ function Shell() {
     window.scrollTo({ top: 0 });
   }, [route]);
 
-  const navId = route.page === 'Branch' || route.page === 'BranchEditor' ? 'Branches'
+  const navId = route.page === 'Branch' ? route.from ?? 'Branches'
+    : route.page === 'BranchEditor' ? 'Branches'
     : route.page === 'DeviceEditor' ? 'Devices'
     : route.page === 'SwitchDetails' ? 'SwitchManager'
     : route.page === 'Notifications' ? 'Notifications'
@@ -114,7 +126,7 @@ function Shell() {
     switch (route.page) {
       case 'Dashboard': return <DashboardView />;
       case 'Branches': return <BranchesView />;
-      case 'Branch': return <BranchView branchId={route.branchId} tab={route.tab} />;
+      case 'Branch': return <BranchView branchId={route.branchId} tab={route.tab} returnTo={route.from ?? 'Branches'} />;
       case 'BranchEditor': return <BranchEditorView branchId={route.branchId} />;
       case 'Devices': return <DevicesView />;
       case 'DeviceEditor': return <DeviceEditorView deviceId={route.deviceId} />;
@@ -124,7 +136,7 @@ function Shell() {
       case 'Diagnostics': return <DiagnosticsView />;
       case 'Reports': return <ReportsView />;
       case 'Notifications': return <NotificationsView />;
-      case 'Settings': return <SettingsView />;
+      case 'Settings': return <SettingsView showSidebarLabels={showSidebarLabels} onSidebarLabelsChange={updateSidebarLabels} />;
       case 'SwitchManager': return <SwitchManagerView />;
       case 'SwitchDetails': return <SwitchDetailsView deviceId={route.deviceId} tab={route.tab} />;
       case 'Terminal': return <TerminalView />;
@@ -139,12 +151,11 @@ function Shell() {
       <Sidebar
         current={navId}
         onNavigate={(id) => navigate({ page: id } as never)}
-        collapsed={collapsed}
-        onToggleCollapse={() => setCollapsed((value) => !value)}
+        showLabels={showSidebarLabels}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
-      <div className={cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[4.625rem]' : 'lg:pl-[15.5rem]')}>
+      <div className="flex min-h-screen flex-col transition-[padding] duration-200 lg:pl-[15.5rem]">
         <Header
           page={pageTitle(route.page)}
           onOpenMobile={() => setMobileOpen(true)}
@@ -153,7 +164,7 @@ function Shell() {
           user={console.user}
           onSignOut={console.signOut}
         />
-        <main data-page={route.page} className={cn('min-w-0 flex-1 overflow-x-clip p-4 lg:p-6', route.page === 'Dashboard' && 'dashboard-page')}>
+        <main data-page={route.page} className={cn('min-w-0 flex-1 overflow-x-clip p-4 lg:p-6', route.page === 'Dashboard' && 'dashboard-page min-h-0')}>
           {console.error && (
             <div className="mb-3 flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
               <IconAlertTriangle className="size-4 shrink-0" /> {console.error}

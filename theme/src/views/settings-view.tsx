@@ -7,6 +7,7 @@ import {
   IconRobot,
   IconServer,
   IconSettings,
+  IconLayoutGrid,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -20,6 +21,7 @@ import { UpdatesSettings } from '@/views/settings/updates';
 import { CameraCredentials } from '@/views/settings/camera-credentials';
 import { AgentsSettings } from '@/views/settings/agents';
 import { DeviceAccessSettings } from '@/views/settings/device-access';
+import { Switch } from '@/components/ui/switch';
 
 const fmtBytes = (value: number) =>
   value >= 1073741824 ? `${(value / 1073741824).toFixed(2)} GB` : value >= 1048576 ? `${(value / 1048576).toFixed(1)} MB` : `${Math.round(value / 1024)} KB`;
@@ -28,7 +30,7 @@ const fmtBytes = (value: number) =>
  * Settings is split into sub-pages: monitoring policy, camera accounts,
  * software updates, backups and service runtime.
  */
-export function SettingsView() {
+export function SettingsView({ showSidebarLabels, onSidebarLabelsChange }: { showSidebarLabels: boolean; onSidebarLabelsChange: (show: boolean) => void }) {
   const { notify, route } = useConsole();
   const [tab, setTab] = useState(() => route.page === 'Settings' ? route.tab ?? 'monitoring' : 'monitoring');
 
@@ -80,6 +82,7 @@ export function SettingsView() {
       )}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="h-auto flex-wrap">
+          <TabsTrigger value="interface"><IconLayoutGrid className="size-3.5" /> Interface</TabsTrigger>
           <TabsTrigger value="monitoring"><IconSettings className="size-3.5" /> Monitoring</TabsTrigger>
           <TabsTrigger value="cameras"><IconDeviceCctv className="size-3.5" /> Camera accounts</TabsTrigger>
           <TabsTrigger value="device-access">Device Access</TabsTrigger>
@@ -88,6 +91,26 @@ export function SettingsView() {
           <TabsTrigger value="backups"><IconDatabase className="size-3.5" /> Backups</TabsTrigger>
           <TabsTrigger value="service"><IconServer className="size-3.5" /> Service</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="interface" className="mt-3">
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-1.5"><IconLayoutGrid className="size-4 text-primary" /> Navigation layout</CardTitle>
+                <CardDescription>Choose how navigation buttons appear in the sidebar.</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-3">
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-secondary/30 p-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold">Show button labels</p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">Show or hide the text underneath each sidebar icon. Icons remain visible either way.</p>
+                </div>
+                <Switch id="sidebar-button-labels" checked={showSidebarLabels} onCheckedChange={onSidebarLabelsChange} aria-label="Show sidebar button labels" />
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
         <TabsContent value="monitoring" className="mt-3">
           <MonitoringSettings />

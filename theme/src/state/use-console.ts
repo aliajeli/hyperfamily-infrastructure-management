@@ -4,7 +4,7 @@ import { api, type Branch, type Device, type Schedule } from '@/lib/api';
 export type Route =
   | { page: 'Dashboard' }
   | { page: 'Branches' }
-  | { page: 'Branch'; branchId: string; tab?: string }
+  | { page: 'Branch'; branchId: string; tab?: string; from?: 'Branches' | 'Monitoring' | 'Dashboard' }
   | { page: 'BranchEditor'; branchId?: string }
   | { page: 'Devices' }
   | { page: 'DeviceEditor'; deviceId?: string }
