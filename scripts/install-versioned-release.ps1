@@ -167,18 +167,11 @@ else {
     New-Item -ItemType Directory -Path $stagingPath | Out-Null
     try {
         Write-InstallProgress -Percent 60 -Phase 'staging' -Message 'Preparing the new immutable release directory.'
-        $sourceDirectories = @(Get-ChildItem -LiteralPath $sourcePath -Directory -Recurse -ErrorAction Stop)
-        foreach ($sourceDirectory in $sourceDirectories) {
-            if ($null -eq $sourceDirectory -or [string]::IsNullOrWhiteSpace($sourceDirectory.FullName)) {
-                throw 'The release directory enumeration returned an empty path.'
-            }
-            $relativeDirectory = [IO.Path]::GetRelativePath($sourcePath, $sourceDirectory.FullName)
-            if ([IO.Path]::IsPathRooted($relativeDirectory) -or $relativeDirectory -eq '..' -or $relativeDirectory.StartsWith('..' + [IO.Path]::DirectorySeparatorChar)) {
-                throw "A release directory resolved outside the source tree: $($sourceDirectory.FullName)"
-            }
-            [IO.Directory]::CreateDirectory((Join-Path $stagingPath $relativeDirectory)) | Out-Null
-        }
-
+        # Parent directories are created from each file's relative path below.
+        # Enumerating directories separately is unnecessary (empty folders are not
+        # part of the application payload) and can return incomplete provider
+        # metadata on Windows runners. Build the directory tree only as files are
+        # staged, keeping path validation on every copied file.
         $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePath -File -Recurse -ErrorAction Stop)
         if ($sourceFiles.Count -eq 0) { throw 'The release payload contains no files.' }
         $totalBytes = [long](($sourceFiles | Measure-Object -Property Length -Sum).Sum)
