@@ -553,11 +553,10 @@ export function Sidebar({
                               className={cn(
                                 'group relative flex h-[clamp(2.35rem,4.7vh,2.85rem)] w-full items-center gap-2.5 overflow-hidden rounded-xl border px-2.5 text-left transition-[background,border-color,box-shadow,transform] duration-200 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-[0.985]',
                                 active
-                                  ? 'border-primary/35 bg-gradient-to-r from-primary/15 via-primary/8 to-sidebar-accent/70 text-sidebar-accent-foreground shadow-[0_3px_14px_color-mix(in_srgb,var(--primary)_12%,transparent)]'
-                                  : 'border-transparent bg-sidebar-accent/20 text-sidebar-foreground hover:translate-x-0.5 hover:border-sidebar-border/80 hover:bg-sidebar-accent/55 hover:text-foreground',
+                                  ? 'border-primary/20 bg-primary/10 text-foreground shadow-sm'
+                                  : 'border-transparent bg-sidebar-accent/15 text-sidebar-foreground hover:bg-sidebar-accent/55 hover:text-foreground',
                               )}
                             >
-                              {active && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-primary shadow-[0_0_10px_var(--primary)]" />}
                               <span className={cn(
                                 'grid size-7 shrink-0 place-items-center rounded-lg border transition-all duration-200',
                                 active
