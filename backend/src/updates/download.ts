@@ -738,6 +738,7 @@ function makeProgressReporter(options: {
 }) {
   let lastAt = 0;
   let highest = 0;
+  let pendingBytes = 0;
   let pending: DownloadAttempt | null = null;
   const emit = (bytes: number, attempt: DownloadAttempt) => {
     const measurable = Math.min(options.total, bytes);
@@ -748,13 +749,17 @@ function makeProgressReporter(options: {
     report(bytes: number, attempt: DownloadAttempt): void {
       const now = Date.now();
       pending = attempt;
+      // Preserve the newest coalesced value even when this sample falls inside
+      // the 200 ms write window. flush() must publish the latest received bytes,
+      // not merely repeat the last value that happened to be emitted.
+      pendingBytes = Math.max(pendingBytes, Math.min(options.total, bytes));
       if (now - lastAt < PROGRESS_INTERVAL_MS) return;
       lastAt = now;
-      emit(bytes, pending);
+      emit(pendingBytes, pending);
     },
     flush(): void {
       if (!pending) return;
-      emit(highest, pending);
+      emit(pendingBytes, pending);
     },
   };
 }
