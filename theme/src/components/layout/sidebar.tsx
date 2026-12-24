@@ -383,7 +383,7 @@ export function Sidebar({
   const [activeResult, setActiveResult] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
-  const profileInitials = user.trim().split(/[\\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HF';
+  const profileInitials = user.trim().split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HF';
 
   const hits = useMemo<SearchHit[]>(() => {
     const value = query.trim().toLowerCase();
