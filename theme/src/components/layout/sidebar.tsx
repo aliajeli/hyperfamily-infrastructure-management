@@ -442,13 +442,12 @@ export function Sidebar({
           <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-sidebar-border/70 bg-sidebar-accent/25 px-2 py-1.5" title="The application API responded and the SQLite database reports ready.">
             <span className={cn('size-1.5 shrink-0 rounded-full', service.state === 'online' ? 'bg-success shadow-[0_0_7px_var(--success)]' : service.state === 'offline' ? 'bg-error' : 'animate-pulse bg-muted-foreground')} />
             <span className="min-w-0 flex-1 truncate text-[9px] font-semibold text-sidebar-foreground">{service.state === 'online' ? 'Service online' : service.state === 'offline' ? 'Service unavailable' : 'Checking service…'}</span>
-            <span className="hidden shrink-0 text-[8px] text-sidebar-foreground/55 min-[360px]:inline">{service.state === 'online' ? 'API + DB' : service.applicationVersion || ''}</span>
             <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-sidebar-border/70 pl-1">
-              <button type="button" className="grid size-6 place-items-center rounded-md text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Settings" title="Settings" onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
-                <IconSettings className="size-3.5" />
+              <button type="button" className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[8px] font-semibold text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Settings" title="Settings" onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
+                <IconSettings className="size-3.5" /><span>Settings</span>
               </button>
-              <button type="button" className="grid size-6 place-items-center rounded-md text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Diagnostics" title="Diagnostics" onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
-                <IconShieldCheck className="size-3.5" />
+              <button type="button" className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[8px] font-semibold text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Diagnostics" title="Diagnostics" onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
+                <IconShieldCheck className="size-3.5" /><span>Diagnostics</span>
               </button>
             </div>
           </div>
