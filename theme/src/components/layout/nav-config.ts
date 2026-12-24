@@ -3,10 +3,7 @@ import {
   IconBuildingWarehouse,
   IconDevicesPc,
   IconActivity,
-  IconChartHistogram,
   IconServerBolt,
-  IconSettings,
-  IconShieldCheck,
   IconTerminal2,
   IconSwitch2,
   IconDeviceCctv,
@@ -37,9 +34,7 @@ export const navGroups: NavGroup[] = [
     title: 'Operations',
     items: [
       { id: 'Monitoring', label: 'Monitoring', icon: IconActivity },
-      { id: 'Reports', label: 'Reports', icon: IconChartHistogram },
       { id: 'Topology', label: 'Topology', icon: IconServerBolt, badge: 'demo' },
-      { id: 'Diagnostics', label: 'Diagnostics', icon: IconShieldCheck },
     ],
   },
   {
@@ -49,7 +44,6 @@ export const navGroups: NavGroup[] = [
       { id: 'SwitchManager', label: 'Switch Manager', icon: IconSwitch2 },
       { id: 'Terminal', label: 'Terminal', icon: IconTerminal2 },
       { id: 'RemoteDesktop', label: 'Remote desktop', icon: IconBroadcast, badge: 'demo' },
-      { id: 'Settings', label: 'Settings', icon: IconSettings },
     ],
   },
 ];

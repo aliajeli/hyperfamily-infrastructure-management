@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { IconDeviceDesktop, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
+import { IconChartHistogram, IconDeviceDesktop, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,17 +7,19 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { deviceTypeLabel, launchWinboxDevice } from '@/lib/api';
+import { ReportsView } from '@/views/operations-views';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
 const PAGE_SIZE = 40;
 
-export function DevicesView() {
+export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices' | 'reports' }) {
   const { devices, branches, navigate, deleteDevice } = useConsole();
   const [query, setQuery] = useState('');
   const [branch, setBranch] = useState('all');
   const [status, setStatus] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const [activeTab, setActiveTab] = useState<'devices' | 'reports'>(initialTab);
 
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
@@ -27,6 +29,23 @@ export function DevicesView() {
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label="Devices workspace" className="inline-flex rounded-lg border border-border bg-secondary/50 p-1">
+          <button type="button" role="tab" aria-selected={activeTab === 'devices'} onClick={() => setActiveTab('devices')} className={activeTab === 'devices' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
+            <IconDeviceDesktop className="size-4" /> Devices
+          </button>
+          <button type="button" role="tab" aria-selected={activeTab === 'reports'} onClick={() => setActiveTab('reports')} className={activeTab === 'reports' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
+            <IconChartHistogram className="size-4" /> Reports
+          </button>
+        </div>
+        {activeTab === 'reports' && <span className="text-[10px] text-muted-foreground">Inventory reports and CSV export</span>}
+      </div>
+      {activeTab === 'reports' ? (
+        <div role="tabpanel" className="min-w-0">
+          <ReportsView />
+        </div>
+      ) : (
+        <>
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -102,7 +121,8 @@ export function DevicesView() {
           )}
         </CardContent>
       </Card>
-
+        </>
+      )}
     </div>
   );
 }

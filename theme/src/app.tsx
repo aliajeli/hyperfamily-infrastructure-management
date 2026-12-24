@@ -13,7 +13,7 @@ import { DevicesView } from '@/views/devices-view';
 import { MonitoringView } from '@/views/monitoring-view';
 import { SettingsView } from '@/views/settings-view';
 import { CamerasView } from '@/views/cameras-view';
-import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView, ReportsView } from '@/views/operations-views';
+import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView } from '@/views/operations-views';
 import { TopologyView } from '@/views/topology-view';
 import { SwitchManagerView } from '@/views/switch-manager-view';
 import { SwitchDetailsView } from '@/views/switch-details-view';
@@ -120,6 +120,7 @@ function Shell() {
     : route.page === 'DeviceEditor' ? 'Devices'
     : route.page === 'SwitchDetails' ? 'SwitchManager'
     : route.page === 'Notifications' ? 'Notifications'
+    : route.page === 'Reports' ? 'Devices'
     : route.page;
 
   const view = (() => {
@@ -129,12 +130,12 @@ function Shell() {
       case 'Branch': return <BranchView branchId={route.branchId} tab={route.tab} returnTo={route.from ?? 'Branches'} />;
       case 'BranchEditor': return <BranchEditorView branchId={route.branchId} />;
       case 'Devices': return <DevicesView />;
+      case 'Reports': return <DevicesView key="reports" initialTab="reports" />;
       case 'DeviceEditor': return <DeviceEditorView deviceId={route.deviceId} />;
       case 'Monitoring': return <MonitoringView />;
       case 'Cameras': return <CamerasView />;
       case 'Topology': return <TopologyView />;
       case 'Diagnostics': return <DiagnosticsView />;
-      case 'Reports': return <ReportsView />;
       case 'Notifications': return <NotificationsView />;
       case 'Settings': return <SettingsView showSidebarLabels={showSidebarLabels} onSidebarLabelsChange={updateSidebarLabels} theme={theme} onThemeChange={setTheme} />;
       case 'SwitchManager': return <SwitchManagerView />;

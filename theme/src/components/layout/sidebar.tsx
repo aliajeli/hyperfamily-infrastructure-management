@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBell, IconChevronLeft, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconUserCircle, IconX } from '@tabler/icons-react';
+import { IconBell, IconChevronLeft, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldCheck, IconUserCircle, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -390,42 +390,67 @@ export function Sidebar({
             </div>
           )}
         </div>
-        <nav className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 pb-3 pt-1">
-          {navGroups.map((group) => (
-            <section key={group.title}>
-              <button type="button" aria-expanded={Boolean(openGroups[group.title])} className="mb-1.5 flex min-h-6 w-full items-center gap-2 rounded-lg px-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-sidebar-foreground/75 transition-colors hover:text-foreground" onClick={() => setOpenGroups((state) => ({ ...state, [group.title]: !state[group.title] }))}>
-                <span className="size-1.5 shrink-0 rounded-full bg-primary/80" />
-                <span>{group.title}</span><span className="h-px min-w-0 flex-1 bg-sidebar-border/80" />
-                <IconChevronLeft className={cn('size-3 shrink-0 transition-transform duration-200', openGroups[group.title] && '-rotate-90')} />
-              </button>
-              {openGroups[group.title] && (
-                <ul className="grid grid-cols-3 gap-1.5">
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = current === item.id;
-                    return (
-                      <li key={item.id} className="min-w-0">
-                        <button type="button" onClick={() => { onNavigate(item.id); onCloseMobile(); }} title={item.label} aria-label={item.label} aria-current={active ? 'page' : undefined}
-                          className={cn('group relative flex min-h-[4.25rem] w-full flex-col items-center justify-center gap-1 rounded-xl border px-1 py-1.5 text-center transition-all duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary',
-                            active ? 'border-primary/30 bg-gradient-to-b from-primary/15 to-sidebar-accent/70 text-sidebar-accent-foreground shadow-[0_4px_14px_color-mix(in_srgb,var(--primary)_12%,transparent)]' : 'border-transparent bg-sidebar-accent/15 text-sidebar-foreground hover:-translate-y-0.5 hover:border-sidebar-border hover:bg-sidebar-accent/65 hover:text-foreground hover:shadow-sm')}>
-                          <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg border transition-colors', active ? 'border-primary/20 bg-primary/15 text-primary' : 'border-sidebar-border/50 bg-sidebar-accent/45 text-sidebar-foreground group-hover:border-primary/20 group-hover:bg-primary/10 group-hover:text-primary')}><Icon className="size-[17px]" stroke={1.8} /></span>
-                          {showLabels && <span className="line-clamp-2 w-full text-[9px] font-semibold leading-[1.2]">{item.label}</span>}
-                          {showLabels && item.badge && <Badge variant="outline" className="absolute -right-1 -top-1 min-h-0 border-warning/40 bg-sidebar px-1 py-0 text-[7px] font-bold uppercase leading-3 text-warning shadow-sm">{item.badge}</Badge>}
-                          {active && <span aria-hidden="true" className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-primary shadow-[0_0_8px_var(--primary)]" />}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          ))}
+        <nav className="min-h-0 flex-1 space-y-[clamp(0.3rem,0.7vh,0.55rem)] overflow-hidden px-3 pb-2 pt-1">
+          {navGroups.map((group) => {
+            const stacked = group.title === 'Workspace';
+            return (
+              <section key={group.title} className="min-w-0">
+                <button type="button" aria-expanded={Boolean(openGroups[group.title])} className="mb-1 flex min-h-5 w-full items-center gap-2 rounded-lg px-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-sidebar-foreground/75 transition-colors hover:text-foreground" onClick={() => setOpenGroups((state) => ({ ...state, [group.title]: !state[group.title] }))}>
+                  <span className="size-1.5 shrink-0 rounded-full bg-primary/80" />
+                  <span>{group.title}</span><span className="h-px min-w-0 flex-1 bg-sidebar-border/80" />
+                  <IconChevronLeft className={cn('size-3 shrink-0 transition-transform duration-200', openGroups[group.title] && '-rotate-90')} />
+                </button>
+                {openGroups[group.title] && (
+                  <ul className={cn('grid gap-1', stacked ? 'grid-cols-1' : 'grid-cols-2')}>
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = current === item.id;
+                      return (
+                        <li key={item.id} className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => { onNavigate(item.id); onCloseMobile(); }}
+                            title={item.label}
+                            aria-label={item.label}
+                            aria-current={active ? 'page' : undefined}
+                            style={{ height: stacked ? 'clamp(2rem, 4.2vh, 2.55rem)' : 'clamp(2.5rem, 5.1vh, 3.15rem)' }}
+                            className={cn(
+                              'group relative flex min-h-0 w-full items-center rounded-lg border transition-all duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary',
+                              stacked ? 'flex-row justify-start gap-2 px-2.5 py-1 text-left' : 'flex-col justify-center gap-1 px-1 py-1 text-center',
+                              active
+                                ? 'border-primary/30 bg-gradient-to-b from-primary/15 to-sidebar-accent/70 text-sidebar-accent-foreground shadow-[0_4px_14px_color-mix(in_srgb,var(--primary)_12%,transparent)]'
+                                : 'border-transparent bg-sidebar-accent/15 text-sidebar-foreground hover:-translate-y-0.5 hover:border-sidebar-border hover:bg-sidebar-accent/65 hover:text-foreground hover:shadow-sm',
+                            )}
+                          >
+                            <span className={cn('grid size-6 shrink-0 place-items-center rounded-lg border transition-colors', active ? 'border-primary/20 bg-primary/15 text-primary' : 'border-sidebar-border/50 bg-sidebar-accent/45 text-sidebar-foreground group-hover:border-primary/20 group-hover:bg-primary/10 group-hover:text-primary')}>
+                              <Icon className={stacked ? 'size-4' : 'size-[17px]'} stroke={1.8} />
+                            </span>
+                            {showLabels && <span className={cn('w-full font-semibold leading-tight', stacked ? 'text-left text-[10px]' : 'line-clamp-2 text-center text-[9px]')}>{item.label}</span>}
+                            {showLabels && item.badge && <Badge variant="outline" className="absolute -right-1 -top-1 min-h-0 border-warning/40 bg-sidebar px-1 py-0 text-[7px] font-bold uppercase leading-3 text-warning shadow-sm">{item.badge}</Badge>}
+                            {active && <span aria-hidden="true" className={cn('absolute rounded-full bg-primary shadow-[0_0_8px_var(--primary)]', stacked ? 'inset-y-1.5 left-0 w-[2px]' : 'inset-x-2 bottom-0 h-[2px]')} />}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
         </nav>
         <div className="shrink-0 space-y-2 border-t border-sidebar-border/80 bg-gradient-to-t from-sidebar-accent/20 to-transparent p-2.5">
-          <div className="flex items-center gap-2 rounded-lg border border-sidebar-border/70 bg-sidebar-accent/25 px-2 py-1.5" title="The application API responded and the SQLite database reports ready.">
+          <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-sidebar-border/70 bg-sidebar-accent/25 px-2 py-1.5" title="The application API responded and the SQLite database reports ready.">
             <span className={cn('size-1.5 shrink-0 rounded-full', service.state === 'online' ? 'bg-success shadow-[0_0_7px_var(--success)]' : service.state === 'offline' ? 'bg-error' : 'animate-pulse bg-muted-foreground')} />
-            <span className="min-w-0 flex-1 text-[9px] font-semibold text-sidebar-foreground">{service.state === 'online' ? 'Service online' : service.state === 'offline' ? 'Service unavailable' : 'Checking service…'}</span>
-            <span className="shrink-0 text-[8px] text-sidebar-foreground/55">{service.state === 'online' ? 'API + DB' : service.applicationVersion || ''}</span>
+            <span className="min-w-0 flex-1 truncate text-[9px] font-semibold text-sidebar-foreground">{service.state === 'online' ? 'Service online' : service.state === 'offline' ? 'Service unavailable' : 'Checking service…'}</span>
+            <span className="hidden shrink-0 text-[8px] text-sidebar-foreground/55 min-[360px]:inline">{service.state === 'online' ? 'API + DB' : service.applicationVersion || ''}</span>
+            <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-sidebar-border/70 pl-1">
+              <button type="button" className="grid size-6 place-items-center rounded-md text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Settings" title="Settings" onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
+                <IconSettings className="size-3.5" />
+              </button>
+              <button type="button" className="grid size-6 place-items-center rounded-md text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Diagnostics" title="Diagnostics" onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
+                <IconShieldCheck className="size-3.5" />
+              </button>
+            </div>
           </div>
           <SidebarUpdates />
         </div>
