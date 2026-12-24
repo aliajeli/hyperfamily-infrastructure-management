@@ -442,16 +442,26 @@ function layoutGraph(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
   }
 
   const positions = new Map<string, NodePosition>();
-  let maxRow = 0;
+  const maxColumnsPerRow = 4;
+  let visualRow = 0;
   let maxColumns = 1;
-  for (const [row, entries] of rows) {
-    maxRow = Math.max(maxRow, row);
-    maxColumns = Math.max(maxColumns, entries.length);
-    entries.forEach((node, index) => positions.set(node.id, { x: 34 + index * 208, y: 34 + row * 132 }));
+  for (const [, entries] of [...rows.entries()].sort((a, b) => a[0] - b[0])) {
+    const rowChunks = Math.ceil(entries.length / maxColumnsPerRow);
+    maxColumns = Math.max(maxColumns, Math.min(entries.length, maxColumnsPerRow));
+    entries.forEach((node, index) => {
+      const column = index % maxColumnsPerRow;
+      const wrappedRow = Math.floor(index / maxColumnsPerRow);
+      positions.set(node.id, {
+        x: 34 + column * 208,
+        y: 34 + (visualRow + wrappedRow) * 132,
+      });
+    });
+    // Preserve a small visual gap between network layers after wrapping a dense row.
+    visualRow += rowChunks + 0.45;
   }
   return {
     width: Math.max(680, maxColumns * 208 + 68),
-    height: Math.max(260, (maxRow + 1) * 132 + 68),
+    height: Math.max(260, Math.ceil(visualRow * 132) + 20),
     positions,
   };
 }
@@ -693,7 +703,7 @@ function TopologyBoard({
           {graph.edges.length === 0 && (
             <div className="mx-3 mb-3 flex items-start gap-2 rounded-lg border border-info/25 bg-info/5 px-3 py-2 text-[9px] text-muted-foreground">
               <IconInfoCircle className="mt-0.5 size-3.5 shrink-0 text-info" />
-              No persisted links yet. Read registered Cisco switches to collect CDP/LLDP data, or add an operator-confirmed connection. This map never scans the network.
+              No confirmed physical links are available. Switch to VLAN or Health to inspect MAC/IP observations and inferred associations, or add an operator-confirmed connection. This map never scans the network.
             </div>
           )}
         </>
@@ -963,7 +973,7 @@ export function TopologyView() {
     const visibleIds = new Set(nodes.map((node) => node.id));
     const edges = graph.edges.filter((edge) => {
       if (!visibleIds.has(edge.sourceId) || !visibleIds.has(edge.targetId)) return false;
-      if (mode === 'physical' && edge.relation === 'logical') return false;
+      if (mode === 'physical' && !['discovered', 'manual'].includes(edge.relation)) return false;
       if (mode === 'vlan' && vlanFilter !== 'all' && String(edge.vlanId ?? '') !== vlanFilter) return false;
       return true;
     });
