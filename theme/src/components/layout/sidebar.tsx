@@ -248,27 +248,25 @@ function SidebarUpdates() {
 
       {downloading && (
         <div className="flex items-center gap-1.5">
-          <div
-            className="relative flex h-8 min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-primary/25 bg-primary/5"
-            role="progressbar"
-            aria-label="Update download progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={downloadPercent}
+          <button
+            type="button"
+            disabled
+            aria-label={'Downloading update: ' + downloadPercent + ' percent'}
+            className="relative flex h-8 min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-primary/25 bg-primary/5 text-left disabled:cursor-default disabled:opacity-100"
           >
             <span
               aria-hidden="true"
               className="absolute inset-y-0 left-0 rounded-r-md bg-gradient-to-r from-primary/20 via-primary/25 to-primary/35 transition-[width] duration-300 ease-out"
               style={{ width: downloadPercent + '%' }}
             />
-            <span className="relative z-10 flex min-w-0 w-full items-center justify-between gap-1.5 px-2 text-[8px] font-semibold text-foreground">
+            <span aria-live="polite" className="relative z-10 flex min-w-0 w-full items-center justify-between gap-1.5 px-2 text-[8px] font-semibold text-foreground">
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 <IconLoader2 className="size-3 shrink-0 animate-spin text-primary" />
                 <span className="truncate tabular-nums">{downloadLabel}</span>
               </span>
               <span className="shrink-0 tabular-nums text-primary">{downloadPercent}%</span>
             </span>
-          </div>
+          </button>
           <button
             type="button"
             className="grid size-8 shrink-0 place-items-center rounded-lg border border-sidebar-border/70 bg-sidebar-accent/45 text-sidebar-foreground transition-colors hover:border-error/30 hover:bg-error/10 hover:text-error disabled:opacity-40"
@@ -283,25 +281,23 @@ function SidebarUpdates() {
       )}
 
       {installing && (
-        <div
-          className="relative flex h-8 w-full items-center overflow-hidden rounded-lg border border-info/25 bg-info/5"
-          role="progressbar"
-          aria-label="Update installation progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={installPercent}
+        <button
+          type="button"
+          disabled
+          aria-label={'Installing update: ' + installPercent + ' percent'}
+          className="relative flex h-8 w-full items-center overflow-hidden rounded-lg border border-info/25 bg-info/5 text-center disabled:cursor-default disabled:opacity-100"
         >
           <span
             aria-hidden="true"
             className="absolute inset-y-0 left-0 rounded-r-md bg-gradient-to-r from-info/15 via-info/25 to-info/35 transition-[width] duration-500 ease-out"
             style={{ width: installPercent + '%' }}
           />
-          <span className="relative z-10 inline-flex w-full items-center justify-center gap-1.5 px-2 text-[9px] font-semibold text-foreground">
+          <span aria-live="polite" className="relative z-10 inline-flex w-full items-center justify-center gap-1.5 px-2 text-[9px] font-semibold text-foreground">
             <IconLoader2 className="size-3 animate-spin text-info" />
             <span>Installing update</span>
             <span className="tabular-nums text-info">{installPercent}%</span>
           </span>
-        </div>
+        </button>
       )}
 
       {hasUpdate && (
