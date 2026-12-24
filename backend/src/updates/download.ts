@@ -535,6 +535,15 @@ async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
   }
   const initialSize = fstatSync(fd).size;
 
+  // Each worker owns a different byte range. Its local "written" count starts at
+  // zero, so reporting that number directly under-counts a parallel transfer
+  // (four workers each report at most one quarter of the package). Keep one
+  // byte counter per range and publish their sum as the global transfer progress.
+  const workerProgress = ranges.map((range, index) => {
+    const length = range.end - range.start + 1;
+    return existed ? Math.min(state.writes[String(index)] ?? 0, length) : 0;
+  });
+  const totalWritten = () => workerProgress.reduce((sum, bytes) => sum + bytes, 0);
   const progress = makeProgressReporter({
     total,
     onProgress: context.onProgress,
@@ -549,7 +558,7 @@ async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
       const key = String(index);
       // Only a file that was truncated to the full size can be resumed; anything else
       // is a leftover single-stream partial and is rewritten from the first byte.
-      let written = existed ? Math.min(state.writes[key] ?? 0, range.end - range.start + 1) : 0;
+      let written = workerProgress[index];
       // Counted per worker, once, the first time it actually carries bytes: the
       // number is reported to the operator as "connections used".
       let counted = written > 0;
@@ -618,14 +627,21 @@ async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
             }
             writeSync(fd, whole, 0, whole.byteLength, 0);
             written = whole.byteLength;
+            // A proxy that ignores Range has now supplied the entire file. Replace
+            // the segment counters with that complete body so later worker samples
+            // cannot make the aggregate exceed the package size.
+            workerProgress.fill(0);
+            workerProgress[0] = whole.byteLength;
             counted = true;
             connections = Math.max(connections, 1);
-            progress.report(written, attempt);
+            progress.report(totalWritten(), attempt);
             return;
           }
           if (response.status === 416 && written > 0) {
             // The range is already satisfied; nothing left to fetch for this worker.
             written = range.end - range.start + 1;
+            workerProgress[index] = written;
+            progress.report(totalWritten(), attempt);
             break;
           }
           if (!response.ok) throw new Error('The download server answered HTTP ' + response.status + '.');
@@ -646,6 +662,7 @@ async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
             writeSync(fd, value, 0, room, position);
             position += room;
             written += room;
+            workerProgress[index] = written;
             attempt.bytesWritten += room;
             state.writes[key] = written;
             if (!counted) {
@@ -653,7 +670,7 @@ async function downloadInParallel(context: Internal): Promise<DownloadOutcome> {
               connections += 1;
             }
             armStallTimer();
-            progress.report(written, attempt);
+            progress.report(totalWritten(), attempt);
           }
           controller.signal.removeEventListener('abort', cancelReader);
           if (stallTimer) clearTimeout(stallTimer);

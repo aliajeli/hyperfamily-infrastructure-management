@@ -233,6 +233,11 @@ test('progress never goes backwards during a long transfer', async () => {
     });
     assert.equal(outcome.ok, true, outcome.error);
     assert.ok(samples.length > 1, 'the bar receives more than one sample');
+    assert.equal(
+      samples[samples.length - 1],
+      payload.length,
+      'parallel progress must aggregate all segment bytes and reach the package size before verification',
+    );
     for (let index = 1; index < samples.length; index += 1) {
       assert.ok(samples[index] >= samples[index - 1], 'a sample lower than the previous one must never be published');
     }

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBell, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldCheck, IconUserCircle, IconX } from '@tabler/icons-react';
+import { IconBell, IconCheck, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldCheck, IconUserCircle, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Progress } from '@/components/ui/progress';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, type InstalledRelease, type SystemStatus, type UpdateStatus } from '@/lib/api';
 import { isAttention } from '@/lib/status';
 import { cn } from '@/lib/utils';
@@ -58,15 +58,32 @@ function SidebarUpdates() {
   const [error, setError] = useState('');
   const reloading = useRef(false);
 
-  const percent = status && (status.state === 'downloaded' || status.state === 'completed') ? 100
-    : typeof status?.percent === 'number' ? status.percent
-    : status?.transferredBytes && status.totalBytes
-      ? Math.min(99, Math.floor(status.transferredBytes / status.totalBytes * 100))
-      : 0;
+  const state = status?.state ?? 'checking';
+  const downloading = state === 'downloading';
+  const installing = state === 'installing';
+  const downloaded = state === 'downloaded';
+  const current = state === 'current';
+  const failedDownload = state === 'error' && ['download', 'cancelled'].includes(status?.phase ?? '');
+  const hasUpdate = state === 'available' || failedDownload;
+  const busyAny = busy !== '';
   const currentVersion = installed?.current ?? '—';
-  const updateVersion = ['available', 'downloading', 'downloaded', 'installing', 'completed'].includes(status?.state ?? '')
+  const updateVersion = ['available', 'downloading', 'downloaded', 'installing', 'completed'].includes(state)
     ? status?.version ?? '—'
     : '—';
+
+  // Download progress is derived from the exact aggregate byte counters, not the
+  // separately persisted percent field. Install progress still comes from the
+  // detached Windows helper, which reports its own phase percentage.
+  const totalBytes = Math.max(0, status?.totalBytes ?? 0);
+  const transferredBytes = Math.max(0, Math.min(status?.transferredBytes ?? 0, totalBytes));
+  const remainingBytes = Math.max(0, totalBytes - transferredBytes);
+  const downloadPercent = totalBytes > 0
+    ? Math.min(99, Math.floor((transferredBytes / totalBytes) * 100))
+    : Math.min(99, Math.max(0, status?.percent ?? 0));
+  const installPercent = Math.min(99, Math.max(0, status?.percent ?? 2));
+  const downloadLabel = totalBytes > 0
+    ? fmtBytes(transferredBytes) + ' downloaded · ' + fmtBytes(remainingBytes) + ' left'
+    : 'Downloading update';
 
   const finishInstall = useCallback(async (version: string) => {
     if (reloading.current) return;
@@ -96,6 +113,8 @@ function SidebarUpdates() {
         message: result.message,
         packageType: result.packageType ?? undefined,
         totalBytes: result.size,
+        transferredBytes: result.state === 'available' ? 0 : undefined,
+        percent: undefined,
         releaseUrl: result.releaseUrl,
       }));
     } catch (cause) {
@@ -117,10 +136,10 @@ function SidebarUpdates() {
           void finishInstall(snapshot.value.version ?? '');
           return;
         }
-        const state = snapshot.value.state;
-        const running = ['downloading', 'downloaded', 'installing'].includes(state);
-        const fresh = ['available', 'current'].includes(state) && snapshot.value.channel === channel;
-        const resumable = state === 'error' && snapshot.value.phase === 'download';
+        const snapshotState = snapshot.value.state;
+        const running = ['downloading', 'downloaded', 'installing'].includes(snapshotState);
+        const fresh = ['available', 'current'].includes(snapshotState) && snapshot.value.channel === channel;
+        const resumable = snapshotState === 'error' && ['download', 'cancelled'].includes(snapshot.value.phase ?? '');
         if (!running && !fresh && !resumable) void checkNow();
       } else {
         void checkNow();
@@ -138,7 +157,7 @@ function SidebarUpdates() {
         const next = JSON.parse(event.data) as UpdateStatus;
         setStatus(next);
         if (next.state === 'completed') void finishInstall(next.version ?? '');
-      } catch { /* the next valid update will recover */ }
+      } catch { /* the next valid event recovers the view */ }
     };
     return () => { active = false; source.close(); };
   }, [finishInstall]);
@@ -188,57 +207,153 @@ function SidebarUpdates() {
     finally { setBusy(''); }
   };
 
-  const state = status?.state ?? 'checking';
-  const busyAny = busy !== '';
-  const downloading = state === 'downloading';
-  const installing = state === 'installing';
-  const hasUpdate = state === 'available' || (state === 'error' && status?.phase === 'download');
-  const progressVisible = downloading || installing || state === 'downloaded';
+  const shellTone = current
+    ? 'border-success/30 bg-success/5 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--success)_10%,transparent)]'
+    : installing
+      ? 'border-info/30 bg-info/5'
+      : hasUpdate || downloading || downloaded
+        ? 'border-primary/30 bg-primary/5'
+        : state === 'error' || error
+          ? 'border-warning/30 bg-warning/5'
+          : 'border-sidebar-border/80 bg-sidebar-accent/20';
 
   return (
-    <div className="rounded-xl border border-sidebar-border/80 bg-gradient-to-br from-sidebar-accent/45 via-sidebar-accent/20 to-transparent p-2.5 shadow-inner">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-primary/20 bg-primary/10 text-primary"><IconCloudDownload className="size-3.5" /></span>
-          <span className="text-[10px] font-bold text-foreground">Application update</span>
+    <div className={cn('rounded-xl border p-2.5 transition-colors duration-300', shellTone)}>
+      <div className="mb-2 flex min-w-0 items-center gap-2">
+        <span className={cn(
+          'grid size-6 shrink-0 place-items-center rounded-lg',
+          current ? 'bg-success/10 text-success' : installing ? 'bg-info/10 text-info' : hasUpdate || downloading || downloaded ? 'bg-primary/10 text-primary' : 'bg-sidebar-accent/70 text-sidebar-foreground',
+        )}>
+          {current ? <IconCheck className="size-3.5" /> : <IconCloudDownload className="size-3.5" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[10px] font-bold text-foreground">Application update</p>
+          <p className="truncate text-[8px] text-sidebar-foreground/65">
+            {current ? 'Installed · ' + currentVersion
+              : updateVersion !== '—' ? updateVersion
+                : 'Installed · ' + currentVersion}
+          </p>
         </div>
-        <button type="button" className="rounded-md p-1 text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40" title="Check for updates" aria-label="Check for updates" onClick={() => void checkNow()} disabled={busyAny || downloading || installing}>
+        <button
+          type="button"
+          className="grid size-6 shrink-0 place-items-center rounded-md text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+          title="Check for updates"
+          aria-label="Check for updates"
+          onClick={() => void checkNow()}
+          disabled={busyAny || downloading || installing}
+        >
           {busy === 'check' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconRefresh className="size-3.5" />}
         </button>
       </div>
-      <div className="space-y-1 text-[9px]">
-        <div className="flex items-center justify-between gap-2"><span className="text-sidebar-foreground/70">Installed</span><span className="max-w-[8rem] truncate font-semibold text-foreground" title={installed?.current}>{currentVersion}</span></div>
-        <div className="flex items-center justify-between gap-2"><span className="text-sidebar-foreground/70">Update available</span><span className={cn('max-w-[8rem] truncate font-semibold', updateVersion !== '—' ? 'text-primary' : 'text-sidebar-foreground/80')} title={updateVersion}>{updateVersion}</span></div>
-      </div>
-      {progressVisible && (
-        <div className="mt-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-[9px] text-sidebar-foreground/75">
-            <span className="truncate">{status?.phase ?? state}</span>
-            <span className="shrink-0 tabular-nums">{percent}%{downloading && status?.transferredBytes !== undefined ? ' · ' + fmtBytes(status.transferredBytes) + '/' + fmtBytes(status.totalBytes) : ''}</span>
+
+      {downloading && (
+        <div className="flex items-center gap-1.5">
+          <div
+            className="relative flex h-8 min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-primary/25 bg-primary/5"
+            role="progressbar"
+            aria-label="Update download progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={downloadPercent}
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 rounded-r-md bg-gradient-to-r from-primary/20 via-primary/25 to-primary/35 transition-[width] duration-300 ease-out"
+              style={{ width: downloadPercent + '%' }}
+            />
+            <span className="relative z-10 flex min-w-0 w-full items-center justify-between gap-1.5 px-2 text-[8px] font-semibold text-foreground">
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <IconLoader2 className="size-3 shrink-0 animate-spin text-primary" />
+                <span className="truncate tabular-nums">{downloadLabel}</span>
+              </span>
+              <span className="shrink-0 tabular-nums text-primary">{downloadPercent}%</span>
+            </span>
           </div>
-          <Progress value={percent} className="h-2 overflow-hidden bg-sidebar-border/70 [&>div]:bg-gradient-to-r [&>div]:from-primary [&>div]:to-cyan-300 [&>div]:shadow-[0_0_10px_color-mix(in_srgb,var(--primary)_35%,transparent)]" />
+          <button
+            type="button"
+            className="grid size-8 shrink-0 place-items-center rounded-lg border border-sidebar-border/70 bg-sidebar-accent/45 text-sidebar-foreground transition-colors hover:border-error/30 hover:bg-error/10 hover:text-error disabled:opacity-40"
+            onClick={() => void cancel()}
+            disabled={busyAny}
+            title="Cancel download"
+            aria-label="Cancel download"
+          >
+            {busy === 'cancel' ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconX className="size-3.5" />}
+          </button>
         </div>
       )}
-      {status?.state === 'completed' && <p className="mt-2 text-[9px] font-semibold text-success">Update installed. Reloading…</p>}
-      {state === 'current' && <p className="mt-2 text-[9px] text-success">This version is up to date.</p>}
-      {state === 'error' && !error && status?.message && <p className="mt-2 line-clamp-2 text-[9px] text-warning" title={status.message}>{status.message}</p>}
-      {error && <p className="mt-2 line-clamp-2 text-[9px] text-error" role="alert">{error}</p>}
+
+      {installing && (
+        <div
+          className="relative flex h-8 w-full items-center overflow-hidden rounded-lg border border-info/25 bg-info/5"
+          role="progressbar"
+          aria-label="Update installation progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={installPercent}
+        >
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 rounded-r-md bg-gradient-to-r from-info/15 via-info/25 to-info/35 transition-[width] duration-500 ease-out"
+            style={{ width: installPercent + '%' }}
+          />
+          <span className="relative z-10 inline-flex w-full items-center justify-center gap-1.5 px-2 text-[9px] font-semibold text-foreground">
+            <IconLoader2 className="size-3 animate-spin text-info" />
+            <span>Installing update</span>
+            <span className="tabular-nums text-info">{installPercent}%</span>
+          </span>
+        </div>
+      )}
+
+      {hasUpdate && (
+        <div className={cn('space-y-1.5', downloading && 'hidden')}>
+          <div className="flex items-center justify-between gap-2 text-[8px] text-sidebar-foreground/65">
+            <span>{status?.packageType === 'delta' ? 'Incremental package' : 'Full package'}</span>
+            <span className="tabular-nums">{fmtBytes(status?.totalBytes)}</span>
+          </div>
+          <button
+            type="button"
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 text-[9px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
+            onClick={() => void download()}
+            disabled={busyAny}
+          >
+            {busy === 'download' ? <IconLoader2 className="size-3 animate-spin" /> : <IconDownload className="size-3.5" />}
+            {failedDownload ? 'Resume download' : 'Download update'}
+          </button>
+        </div>
+      )}
+
+      {downloaded && (
+        <button
+          type="button"
+          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-success/30 bg-success/10 px-2 text-[9px] font-semibold text-success transition-colors hover:bg-success/15 disabled:opacity-60"
+          onClick={() => void install()}
+          disabled={busyAny}
+        >
+          {busy === 'install' ? <IconLoader2 className="size-3 animate-spin" /> : <IconDownload className="size-3.5" />}
+          Install update
+        </button>
+      )}
+
+      {current && (
+        <div className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-success/20 bg-success/5 px-2 text-[9px] font-semibold text-success">
+          <IconCheck className="size-3.5" />
+          <span>Installed version {currentVersion}</span>
+        </div>
+      )}
+
+      {state === 'completed' && (
+        <div className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-success/20 bg-success/5 px-2 text-[9px] font-semibold text-success">
+          <IconCheck className="size-3.5" /> Update installed · Reloading…
+        </div>
+      )}
+
+      {state === 'error' && !failedDownload && (error || status?.message) && (
+        <p className="mt-1.5 line-clamp-2 text-[8px] leading-relaxed text-warning" role="alert" title={error || status?.message}>
+          {error || status?.message}
+        </p>
+      )}
+      {error && state !== 'error' && <p className="mt-1.5 line-clamp-2 text-[8px] text-error" role="alert">{error}</p>}
       {status?.deltaFallback && <p className="mt-1 line-clamp-2 text-[8px] text-warning" title={status.deltaFallback}>{status.deltaFallback}</p>}
-      <div className="mt-2 flex gap-1.5">
-        {hasUpdate && <Button size="sm" className="h-7 flex-1 px-2 text-[10px]" onClick={() => void download()} disabled={busyAny}>
-          {busy === 'download' ? <IconLoader2 className="size-3 animate-spin" /> : <IconDownload className="size-3" />}{state === 'error' ? 'Resume' : 'Update'}
-        </Button>}
-        {downloading && <Button size="sm" variant="outline" className="h-7 flex-1 px-2 text-[10px]" onClick={() => void cancel()} disabled={busyAny}>
-          {busy === 'cancel' ? <IconLoader2 className="size-3 animate-spin" /> : <IconX className="size-3" />}Cancel
-        </Button>}
-        {state === 'downloaded' && <Button size="sm" className="h-7 flex-1 px-2 text-[10px]" onClick={() => void install()} disabled={busyAny}>
-          {busy === 'install' ? <IconLoader2 className="size-3 animate-spin" /> : <IconDownload className="size-3" />}Install
-        </Button>}
-        {installing && <Button size="sm" variant="outline" className="h-7 flex-1 px-2 text-[10px]" disabled><IconLoader2 className="size-3 animate-spin" />Installing…</Button>}
-        {!hasUpdate && !downloading && state !== 'downloaded' && !installing && <Button size="sm" variant="outline" className="h-7 flex-1 px-2 text-[10px]" onClick={() => void checkNow()} disabled={busyAny}>
-          {busy === 'check' ? <IconLoader2 className="size-3 animate-spin" /> : <IconRefresh className="size-3" />}{state === 'current' ? 'Check again' : 'Check updates'}
-        </Button>}
-      </div>
     </div>
   );
 }
@@ -266,7 +381,9 @@ export function Sidebar({
   const [query, setQuery] = useState('');
   const [resultsOpen, setResultsOpen] = useState(false);
   const [activeResult, setActiveResult] = useState(0);
+  const [profileOpen, setProfileOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
+  const profileInitials = user.trim().split(/[\\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HF';
 
   const hits = useMemo<SearchHit[]>(() => {
     const value = query.trim().toLowerCase();
@@ -341,18 +458,42 @@ export function Sidebar({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground" aria-label="Account" title={user}>
-                <span className="grid size-6 place-items-center rounded-full border border-primary/30 bg-primary/10 text-[9px] font-bold text-primary">{(user.slice(0, 2) || 'HF').toUpperCase()}</span>
+                <span className="grid size-6 place-items-center rounded-full border border-primary/30 bg-primary/10 text-[9px] font-bold text-primary">{profileInitials}</span>
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
               <DropdownMenuLabel className="truncate">{user}</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled><IconUserCircle /> Profile</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setProfileOpen(true)}><IconUserCircle /> Profile</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => { onNavigate('Settings'); onCloseMobile(); }}><IconSettings /> Settings</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem className="text-error focus:text-error" onSelect={onSignOut}>Sign out</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
+            <DialogContent className="sm:max-w-sm">
+              <DialogHeader>
+                <DialogTitle>My profile</DialogTitle>
+                <DialogDescription>Account currently signed in to this HyperFamily installation.</DialogDescription>
+              </DialogHeader>
+              <div className="flex items-center gap-3 rounded-xl border border-border/70 bg-secondary/30 p-3">
+                <span className="grid size-11 shrink-0 place-items-center rounded-full border border-primary/25 bg-primary/10 text-sm font-bold text-primary">{profileInitials}</span>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{user}</p>
+                  <p className="mt-0.5 text-[10px] text-muted-foreground">Local HyperFamily account</p>
+                </div>
+              </div>
+              <div className="space-y-1 rounded-lg border border-border/70 px-3 py-2.5">
+                <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Username</p>
+                <p className="break-all text-xs font-medium">{user}</p>
+              </div>
+              <p className="text-[9px] leading-relaxed text-muted-foreground">This installation currently exposes account identity and sign-out controls. Profile editing and password changes are not configured in the account API.</p>
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="outline" onClick={() => { setProfileOpen(false); onNavigate('Settings'); onCloseMobile(); }}>Settings</Button>
+                <Button size="sm" variant="destructive" onClick={() => { setProfileOpen(false); onSignOut(); }}>Sign out</Button>
+              </div>
+            </DialogContent>
+          </Dialog>
           <Button variant="ghost" size="iconSm" className="size-7 shrink-0 p-0 text-sidebar-foreground lg:hidden" onClick={onCloseMobile} aria-label="Close menu"><IconX className="size-4" /></Button>
         </div>
         <div ref={searchRef} className="relative z-20 shrink-0 px-3 pb-2.5 pt-2.5">
@@ -444,7 +585,7 @@ export function Sidebar({
                       const Icon = item.icon;
                       const active = current === item.id;
                       return (
-                        <li key={item.id} className="min-w-0">
+                        <li key={item.id} className="flex min-w-0 justify-center">
                           <button
                             type="button"
                             onClick={() => { onNavigate(item.id); onCloseMobile(); }}
@@ -452,22 +593,14 @@ export function Sidebar({
                             aria-label={item.label}
                             aria-current={active ? 'page' : undefined}
                             className={cn(
-                              'group relative grid h-[clamp(2.65rem,5.5vh,3.2rem)] w-full place-items-center overflow-hidden rounded-xl border transition-[background,border-color,box-shadow,transform] duration-200 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-[0.96]',
+                              'group relative grid size-9 place-items-center rounded-xl transition-[background,color,transform] duration-200 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-95',
                               active
-                                ? 'border-primary/45 bg-gradient-to-br from-primary/20 via-primary/10 to-sidebar-accent/80 text-primary shadow-[0_4px_16px_color-mix(in_srgb,var(--primary)_18%,transparent)] ring-1 ring-primary/15'
-                                : 'border-sidebar-border/55 bg-sidebar-accent/25 text-sidebar-foreground hover:-translate-y-0.5 hover:border-primary/35 hover:bg-sidebar-accent/75 hover:text-primary hover:shadow-[0_5px_14px_rgba(0,0,0,0.12)]',
+                                ? 'bg-primary/10 text-primary shadow-[0_1px_8px_color-mix(in_srgb,var(--primary)_12%,transparent)]'
+                                : 'text-sidebar-foreground hover:bg-sidebar-accent/75 hover:text-foreground',
                             )}
                           >
-                            {active && <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-primary shadow-[0_0_9px_var(--primary)]" />}
-                            {item.badge && <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-warning shadow-[0_0_6px_var(--warning)]" />}
-                            <span className={cn(
-                              'grid size-8 place-items-center rounded-xl transition-all duration-200',
-                              active
-                                ? 'scale-105 bg-primary/15 text-primary'
-                                : 'bg-sidebar-accent/55 text-sidebar-foreground group-hover:scale-110 group-hover:bg-primary/10 group-hover:text-primary',
-                            )}>
-                              <Icon className="size-[19px]" stroke={1.85} />
-                            </span>
+                            {item.badge && <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-warning shadow-[0_0_5px_var(--warning)]" />}
+                            <Icon className="size-5 transition-transform duration-200 group-hover:scale-105" stroke={1.9} />
                             <span className="sr-only">{item.label}</span>
                           </button>
                         </li>
@@ -484,10 +617,10 @@ export function Sidebar({
             <span className={cn('size-1.5 shrink-0 rounded-full', service.state === 'online' ? 'bg-success shadow-[0_0_7px_var(--success)]' : service.state === 'offline' ? 'bg-error' : 'animate-pulse bg-muted-foreground')} />
             <span className="min-w-0 flex-1 truncate text-[9px] font-semibold text-sidebar-foreground">{service.state === 'online' ? 'Service online' : service.state === 'offline' ? 'Service unavailable' : 'Checking service…'}</span>
             <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-sidebar-border/70 pl-1">
-              <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-all duration-200 hover:-translate-y-0.5 hover:bg-primary/10 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Settings' ? 'bg-primary/15 text-primary ring-1 ring-primary/25 shadow-[0_0_12px_color-mix(in_srgb,var(--primary)_12%,transparent)]' : 'text-sidebar-foreground') } aria-label="Settings" title="Settings" aria-current={current === 'Settings' ? 'page' : undefined} onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
+              <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-200 hover:bg-sidebar-accent/70 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Settings' ? 'bg-primary/10 text-primary' : 'text-sidebar-foreground')} aria-label="Settings" title="Settings" aria-current={current === 'Settings' ? 'page' : undefined} onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
                 <IconSettings className="size-4" />
               </button>
-              <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-all duration-200 hover:-translate-y-0.5 hover:bg-primary/10 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Diagnostics' ? 'bg-primary/15 text-primary ring-1 ring-primary/25 shadow-[0_0_12px_color-mix(in_srgb,var(--primary)_12%,transparent)]' : 'text-sidebar-foreground') } aria-label="Diagnostics" title="Diagnostics" aria-current={current === 'Diagnostics' ? 'page' : undefined} onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
+              <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-200 hover:bg-sidebar-accent/70 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Diagnostics' ? 'bg-primary/10 text-primary' : 'text-sidebar-foreground')} aria-label="Diagnostics" title="Diagnostics" aria-current={current === 'Diagnostics' ? 'page' : undefined} onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
                 <IconShieldCheck className="size-4" />
               </button>
             </div>
