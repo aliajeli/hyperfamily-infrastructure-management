@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBell, IconChevronLeft, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldCheck, IconUserCircle, IconX } from '@tabler/icons-react';
+import { IconBell, IconCloudDownload, IconDownload, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldCheck, IconUserCircle, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -260,7 +260,6 @@ export function Sidebar({
   user: string;
   onSignOut: () => void;
 }) {
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ Workspace: true, Operations: true, System: true });
   const { branches, devices, navigate } = useConsole();
   const service = useServiceStatus();
   const attention = devices.filter((device) => isAttention(device.status)).length;
@@ -390,18 +389,57 @@ export function Sidebar({
             </div>
           )}
         </div>
-        <nav className="min-h-0 flex-1 space-y-[clamp(0.3rem,0.7vh,0.55rem)] overflow-hidden px-3 pb-2 pt-1">
-          {navGroups.map((group) => {
-            const stacked = group.title === 'Workspace';
+        <nav aria-label="Workspace navigation" className="min-h-0 flex-1 overflow-hidden px-3 py-3">
+          {navGroups.map((group, groupIndex) => {
+            const workspace = group.title === 'Workspace';
             return (
-              <section key={group.title} className="min-w-0">
-                <button type="button" aria-expanded={Boolean(openGroups[group.title])} className="mb-1 flex min-h-5 w-full items-center gap-2 rounded-lg px-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-sidebar-foreground/75 transition-colors hover:text-foreground" onClick={() => setOpenGroups((state) => ({ ...state, [group.title]: !state[group.title] }))}>
-                  <span className="size-1.5 shrink-0 rounded-full bg-primary/80" />
-                  <span>{group.title}</span><span className="h-px min-w-0 flex-1 bg-sidebar-border/80" />
-                  <IconChevronLeft className={cn('size-3 shrink-0 transition-transform duration-200', openGroups[group.title] && '-rotate-90')} />
-                </button>
-                {openGroups[group.title] && (
-                  <ul className={cn('grid gap-1', stacked ? 'grid-cols-1' : 'grid-cols-2')}>
+              <section key={group.title} className={cn('min-w-0', groupIndex > 0 && 'mt-3 border-t border-sidebar-border/70 pt-3')}>
+                {workspace ? (
+                  <>
+                    <div className="mb-2 flex items-center gap-2 px-1.5">
+                      <span className="h-4 w-[3px] rounded-full bg-primary shadow-[0_0_8px_color-mix(in_srgb,var(--primary)_45%,transparent)]" />
+                      <span className="text-[9px] font-extrabold uppercase tracking-[0.18em] text-sidebar-foreground/75">Workspace</span>
+                      <span className="h-px flex-1 bg-gradient-to-r from-sidebar-border/80 to-transparent" />
+                    </div>
+                    <ul className="space-y-1.5">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const active = current === item.id;
+                        return (
+                          <li key={item.id} className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => { onNavigate(item.id); onCloseMobile(); }}
+                              title={item.label}
+                              aria-label={item.label}
+                              aria-current={active ? 'page' : undefined}
+                              className={cn(
+                                'group relative flex h-[clamp(2.35rem,4.7vh,2.85rem)] w-full items-center gap-2.5 overflow-hidden rounded-xl border px-2.5 text-left transition-[background,border-color,box-shadow,transform] duration-200 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-[0.985]',
+                                active
+                                  ? 'border-primary/35 bg-gradient-to-r from-primary/15 via-primary/8 to-sidebar-accent/70 text-sidebar-accent-foreground shadow-[0_3px_14px_color-mix(in_srgb,var(--primary)_12%,transparent)]'
+                                  : 'border-transparent bg-sidebar-accent/20 text-sidebar-foreground hover:translate-x-0.5 hover:border-sidebar-border/80 hover:bg-sidebar-accent/55 hover:text-foreground',
+                              )}
+                            >
+                              {active && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-primary shadow-[0_0_10px_var(--primary)]" />}
+                              <span className={cn(
+                                'grid size-7 shrink-0 place-items-center rounded-lg border transition-all duration-200',
+                                active
+                                  ? 'border-primary/30 bg-primary/15 text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                                  : 'border-sidebar-border/60 bg-sidebar-accent/55 text-sidebar-foreground group-hover:border-primary/25 group-hover:bg-primary/10 group-hover:text-primary',
+                              )}>
+                                <Icon className="size-[17px]" stroke={1.9} />
+                              </span>
+                              {showLabels && <span className="min-w-0 flex-1 truncate text-[10px] font-semibold tracking-[0.01em]">{item.label}</span>}
+                              {showLabels && item.badge && <Badge variant="outline" className="min-h-0 border-warning/40 bg-sidebar px-1 py-0 text-[7px] font-bold uppercase leading-3 text-warning">{item.badge}</Badge>}
+                              {active && <span aria-hidden="true" className="mr-1 size-1.5 shrink-0 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]" />}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                ) : (
+                  <ul className="grid grid-cols-2 gap-2">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       const active = current === item.id;
@@ -413,21 +451,24 @@ export function Sidebar({
                             title={item.label}
                             aria-label={item.label}
                             aria-current={active ? 'page' : undefined}
-                            style={{ height: stacked ? 'clamp(2rem, 4.2vh, 2.55rem)' : 'clamp(2.5rem, 5.1vh, 3.15rem)' }}
                             className={cn(
-                              'group relative flex min-h-0 w-full items-center rounded-lg border transition-all duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary',
-                              stacked ? 'flex-row justify-start gap-2 px-2.5 py-1 text-left' : 'flex-col justify-center gap-1 px-1 py-1 text-center',
+                              'group relative grid h-[clamp(2.65rem,5.5vh,3.2rem)] w-full place-items-center overflow-hidden rounded-xl border transition-[background,border-color,box-shadow,transform] duration-200 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-[0.96]',
                               active
-                                ? 'border-primary/30 bg-gradient-to-b from-primary/15 to-sidebar-accent/70 text-sidebar-accent-foreground shadow-[0_4px_14px_color-mix(in_srgb,var(--primary)_12%,transparent)]'
-                                : 'border-transparent bg-sidebar-accent/15 text-sidebar-foreground hover:-translate-y-0.5 hover:border-sidebar-border hover:bg-sidebar-accent/65 hover:text-foreground hover:shadow-sm',
+                                ? 'border-primary/45 bg-gradient-to-br from-primary/20 via-primary/10 to-sidebar-accent/80 text-primary shadow-[0_4px_16px_color-mix(in_srgb,var(--primary)_18%,transparent)] ring-1 ring-primary/15'
+                                : 'border-sidebar-border/55 bg-sidebar-accent/25 text-sidebar-foreground hover:-translate-y-0.5 hover:border-primary/35 hover:bg-sidebar-accent/75 hover:text-primary hover:shadow-[0_5px_14px_rgba(0,0,0,0.12)]',
                             )}
                           >
-                            <span className={cn('grid size-6 shrink-0 place-items-center rounded-lg border transition-colors', active ? 'border-primary/20 bg-primary/15 text-primary' : 'border-sidebar-border/50 bg-sidebar-accent/45 text-sidebar-foreground group-hover:border-primary/20 group-hover:bg-primary/10 group-hover:text-primary')}>
-                              <Icon className={stacked ? 'size-4' : 'size-[17px]'} stroke={1.8} />
+                            {active && <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-primary shadow-[0_0_9px_var(--primary)]" />}
+                            {item.badge && <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-warning shadow-[0_0_6px_var(--warning)]" />}
+                            <span className={cn(
+                              'grid size-8 place-items-center rounded-xl transition-all duration-200',
+                              active
+                                ? 'scale-105 bg-primary/15 text-primary'
+                                : 'bg-sidebar-accent/55 text-sidebar-foreground group-hover:scale-110 group-hover:bg-primary/10 group-hover:text-primary',
+                            )}>
+                              <Icon className="size-[19px]" stroke={1.85} />
                             </span>
-                            {showLabels && <span className={cn('w-full font-semibold leading-tight', stacked ? 'text-left text-[10px]' : 'line-clamp-2 text-center text-[9px]')}>{item.label}</span>}
-                            {showLabels && item.badge && <Badge variant="outline" className="absolute -right-1 -top-1 min-h-0 border-warning/40 bg-sidebar px-1 py-0 text-[7px] font-bold uppercase leading-3 text-warning shadow-sm">{item.badge}</Badge>}
-                            {active && <span aria-hidden="true" className={cn('absolute rounded-full bg-primary shadow-[0_0_8px_var(--primary)]', stacked ? 'inset-y-1.5 left-0 w-[2px]' : 'inset-x-2 bottom-0 h-[2px]')} />}
+                            <span className="sr-only">{item.label}</span>
                           </button>
                         </li>
                       );
@@ -443,11 +484,11 @@ export function Sidebar({
             <span className={cn('size-1.5 shrink-0 rounded-full', service.state === 'online' ? 'bg-success shadow-[0_0_7px_var(--success)]' : service.state === 'offline' ? 'bg-error' : 'animate-pulse bg-muted-foreground')} />
             <span className="min-w-0 flex-1 truncate text-[9px] font-semibold text-sidebar-foreground">{service.state === 'online' ? 'Service online' : service.state === 'offline' ? 'Service unavailable' : 'Checking service…'}</span>
             <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-sidebar-border/70 pl-1">
-              <button type="button" className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[8px] font-semibold text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Settings" title="Settings" onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
-                <IconSettings className="size-3.5" /><span>Settings</span>
+              <button type="button" className="grid size-7 shrink-0 place-items-center rounded-lg text-sidebar-foreground transition-all duration-200 hover:-translate-y-0.5 hover:bg-primary/10 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95" aria-label="Settings" title="Settings" onClick={() => { onNavigate('Settings'); onCloseMobile(); }}>
+                <IconSettings className="size-4" />
               </button>
-              <button type="button" className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[8px] font-semibold text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Diagnostics" title="Diagnostics" onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
-                <IconShieldCheck className="size-3.5" /><span>Diagnostics</span>
+              <button type="button" className="grid size-7 shrink-0 place-items-center rounded-lg text-sidebar-foreground transition-all duration-200 hover:-translate-y-0.5 hover:bg-primary/10 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95" aria-label="Diagnostics" title="Diagnostics" onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
+                <IconShieldCheck className="size-4" />
               </button>
             </div>
           </div>

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   IconActivity,
   IconAlertTriangle,
-  IconCheck,
   IconCircleDot,
   IconDeviceDesktop,
   IconInfoCircle,
+  IconFilter,
   IconNetwork,
   IconPlus,
   IconRefresh,
@@ -13,6 +13,7 @@ import {
   IconServerBolt,
   IconTrash,
   IconVideo,
+  IconX,
   IconWifi,
 } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
@@ -446,11 +447,11 @@ function layoutGraph(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
   for (const [row, entries] of rows) {
     maxRow = Math.max(maxRow, row);
     maxColumns = Math.max(maxColumns, entries.length);
-    entries.forEach((node, index) => positions.set(node.id, { x: 54 + index * 232, y: 48 + row * 158 }));
+    entries.forEach((node, index) => positions.set(node.id, { x: 34 + index * 208, y: 34 + row * 132 }));
   }
   return {
-    width: Math.max(920, maxColumns * 232 + 108),
-    height: Math.max(300, (maxRow + 1) * 158 + 98),
+    width: Math.max(680, maxColumns * 208 + 68),
+    height: Math.max(260, (maxRow + 1) * 132 + 68),
     positions,
   };
 }
@@ -476,22 +477,33 @@ function edgeColour(edge: GraphEdge, mode: ViewMode, selected: boolean): string 
 }
 
 function EdgeLegend() {
-  const items: { relation: Relation; label: string; className: string }[] = [
-    { relation: 'discovered', label: 'CDP / LLDP', className: 'border-primary' },
-    { relation: 'manual', label: 'Manual', className: 'border-info border-dashed' },
-    { relation: 'observed', label: 'MAC / IP observed', className: 'border-success border-dotted' },
-    { relation: 'inferred', label: 'Inferred', className: 'border-warning border-dashed' },
-    { relation: 'logical', label: 'Logical relation', className: 'border-muted-foreground border-dashed' },
+  const items: { relation: Relation; label: string; className: string; detail: string }[] = [
+    { relation: 'discovered', label: 'CDP / LLDP', className: 'border-primary', detail: 'Neighbour information read from Cisco switch discovery tables.' },
+    { relation: 'manual', label: 'Manual', className: 'border-info border-dashed', detail: 'A connection explicitly recorded by an operator.' },
+    { relation: 'observed', label: 'Observed', className: 'border-success border-dotted', detail: 'A MAC or address association seen in switch data.' },
+    { relation: 'inferred', label: 'Inferred', className: 'border-warning border-dashed', detail: 'A weaker address or name association, not a confirmed cable.' },
+    { relation: 'logical', label: 'Logical', className: 'border-muted-foreground border-dashed', detail: 'Inventory or NVR channel relationship; not a physical link.' },
   ];
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2 border-t border-border/70 px-3 py-2.5">
-      {items.map((item) => (
-        <span key={item.relation} className="inline-flex items-center gap-1.5 text-[10px] text-muted-foreground">
-          <span className={cn('w-6 border-t-2', item.className)} />
-          {item.label}
-        </span>
-      ))}
-    </div>
+    <details className="border-t border-border/70">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[10px] font-semibold text-muted-foreground transition-colors hover:text-foreground">
+        <IconInfoCircle className="size-3.5 text-info" />
+        Connection evidence
+        <span className="font-normal">· 5 relationship types</span>
+        <span className="ml-auto text-[9px] font-normal">Show legend</span>
+      </summary>
+      <div className="grid grid-cols-1 gap-2 border-t border-border/60 bg-secondary/15 px-3 py-2 sm:grid-cols-2 xl:grid-cols-3">
+        {items.map((item) => (
+          <div key={item.relation} className="flex min-w-0 items-start gap-2">
+            <span className={cn('mt-1.5 w-6 shrink-0 border-t-2', item.className)} />
+            <div className="min-w-0">
+              <p className="text-[9px] font-semibold">{item.label}</p>
+              <p className="text-[9px] leading-relaxed text-muted-foreground">{item.detail}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -516,22 +528,25 @@ function TopologyBoard({
   const attention = graph.nodes.filter((node) => ['offline', 'warning'].includes(node.status.toLowerCase())).length;
 
   return (
-    <Card className="overflow-hidden">
-      <CardHeader className="gap-2 border-b border-border/70 bg-secondary/20 px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <IconNetwork className="size-4 text-primary" />
-              {graph.branch.name}
-            </CardTitle>
-            <CardDescription className="mt-1">
-              {graph.branch.warehouseId || 'No warehouse ID'} · {graph.nodes.length} visible nodes · {graph.edges.length} connections
-            </CardDescription>
+    <Card className="min-w-0 overflow-hidden">
+      <CardHeader className="gap-2 border-b border-border/70 bg-gradient-to-r from-secondary/35 via-card to-card px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
+              <IconNetwork className="size-[17px]" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="truncate text-sm">{graph.branch.name}</CardTitle>
+              <CardDescription className="mt-0.5 truncate text-[9px]">
+                {graph.branch.warehouseId || 'No warehouse ID'} · {graph.nodes.length} devices and endpoints
+              </CardDescription>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="outline">{discovered} discovered</Badge>
-            <Badge variant="outline">{manual} manual</Badge>
-            {attention > 0 && <Badge variant="warning">{attention} need attention</Badge>}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[9px]">
+            <span className="rounded-full border border-border/80 bg-background/50 px-2 py-1 text-muted-foreground">{graph.edges.length} links</span>
+            <span className="rounded-full border border-primary/25 bg-primary/5 px-2 py-1 text-primary">{discovered} discovered</span>
+            {manual > 0 && <span className="rounded-full border border-info/25 bg-info/5 px-2 py-1 text-info">{manual} manual</span>}
+            {attention > 0 && <span className="rounded-full border border-warning/30 bg-warning/5 px-2 py-1 text-warning">{attention} attention</span>}
           </div>
         </div>
       </CardHeader>
@@ -540,15 +555,9 @@ function TopologyBoard({
       ) : (
         <>
           <CardContent className="p-0">
-            <div className="relative max-h-[590px] overflow-auto bg-secondary/10">
-              <div
-                className="relative"
-                style={{ width: layout.width * zoom, height: layout.height * zoom }}
-              >
-                <div
-                  className="absolute left-0 top-0 origin-top-left"
-                  style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}
-                >
+            <div className="relative h-[clamp(280px,52vh,560px)] overflow-auto bg-[radial-gradient(circle_at_1px_1px,color-mix(in_srgb,var(--border)_65%,transparent)_1px,transparent_0)] [background-size:20px_20px]">
+              <div className="relative" style={{ width: layout.width * zoom, height: layout.height * zoom }}>
+                <div className="absolute left-0 top-0 origin-top-left" style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}>
                   <svg
                     aria-label={graph.branch.name + ' network connections'}
                     className="absolute inset-0"
@@ -557,34 +566,34 @@ function TopologyBoard({
                     viewBox={`0 0 ${layout.width} ${layout.height}`}
                   >
                     <defs>
-                      <pattern id={`topology-grid-${graph.branch.id}`} width="22" height="22" patternUnits="userSpaceOnUse">
-                        <circle cx="1" cy="1" r="0.8" fill="var(--border)" opacity="0.55" />
+                      <pattern id={`topology-grid-${graph.branch.id}`} width="20" height="20" patternUnits="userSpaceOnUse">
+                        <circle cx="1" cy="1" r="0.8" fill="var(--border)" opacity="0.35" />
                       </pattern>
                     </defs>
-                    <rect width="100%" height="100%" fill={`url(#topology-grid-${graph.branch.id})`} />
+                    <rect width="100%" height="100%" fill={`url(#topology-grid-${graph.branch.id})`} pointerEvents="none" />
                     {graph.edges.map((edge) => {
                       const source = layout.positions.get(edge.sourceId);
                       const target = layout.positions.get(edge.targetId);
                       if (!source || !target) return null;
                       const sameRow = Math.abs(source.y - target.y) < 20;
-                      let x1 = source.x + 94;
-                      let y1 = source.y + 92;
-                      let x2 = target.x + 94;
+                      let x1 = source.x + 88;
+                      let y1 = source.y + 78;
+                      let x2 = target.x + 88;
                       let y2 = target.y;
                       if (sameRow) {
                         const sourceBefore = source.x < target.x;
-                        x1 = sourceBefore ? source.x + 190 : source.x;
-                        y1 = source.y + 45;
-                        x2 = sourceBefore ? target.x : target.x + 190;
-                        y2 = target.y + 45;
+                        x1 = source.x + (sourceBefore ? 176 : 0);
+                        y1 = source.y + 39;
+                        x2 = target.x + (sourceBefore ? 0 : 176);
+                        y2 = target.y + 39;
                       } else if (source.y > target.y) {
                         y1 = source.y;
-                        y2 = target.y + 92;
+                        y2 = target.y + 78;
                       }
                       const midY = (y1 + y2) / 2;
                       const midX = (x1 + x2) / 2;
                       const path = sameRow
-                        ? `M ${x1} ${y1} C ${midX} ${y1 - 42}, ${midX} ${y2 - 42}, ${x2} ${y2}`
+                        ? `M ${x1} ${y1} C ${midX} ${y1 - 32}, ${midX} ${y2 - 32}, ${x2} ${y2}`
                         : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
                       const active = selected?.kind === 'edge' && selected.branchId === graph.branch.id && selected.id === edge.id;
                       const dash = edge.relation === 'inferred' ? '2 7' : edge.relation === 'manual' || edge.relation === 'logical' ? '8 6' : edge.relation === 'observed' ? '3 5' : undefined;
@@ -593,21 +602,30 @@ function TopologyBoard({
                           <path
                             d={path}
                             fill="none"
-                            stroke={edgeColour(edge, mode, Boolean(active))}
-                            strokeWidth={active ? 4 : 2.2}
-                            strokeDasharray={dash}
+                            stroke="var(--background)"
+                            strokeWidth={active ? 11 : 8}
                             strokeLinecap="round"
                             pointerEvents="stroke"
                             cursor="pointer"
                             onClick={(event) => { event.stopPropagation(); onSelectEdge(graph.branch.id, edge.id); }}
-                            opacity={active ? 1 : 0.82}
+                            opacity="0.9"
+                          />
+                          <path
+                            d={path}
+                            fill="none"
+                            stroke={edgeColour(edge, mode, Boolean(active))}
+                            strokeWidth={active ? 3.5 : 2}
+                            strokeDasharray={dash}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                            opacity={active ? 1 : 0.78}
                           />
                           {edge.sourcePort && (
                             <text
                               x={midX}
-                              y={sameRow ? midY - 30 : midY - 5}
+                              y={sameRow ? midY - 23 : midY - 4}
                               fill="var(--muted-foreground)"
-                              fontSize="9"
+                              fontSize="8.5"
                               textAnchor="middle"
                             >
                               {edge.sourcePort}{edge.targetPort ? ' ↔ ' + edge.targetPort : ''}
@@ -622,43 +640,47 @@ function TopologyBoard({
                     const position = layout.positions.get(node.id);
                     if (!position) return null;
                     const active = selected?.kind === 'node' && selected.branchId === graph.branch.id && selected.id === node.id;
-                    const isExternal = node.kind === 'external';
+                    const external = node.kind === 'external';
                     return (
                       <button
                         type="button"
                         key={node.id}
                         onClick={() => onSelectNode(graph.branch.id, node.id)}
                         aria-pressed={Boolean(active)}
+                        aria-label={node.name + ', ' + statusText(node.status) + ', ' + (node.ip || 'IP not recorded')}
+                        title={node.name}
                         className={cn(
-                          'absolute z-10 flex min-h-[92px] w-[190px] flex-col justify-between rounded-xl border bg-card/95 p-3 text-left shadow-md backdrop-blur transition-all hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary',
-                          active ? 'border-primary ring-2 ring-primary/25 shadow-lg' : isExternal ? 'border-dashed border-warning/60' : 'border-border',
+                          'absolute z-10 flex min-h-[78px] w-[176px] flex-col justify-between rounded-xl border bg-card/95 p-2.5 text-left shadow-[0_3px_10px_rgba(0,0,0,0.10)] backdrop-blur transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(0,0,0,0.16)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+                          active
+                            ? 'border-primary/60 ring-2 ring-primary/25 shadow-[0_8px_24px_color-mix(in_srgb,var(--primary)_18%,transparent)]'
+                            : external ? 'border-dashed border-warning/60 hover:border-warning' : 'border-border/85 hover:border-primary/45',
                         )}
                         style={{ left: position.x, top: position.y }}
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span className={cn(
-                            'grid size-9 shrink-0 place-items-center rounded-lg',
+                            'grid size-8 shrink-0 place-items-center rounded-lg',
                             node.kind === 'camera' ? 'bg-info/10 text-info'
-                              : node.kind === 'external' ? 'bg-warning/10 text-warning'
+                              : external ? 'bg-warning/10 text-warning'
                                 : 'bg-primary/10 text-primary',
                           )}>
                             {iconForNode(node)}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-[11px] font-semibold" title={node.name}>{node.name}</p>
-                            <p className="truncate text-[9px] text-muted-foreground">
+                            <p className="truncate text-[10px] font-bold leading-tight" title={node.name}>{node.name}</p>
+                            <p className="mt-0.5 truncate text-[9px] text-muted-foreground">
                               {node.kind === 'camera' ? 'Camera channel'
-                                : node.kind === 'external' ? 'Unregistered neighbour'
+                                : external ? 'Unregistered neighbour'
                                   : deviceTypeLabel(node.deviceType)}
                             </p>
                           </div>
-                          <span className={cn('size-2 shrink-0 rounded-full', statusDot(node.status))} />
+                          <span className={cn('size-2 shrink-0 rounded-full ring-2 ring-card', statusDot(node.status))} title={statusText(node.status)} />
                         </div>
-                        <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                          <code className="truncate text-[9px] text-muted-foreground">{node.ip || node.model || 'No management IP'}</code>
-                          <Badge variant={statusTone(node.status)} className="shrink-0 px-1.5 py-0 text-[8px]">
-                            {isExternal ? 'External' : statusText(node.status)}
-                          </Badge>
+                        <div className="mt-2 flex min-w-0 items-center justify-between gap-2 border-t border-border/60 pt-1.5">
+                          <code className="min-w-0 truncate text-[9px] text-muted-foreground">{node.ip || node.model || 'No IP'}</code>
+                          <span className={cn('shrink-0 text-[8px] font-semibold', external ? 'text-warning' : node.status.toLowerCase() === 'online' ? 'text-success' : node.status.toLowerCase() === 'offline' ? 'text-error' : 'text-muted-foreground')}>
+                            {external ? 'External' : statusText(node.status)}
+                          </span>
                         </div>
                       </button>
                     );
@@ -669,30 +691,13 @@ function TopologyBoard({
           </CardContent>
           <EdgeLegend />
           {graph.edges.length === 0 && (
-            <div className="mx-3 mb-3 flex items-start gap-2 rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-[10px] text-muted-foreground">
-              <IconInfoCircle className="mt-0.5 size-4 shrink-0 text-info" />
-              No persisted links are available yet. Read registered Cisco switches to collect CDP/LLDP data, or record a confirmed connection manually. The map does not scan the network.
+            <div className="mx-3 mb-3 flex items-start gap-2 rounded-lg border border-info/25 bg-info/5 px-3 py-2 text-[9px] text-muted-foreground">
+              <IconInfoCircle className="mt-0.5 size-3.5 shrink-0 text-info" />
+              No persisted links yet. Read registered Cisco switches to collect CDP/LLDP data, or add an operator-confirmed connection. This map never scans the network.
             </div>
           )}
         </>
       )}
-    </Card>
-  );
-}
-
-function MetricCard({ label, value, detail, icon, tone }: {
-  label: string; value: number; detail: string; icon: ReactNode; tone: string;
-}) {
-  return (
-    <Card>
-      <CardContent className="flex min-w-0 items-center gap-3 p-3">
-        <span className={cn('grid size-9 shrink-0 place-items-center rounded-lg', tone)}>{icon}</span>
-        <div className="min-w-0">
-          <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
-          <p className="text-xl font-bold tabular-nums">{value.toLocaleString()}</p>
-          <p className="truncate text-[9px] text-muted-foreground">{detail}</p>
-        </div>
-      </CardContent>
     </Card>
   );
 }
@@ -703,40 +708,16 @@ function SelectionInspector({
   onOpenDevice,
   onOpenBranch,
   onDeleteLink,
+  onClose,
 }: {
   selection: Selection;
   graph: BranchGraph | undefined;
   onOpenDevice: (node: GraphNode) => void;
   onOpenBranch: (branchId: string) => void;
   onDeleteLink: (linkId: string) => void;
+  onClose: () => void;
 }) {
-  if (!selection || !graph) {
-    return (
-      <Card className="xl:sticky xl:top-4">
-        <CardHeader>
-          <CardTitle className="text-sm">Topology inspector</CardTitle>
-          <CardDescription>Select a device or a connection on the map.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-0">
-          <div className="rounded-lg border border-dashed border-border bg-secondary/20 p-4 text-center">
-            <IconNetwork className="mx-auto size-8 text-primary/70" />
-            <p className="mt-2 text-xs font-semibold">Network context</p>
-            <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
-              Inspect device identity, reachability, discovered neighbours, port pairs and the evidence behind every connection.
-            </p>
-          </div>
-          <div className="space-y-2 text-[10px] text-muted-foreground">
-            <p className="font-semibold text-foreground">Connection evidence</p>
-            <p><span className="font-semibold text-primary">Discovered</span> · Read from CDP or LLDP on a switch.</p>
-            <p><span className="font-semibold text-info">Manual</span> · Explicitly recorded by an operator.</p>
-            <p><span className="font-semibold text-success">Observed</span> · Based on a learned MAC or address association.</p>
-            <p><span className="font-semibold text-warning">Inferred</span> · An address/name association without a matching learned MAC.</p>
-            <p><span className="font-semibold">Logical</span> · Inventory parent or NVR channel relationship, not a cable.</p>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
+  if (!selection || !graph) return null;
 
   const node = selection.kind === 'node' ? graph.nodes.find((item) => item.id === selection.id) : undefined;
   const edge = selection.kind === 'edge' ? graph.edges.find((item) => item.id === selection.id) : undefined;
@@ -746,42 +727,43 @@ function SelectionInspector({
     const connected = graph.edges.filter((item) => item.sourceId === node.id || item.targetId === node.id);
     const device = node.device;
     return (
-      <Card className="xl:sticky xl:top-4">
-        <CardHeader className="border-b border-border/70 px-4 py-3">
-          <div className="flex items-start gap-2">
-            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">{iconForNode(node)}</span>
+      <Card className="h-fit min-w-0 overflow-hidden xl:sticky xl:top-4">
+        <CardHeader className="border-b border-border/70 px-3 py-3">
+          <div className="flex min-w-0 items-start gap-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">{iconForNode(node)}</span>
             <div className="min-w-0 flex-1">
               <CardTitle className="truncate text-sm">{node.name}</CardTitle>
-              <CardDescription className="mt-1">{node.kind === 'camera' ? 'Camera channel' : node.kind === 'external' ? 'Unregistered neighbour' : deviceTypeLabel(node.deviceType)}</CardDescription>
+              <CardDescription className="mt-0.5">{node.kind === 'camera' ? 'Camera channel' : node.kind === 'external' ? 'Unregistered neighbour' : deviceTypeLabel(node.deviceType)}</CardDescription>
             </div>
             <Badge variant={statusTone(node.status)}>{statusText(node.status)}</Badge>
+            <Button size="iconSm" variant="ghost" className="size-7 shrink-0" onClick={onClose} aria-label="Close inspector"><IconX className="size-4" /></Button>
           </div>
         </CardHeader>
-        <CardContent className="space-y-3 p-4">
+        <CardContent className="space-y-3 p-3">
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-md bg-secondary/40 p-2">
+            <div className="rounded-lg border border-border/70 bg-secondary/25 p-2">
               <p className="text-[9px] text-muted-foreground">Management IP</p>
               <p className="mt-1 break-all font-mono text-[10px] font-semibold">{node.ip || '—'}</p>
             </div>
-            <div className="rounded-md bg-secondary/40 p-2">
+            <div className="rounded-lg border border-border/70 bg-secondary/25 p-2">
               <p className="text-[9px] text-muted-foreground">MAC address</p>
               <p className="mt-1 break-all font-mono text-[10px] font-semibold">{node.mac || '—'}</p>
             </div>
           </div>
           {device && (
-            <>
-              <div className="space-y-2 text-[10px]">
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Vendor / model</span><span className="text-right font-medium">{[device.vendor, device.model].filter(Boolean).join(' · ') || '—'}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Location</span><span className="text-right font-medium">{device.location || '—'}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Management VLAN</span><span className="font-medium">{device.managementVlan ?? '—'}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Last checked</span><span className="text-right font-medium">{dateLabel(device.lastCheckedAt)}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">ICMP latency</span><span className="font-medium">{device.latencyMs === null ? '—' : device.latencyMs + ' ms'}</span></div>
-              </div>
-              {device.monitorDetail && <p className="rounded-md border border-border/70 p-2 text-[10px] text-muted-foreground">{device.monitorDetail}</p>}
-            </>
+            <div className="space-y-2 rounded-lg border border-border/70 p-2.5 text-[10px]">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">Inventory details</p>
+              <div className="flex justify-between gap-3"><span className="text-muted-foreground">Vendor / model</span><span className="text-right font-medium">{[device.vendor, device.model].filter(Boolean).join(' · ') || '—'}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-muted-foreground">Location</span><span className="text-right font-medium">{device.location || '—'}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-muted-foreground">Management VLAN</span><span className="font-medium">{device.managementVlan ?? '—'}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-muted-foreground">Last checked</span><span className="text-right font-medium">{dateLabel(device.lastCheckedAt)}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-muted-foreground">ICMP latency</span><span className="font-medium">{device.latencyMs === null ? '—' : device.latencyMs + ' ms'}</span></div>
+              {device.monitorDetail && <p className="border-t border-border/70 pt-2 text-muted-foreground">{device.monitorDetail}</p>}
+            </div>
           )}
           {node.camera && (
-            <div className="space-y-2 text-[10px]">
+            <div className="space-y-2 rounded-lg border border-border/70 p-2.5 text-[10px]">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">Camera channel</p>
               <div className="flex justify-between gap-3"><span className="text-muted-foreground">NVR channel</span><span className="font-medium">{node.camera.channelId}</span></div>
               <div className="flex justify-between gap-3"><span className="text-muted-foreground">Management port</span><span className="font-medium">{node.camera.managementPort || '—'}</span></div>
               <div className="flex justify-between gap-3"><span className="text-muted-foreground">Last checked</span><span className="text-right font-medium">{dateLabel(node.camera.lastCheckedAt)}</span></div>
@@ -793,12 +775,12 @@ function SelectionInspector({
               <Badge variant="secondary">{connected.length}</Badge>
             </div>
             {connected.length ? (
-              <div className="space-y-1.5">
+              <div className="max-h-52 space-y-1.5 overflow-y-auto">
                 {connected.map((item) => {
                   const peerId = item.sourceId === node.id ? item.targetId : item.sourceId;
                   const peer = nodeById.get(peerId);
                   return (
-                    <div key={item.id} className="flex items-center gap-2 rounded-md border border-border/70 px-2 py-1.5">
+                    <div key={item.id} className="flex items-center gap-2 rounded-lg border border-border/70 px-2 py-1.5">
                       <span className={cn('size-1.5 shrink-0 rounded-full', item.status === 'up' ? 'bg-success' : item.status === 'down' ? 'bg-error' : 'bg-muted-foreground/50')} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[10px] font-semibold">{peer?.name || 'Unknown peer'}</p>
@@ -826,22 +808,27 @@ function SelectionInspector({
     const source = nodeById.get(edge.sourceId);
     const target = nodeById.get(edge.targetId);
     return (
-      <Card className="xl:sticky xl:top-4">
-        <CardHeader className="border-b border-border/70 px-4 py-3">
-          <CardTitle className="text-sm">Connection details</CardTitle>
-          <CardDescription>{edge.relation === 'discovered' ? 'Observed by switch neighbour discovery' : edge.relation === 'manual' ? 'Operator-recorded connection' : edge.relation === 'logical' ? 'Logical inventory relationship' : 'Address / MAC association'}</CardDescription>
+      <Card className="h-fit min-w-0 overflow-hidden xl:sticky xl:top-4">
+        <CardHeader className="border-b border-border/70 px-3 py-3">
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <CardTitle className="text-sm">Connection details</CardTitle>
+              <CardDescription className="mt-0.5">{edge.relation === 'discovered' ? 'CDP / LLDP discovered' : edge.relation === 'manual' ? 'Operator recorded' : edge.relation === 'logical' ? 'Logical inventory relationship' : edge.relation === 'observed' ? 'Observed association' : 'Inferred association'}</CardDescription>
+            </div>
+            <Button size="iconSm" variant="ghost" className="size-7 shrink-0" onClick={onClose} aria-label="Close inspector"><IconX className="size-4" /></Button>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-3 p-4">
-          <div className="rounded-lg bg-secondary/40 p-3">
+        <CardContent className="space-y-3 p-3">
+          <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
             <p className="text-[10px] font-semibold">{source?.name || 'Unknown device'}</p>
-            <p className="my-1 font-mono text-[10px] text-muted-foreground">{edge.sourcePort || 'Port not specified'}</p>
-            <div className="my-1 border-t border-dashed border-border" />
+            <p className="mt-1 font-mono text-[9px] text-muted-foreground">{edge.sourcePort || 'Port not specified'}</p>
+            <div className="my-2 border-t border-dashed border-border" />
             <p className="text-[10px] font-semibold">{target?.name || 'Unknown device'}</p>
-            <p className="mt-1 font-mono text-[10px] text-muted-foreground">{edge.targetPort || 'Port not specified'}</p>
+            <p className="mt-1 font-mono text-[9px] text-muted-foreground">{edge.targetPort || 'Port not specified'}</p>
           </div>
           <div className="space-y-2 text-[10px]">
             <div className="flex justify-between gap-3"><span className="text-muted-foreground">Evidence</span><span className="text-right font-medium">{edge.evidence}</span></div>
-            <div className="flex justify-between gap-3"><span className="text-muted-foreground">Connection</span><span className="font-medium">{edge.medium}</span></div>
+            <div className="flex justify-between gap-3"><span className="text-muted-foreground">Medium</span><span className="font-medium">{edge.medium}</span></div>
             <div className="flex justify-between gap-3"><span className="text-muted-foreground">Link state</span><Badge variant={edge.status === 'up' ? 'success' : edge.status === 'down' ? 'error' : 'secondary'}>{statusText(edge.status)}</Badge></div>
             <div className="flex justify-between gap-3"><span className="text-muted-foreground">VLAN</span><span className="font-medium">{edge.vlanId ?? '—'}</span></div>
             <div className="flex justify-between gap-3"><span className="text-muted-foreground">Last observation</span><span className="text-right font-medium">{dateLabel(edge.lastSeenAt)}</span></div>
@@ -866,7 +853,8 @@ export function TopologyView() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [branchFilter, setBranchFilter] = useState('all');
+  const [branchFilter, setBranchFilter] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -924,8 +912,18 @@ export function TopologyView() {
   }, [load]);
 
   const allGraphs = useMemo(() => (data?.branches ?? []).map(buildBranchGraph), [data]);
+  useEffect(() => {
+    if (!data?.branches.length) {
+      setBranchFilter('');
+      setSelection(null);
+      return;
+    }
+    if (!branchFilter || !data.branches.some((branch) => branch.id === branchFilter)) {
+      setBranchFilter(data.branches[0].id);
+    }
+  }, [data, branchFilter]);
   const graphBranches = useMemo(
-    () => branchFilter === 'all' ? allGraphs : allGraphs.filter((item) => item.branch.id === branchFilter),
+    () => branchFilter ? allGraphs.filter((item) => item.branch.id === branchFilter) : allGraphs.slice(0, 1),
     [allGraphs, branchFilter],
   );
 
@@ -1079,30 +1077,39 @@ export function TopologyView() {
     );
   }
 
+  const activeGraph = filteredGraphs[0];
+  const activeFilterCount = Number(typeFilter !== 'all') + Number(statusFilter !== 'all') +
+    Number(connectionFilter !== 'all') + Number(mode === 'vlan' && vlanFilter !== 'all');
+
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg font-bold tracking-tight">Network topology</h1>
-            <Badge variant="outline" className="border-primary/30 text-primary">Interactive map</Badge>
+            <Badge variant="outline" className="border-primary/30 bg-primary/5 text-primary">Branch view</Badge>
           </div>
-          <p className="mt-1 max-w-3xl text-[11px] leading-relaxed text-muted-foreground">
-            Explore branch connectivity, switch neighbours, VLAN membership and endpoint observations from the latest saved inventory data.
+          <p className="mt-1 max-w-2xl text-[10px] leading-relaxed text-muted-foreground">
+            A focused map of device relationships and the evidence behind each connection.
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1"><IconCircleDot className="size-3 text-success" /> Saved observations</span>
-            <span className="inline-flex items-center gap-1"><IconInfoCircle className="size-3 text-info" /> Read-only discovery</span>
-            <span>Last map refresh: {dateLabel(data?.generatedAt)}</span>
-            {lastObservation && <span>Last network observation: {dateLabel(lastObservation)}</span>}
-          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => void load(true)} disabled={refreshing}>
-            <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Refreshing…' : 'Refresh map'}
+          <label className="sr-only" htmlFor="topology-branch">Select branch</label>
+          <select
+            id="topology-branch"
+            value={branchFilter}
+            onChange={(event) => { setBranchFilter(event.target.value); setSelection(null); }}
+            disabled={!data?.branches.length}
+            className="h-9 min-w-[170px] max-w-[260px] rounded-lg border border-border bg-card px-3 text-xs font-medium shadow-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/10"
+          >
+            {(data?.branches ?? []).map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+            {!data?.branches.length && <option value="">No branches registered</option>}
+          </select>
+          <Button size="sm" variant="outline" className="h-9" onClick={() => void load(true)} disabled={refreshing}>
+            <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </Button>
-          <Button size="sm" onClick={openAddLink} disabled={!data?.branches.some((branch) => branch.devices.length >= 2)}>
-            <IconPlus className="size-4" /> Add connection
+          <Button size="sm" className="h-9" onClick={openAddLink} disabled={!data?.branches.some((branch) => branch.devices.length >= 2)}>
+            <IconPlus className="size-4" /> <span className="hidden sm:inline">Add connection</span><span className="sm:hidden">Add</span>
           </Button>
         </div>
       </div>
@@ -1114,45 +1121,29 @@ export function TopologyView() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
-        <MetricCard label="Registered assets" value={totalDevices} detail={graphBranches.length + ' branches in view'} icon={<IconNetwork className="size-5" />} tone="bg-primary/10 text-primary" />
-        <MetricCard label="Discovered links" value={discoveredLinks} detail="CDP / LLDP observations" icon={<IconActivity className="size-5" />} tone="bg-info/10 text-info" />
-        <MetricCard label="Manual connections" value={manualLinks} detail="Operator-confirmed records" icon={<IconCheck className="size-5" />} tone="bg-success/10 text-success" />
-        <MetricCard label="Needs attention" value={attentionNodes} detail="Offline or warning status" icon={<IconAlertTriangle className="size-5" />} tone="bg-warning/10 text-warning" />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-border/75 bg-card/70 px-3 py-2.5 shadow-sm">
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold">
+          <IconNetwork className="size-3.5 text-primary" /> {totalDevices.toLocaleString()} assets
+        </span>
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold">
+          <IconActivity className="size-3.5 text-info" /> {(discoveredLinks + manualLinks).toLocaleString()} confirmed / discovered links
+        </span>
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold">
+          <IconAlertTriangle className="size-3.5 text-warning" /> {attentionNodes.toLocaleString()} need attention
+        </span>
+        <span className="ml-auto text-[9px] text-muted-foreground">
+          Updated {dateLabel(lastObservation || data?.generatedAt)}
+        </span>
       </div>
 
-      <Card>
-        <CardContent className="flex flex-col gap-3 p-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[190px] flex-1">
+      <Card className="overflow-hidden">
+        <CardContent className="space-y-2.5 p-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="relative min-w-[180px] flex-1">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search device, IP, MAC, model…" aria-label="Search topology" className="pl-8" />
+              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search device, IP, MAC or model…" aria-label="Search topology" className="h-9 rounded-lg pl-8 text-xs" />
             </div>
-            <select value={branchFilter} onChange={(event) => setBranchFilter(event.target.value)} aria-label="Filter by branch" className="h-9 min-w-[150px] rounded-md border border-border bg-input px-3 text-xs">
-              <option value="all">All branches</option>
-              {(data?.branches ?? []).map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
-            </select>
-            <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="Filter by device type" className="h-9 min-w-[140px] rounded-md border border-border bg-input px-3 text-xs">
-              <option value="all">All device types</option>
-              <option value="network">Network devices</option>
-              <option value="endpoints">Endpoints</option>
-              <option value="camera">Cameras / NVRs</option>
-              <option value="unregistered">Unregistered</option>
-              {typeOptions.filter((type) => !['router', 'switch', 'access_point', 'client', 'checkout', 'pos', 'server', 'printer', 'scale', 'pda', 'other', 'camera', 'nvr'].includes(type)).map((type) => <option key={type} value={type}>{deviceTypeLabel(type)}</option>)}
-            </select>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by device status" className="h-9 min-w-[125px] rounded-md border border-border bg-input px-3 text-xs">
-              <option value="all">All statuses</option>
-              {['online', 'warning', 'offline', 'maintenance', 'unknown'].map((status) => <option key={status} value={status}>{statusText(status)}</option>)}
-            </select>
-            <select value={connectionFilter} onChange={(event) => setConnectionFilter(event.target.value)} aria-label="Filter by connection" className="h-9 min-w-[125px] rounded-md border border-border bg-input px-3 text-xs">
-              <option value="all">All devices</option>
-              <option value="connected">Connected only</option>
-              <option value="unlinked">Unlinked only</option>
-            </select>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
-            <div className="inline-flex rounded-lg border border-border bg-secondary/50 p-1">
+            <div className="inline-flex shrink-0 rounded-lg border border-border bg-secondary/55 p-1">
               {([
                 ['physical', 'Physical'],
                 ['vlan', 'VLAN'],
@@ -1164,68 +1155,123 @@ export function TopologyView() {
                   onClick={() => setMode(key)}
                   aria-pressed={mode === key}
                   className={cn(
-                    'rounded-md px-3 py-1.5 text-[10px] font-semibold transition-colors',
-                    mode === key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+                    'rounded-md px-3 py-1.5 text-[10px] font-semibold transition-all duration-200',
+                    mode === key
+                      ? 'bg-card text-primary shadow-sm ring-1 ring-border/80'
+                      : 'text-muted-foreground hover:bg-card/60 hover:text-foreground',
                   )}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {mode === 'vlan' && (
-                <select value={vlanFilter} onChange={(event) => setVlanFilter(event.target.value)} aria-label="Filter by VLAN" className="h-8 rounded-md border border-border bg-input px-2 text-[10px]">
-                  <option value="all">All VLANs</option>
-                  {vlanOptions.map((vlan) => <option key={vlan} value={String(vlan)}>VLAN {vlan}</option>)}
-                </select>
-              )}
-              <span className="text-[9px] text-muted-foreground">Canvas zoom</span>
-              <Button size="iconSm" variant="outline" aria-label="Zoom out" onClick={() => setZoom((value) => Math.max(0.65, Number((value - 0.1).toFixed(2))))}>−</Button>
-              <span className="w-10 text-center text-[10px] tabular-nums text-muted-foreground">{Math.round(zoom * 100)}%</span>
-              <Button size="iconSm" variant="outline" aria-label="Zoom in" onClick={() => setZoom((value) => Math.min(1.35, Number((value + 0.1).toFixed(2))))}>+</Button>
-              <Button size="xs" variant="ghost" onClick={() => setZoom(1)}>Reset</Button>
-            </div>
+            <Button
+              size="sm"
+              variant={filtersOpen || activeFilterCount > 0 ? 'secondary' : 'outline'}
+              className="h-9 shrink-0 gap-1.5"
+              onClick={() => setFiltersOpen((value) => !value)}
+              aria-expanded={filtersOpen}
+            >
+              <IconFilter className="size-3.5" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && <Badge variant="secondary" className="min-h-0 px-1.5 py-0 text-[8px]">{activeFilterCount}</Badge>}
+            </Button>
           </div>
-          <div className="flex items-center gap-2 rounded-md bg-secondary/30 px-2.5 py-2 text-[10px] text-muted-foreground">
-            <IconInfoCircle className="size-4 shrink-0 text-info" />
-            Refresh reads saved observations only. It does not scan the network, log in to routers, or send configuration commands.
+
+          {filtersOpen && (
+            <div className="grid grid-cols-2 gap-2 border-t border-border/70 pt-2.5 sm:grid-cols-3 lg:grid-cols-4">
+              <label className="space-y-1 text-[9px] font-semibold text-muted-foreground">
+                Device type
+                <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="Filter by device type" className="h-8 w-full rounded-md border border-border bg-input px-2 text-[10px] font-normal text-foreground">
+                  <option value="all">All device types</option>
+                  <option value="network">Network devices</option>
+                  <option value="endpoints">Endpoints</option>
+                  <option value="camera">Cameras / NVRs</option>
+                  <option value="unregistered">Unregistered</option>
+                  {typeOptions.filter((type) => !['router', 'switch', 'access_point', 'client', 'checkout', 'pos', 'server', 'printer', 'scale', 'pda', 'other', 'camera', 'nvr'].includes(type)).map((type) => <option key={type} value={type}>{deviceTypeLabel(type)}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-[9px] font-semibold text-muted-foreground">
+                Device status
+                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by device status" className="h-8 w-full rounded-md border border-border bg-input px-2 text-[10px] font-normal text-foreground">
+                  <option value="all">All statuses</option>
+                  {['online', 'warning', 'offline', 'maintenance', 'unknown'].map((status) => <option key={status} value={status}>{statusText(status)}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-[9px] font-semibold text-muted-foreground">
+                Connections
+                <select value={connectionFilter} onChange={(event) => setConnectionFilter(event.target.value)} aria-label="Filter by connection" className="h-8 w-full rounded-md border border-border bg-input px-2 text-[10px] font-normal text-foreground">
+                  <option value="all">All devices</option>
+                  <option value="connected">Connected only</option>
+                  <option value="unlinked">Unlinked only</option>
+                </select>
+              </label>
+              {mode === 'vlan' && (
+                <label className="space-y-1 text-[9px] font-semibold text-muted-foreground">
+                  VLAN
+                  <select value={vlanFilter} onChange={(event) => setVlanFilter(event.target.value)} aria-label="Filter by VLAN" className="h-8 w-full rounded-md border border-border bg-input px-2 text-[10px] font-normal text-foreground">
+                    <option value="all">All VLANs</option>
+                    {vlanOptions.map((vlan) => <option key={vlan} value={String(vlan)}>VLAN {vlan}</option>)}
+                  </select>
+                </label>
+              )}
+              <div className="col-span-full flex items-center justify-between gap-2">
+                <span className="text-[9px] text-muted-foreground">Filters are applied to this branch only.</span>
+                <Button size="xs" variant="ghost" onClick={() => { setTypeFilter('all'); setStatusFilter('all'); setConnectionFilter('all'); setVlanFilter('all'); setQuery(''); }}>
+                  Clear filters
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-[9px] text-muted-foreground">
+            <IconInfoCircle className="size-3.5 shrink-0 text-info" />
+            <span>Uses saved observations only · no network scan or router configuration commands</span>
+            <span className="ml-auto inline-flex items-center gap-1">
+              Zoom
+              <Button size="iconSm" variant="ghost" className="size-6" aria-label="Zoom out" onClick={() => setZoom((value) => Math.max(0.65, Number((value - 0.1).toFixed(2))))}>−</Button>
+              <span className="w-8 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
+              <Button size="iconSm" variant="ghost" className="size-6" aria-label="Zoom in" onClick={() => setZoom((value) => Math.min(1.35, Number((value + 0.1).toFixed(2))))}>+</Button>
+              <Button size="xs" variant="ghost" className="h-6 px-1.5" onClick={() => setZoom(1)}>Reset</Button>
+            </span>
           </div>
         </CardContent>
       </Card>
 
-      <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 space-y-3">
-          {filteredGraphs.map((graph) => (
+      <div className={cn('grid min-w-0 gap-3', selection && 'xl:grid-cols-[minmax(0,1fr)_320px]')}>
+        <div className="min-w-0">
+          {activeGraph ? (
             <TopologyBoard
-              key={graph.branch.id}
-              graph={graph}
+              graph={activeGraph}
               mode={mode}
               zoom={zoom}
               selected={selection}
               onSelectNode={(branchId, nodeId) => setSelection({ branchId, kind: 'node', id: nodeId })}
               onSelectEdge={(branchId, edgeId) => setSelection({ branchId, kind: 'edge', id: edgeId })}
             />
-          ))}
-          {!loading && filteredGraphs.length === 0 && (
+          ) : (
             <Card>
-              <CardContent className="py-12 text-center">
-                <IconSearch className="mx-auto size-7 text-muted-foreground" />
+              <CardContent className="py-14 text-center">
+                <IconNetwork className="mx-auto size-8 text-muted-foreground/70" />
                 <p className="mt-2 text-sm font-semibold">No topology items match these filters</p>
-                <p className="mt-1 text-[10px] text-muted-foreground">Clear the search or widen the branch, status or device filters.</p>
-                <Button size="sm" variant="outline" className="mt-3" onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('all'); setConnectionFilter('all'); setBranchFilter('all'); }}>
+                <p className="mt-1 text-[10px] text-muted-foreground">Clear the filters or select another branch.</p>
+                <Button size="sm" variant="outline" className="mt-3" onClick={() => { setTypeFilter('all'); setStatusFilter('all'); setConnectionFilter('all'); setVlanFilter('all'); setQuery(''); }}>
                   Clear filters
                 </Button>
               </CardContent>
             </Card>
           )}
         </div>
-        <SelectionInspector
-          selection={selection}
-          graph={selectedGraph}
-          onOpenDevice={openNode}
-          onOpenBranch={(branchId) => navigate({ page: 'Branch', branchId })}
-          onDeleteLink={(id) => void deleteLink(id)}
-        />
+        {selection && (
+          <SelectionInspector
+            selection={selection}
+            graph={selectedGraph}
+            onOpenDevice={openNode}
+            onOpenBranch={(branchId) => navigate({ page: 'Branch', branchId })}
+            onDeleteLink={(id) => void deleteLink(id)}
+            onClose={() => setSelection(null)}
+          />
+        )}
       </div>
 
       <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>
