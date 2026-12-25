@@ -80,10 +80,13 @@ export class CamerasService {
   /** Camera-capable devices. Passwords are never returned, only whether one exists. */
   listSources(): (CameraSource & { hasCredentials: boolean })[] {
     const rows = this.db.connection
-      .prepare(`SELECT d.id, d.name, d.management_ip, b.name AS branch_name, c.username, c.password_ciphertext
+      .prepare(`SELECT d.id, d.name, d.management_ip, b.name AS branch_name,
+        COALESCE(shared.username,c.username) AS username,COALESCE(shared.password_ciphertext,c.password_ciphertext) AS password_ciphertext
         FROM devices d
         JOIN branches b ON b.id = d.branch_id
         LEFT JOIN camera_credentials c ON c.device_id = d.id
+        LEFT JOIN device_access a ON a.device_id=d.id
+        LEFT JOIN access_credentials shared ON shared.id=a.credential_id
         WHERE d.device_type IN ('nvr','camera')
         ORDER BY b.name COLLATE NOCASE, d.name COLLATE NOCASE`)
       .all() as {

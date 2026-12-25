@@ -1,6 +1,5 @@
 import { All, Body, Controller, Delete, Get, Header, Param, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { AuthService } from '../auth/auth.service';
 import { SessionGuard } from '../auth/session.guard';
 import { parseInputObject } from '../common/input-validation';
 import { DeviceAccessService } from './device-access.service';
@@ -34,6 +33,8 @@ export class DeviceAccessController {
   return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt};
  }
  @Get('branches/:branchId/ilo/credentials')
+ @Header('Cache-Control','no-store, no-cache, must-revalidate')
+ iloCredentials(@Param('branchId') branchId:string,@Req() req:Request){return this.service.iloCredentials(branchId,actor(req));}
  @Get('devices/:id/launch') launch(@Param('id') id:string,@Req() req:Request){return this.service.launch(id,actor(req));}
  @Get('credentials') credentials(){return this.service.credentials();}
  @Post('credentials') createCredential(@Body() body:unknown,@Req() req:Request){return this.service.createCredential(parseInputObject(body,['name','username','password','domain']),actor(req));}
@@ -45,7 +46,7 @@ export class DeviceAccessController {
 /** Sandboxed, same-origin reverse proxy for browser-based device management. */
 @Controller('api/v1/device-access')
 export class DeviceAccessRemoteProxyController {
-  constructor(private readonly service:DeviceAccessService,private readonly auth:AuthService) {}
+  constructor(private readonly service:DeviceAccessService) {}
 
   @All('remote/content')
   async content(@Req() req:Request,@Res() res:Response) {
@@ -60,8 +61,7 @@ export class DeviceAccessRemoteProxyController {
     res.setHeader('Access-Control-Max-Age','600');
     if(req.method==='OPTIONS'){res.status(204).end();return;}
     try {
-      const user=this.auth.authenticate(req.cookies?.hf_session);
-      const token=req.cookies?.hf_remote_session??'';
+      const token=(typeof req.query.session==='string'?req.query.session:req.cookies?.hf_remote_session)??'';
       const requestedPath=typeof req.query.path==='string'?req.query.path:'/';
       let body:Buffer|undefined;
       if(req.method!=='GET'&&req.method!=='HEAD'){
@@ -73,7 +73,7 @@ export class DeviceAccessRemoteProxyController {
           else body=Buffer.from(new URLSearchParams(Object.entries(req.body).map(([key,value])=>[key,String(value)])).toString());
         } else if(typeof req.body==='string')body=Buffer.from(req.body);
       }
-      const result=await this.service.proxyRemoteRequest(token,user.id,requestedPath,req.method,req.headers as Record<string,string|undefined>,body);
+      const result=await this.service.proxyRemoteRequest(token,requestedPath,req.method,req.headers as Record<string,string|undefined>,body);
       for(const [key,value] of Object.entries(result.headers))if(value!==undefined)res.setHeader(key,value);
       res.setHeader('X-Frame-Options','SAMEORIGIN');
       res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'self'; frame-ancestors 'self'");

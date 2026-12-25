@@ -173,7 +173,9 @@ export class DeviceAccessService {
     `).all();
   }
 
-  saveDevice(id: string, port: number, credentialId: string | null, secure: boolean, actor: string) {
+  saveDevice(id: string, port: number, credentialId: string | null, secureOrActor: boolean | string, actorValue?: string) {
+    const secure = typeof secureOrActor === 'boolean' ? secureOrActor : false;
+    const actor = typeof secureOrActor === 'string' ? secureOrActor : (actorValue ?? '');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('Port must be from 1 to 65535.');
     if (typeof secure !== 'boolean') throw new BadRequestException('secure must be a boolean.');
     if (id.startsWith('ilo:')) return this.saveIloAccess(id.slice(4), port, credentialId, secure, actor);
@@ -355,11 +357,14 @@ export class DeviceAccessService {
     return this.db.connection.prepare(`
       SELECT b.id AS branch_id,b.name AS branch_name,
              COALESCE(i.name,'iLO') AS name,COALESCE(i.management_ip,'') AS management_ip,
+             COALESCE(i.port,443) AS port,COALESCE(i.secure,1) AS secure,
              COALESCE(i.esxi_version,'') AS esxi_version,COALESCE(i.server_model,'') AS server_model,
-             i.credential_id,c.name AS credential_name
+             i.credential_id AS override_credential_id,COALESCE(i.credential_id,t.credential_id) AS credential_id,
+             c.name AS credential_name
       FROM branches b
       LEFT JOIN branch_ilos i ON i.branch_id=b.id
-      LEFT JOIN access_credentials c ON c.id=i.credential_id
+      LEFT JOIN credential_type_assignments t ON t.device_type='ilo'
+      LEFT JOIN access_credentials c ON c.id=COALESCE(i.credential_id,t.credential_id)
       ORDER BY b.name COLLATE NOCASE
     `).all();
   }
@@ -461,7 +466,7 @@ export class DeviceAccessService {
     this.audit(actor,'remote.session_started',targetId,{targetType,ip,port:target.port,secure:Boolean(target.secure),allowInvalidTls});
     return {
       token,
-      url:'/api/v1/device-access/remote/content?path=%2F',
+      url:'/api/v1/device-access/remote/content?session='+encodeURIComponent(token)+'&path=%2F',
       deviceName:target.name,
       expiresAt:new Date(expiresAt*1000).toISOString(),
     };
@@ -488,11 +493,11 @@ export class DeviceAccessService {
       (qop?', qop='+qop+', nc='+nc+', cnonce='+quote(cnonce):'');
   }
 
-  private remoteProxyUrl(path: string) {
-    return '/api/v1/device-access/remote/content?path='+encodeURIComponent(path);
+  private remoteProxyUrl(path: string, token: string) {
+    return '/api/v1/device-access/remote/content?session='+encodeURIComponent(token)+'&path='+encodeURIComponent(path);
   }
 
-  async proxyRemoteRequest(token: string, actor: string, requestedPath: string, method: string, incomingHeaders: Record<string,string|undefined>, body?: Buffer) {
+  async proxyRemoteRequest(token: string, requestedPath: string, method: string, incomingHeaders: Record<string,string|undefined>, body?: Buffer) {
     if (!token || token.length < 32) throw new NotFoundException('Remote session is missing or expired.');
     if (typeof requestedPath !== 'string' || requestedPath.length > 4096 || requestedPath.includes('\\0') || requestedPath.startsWith('//')) {
       throw new BadRequestException('Invalid remote resource path.');
@@ -501,8 +506,8 @@ export class DeviceAccessService {
     const session=this.db.connection.prepare(`
       SELECT s.*,c.username,c.domain,c.password_ciphertext,c.password_iv,c.password_tag
       FROM device_remote_sessions s JOIN access_credentials c ON c.id=s.credential_id
-      WHERE s.token_hash=? AND s.actor_user_id=? AND s.expires_at>?
-    `).get(tokenHash,actor,Math.floor(Date.now()/1000)) as any;
+      WHERE s.token_hash=? AND s.expires_at>?
+    `).get(tokenHash,Math.floor(Date.now()/1000)) as any;
     if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
     const secure=Boolean(session.upstream_secure);
     const base=`${secure?'https':'http'}://${session.upstream_ip}:${session.upstream_port}`;
@@ -566,7 +571,7 @@ export class DeviceAccessService {
     const location=upstream.headers.location;
     if(location){
       const next=new URL(String(location),upstreamUrl);
-      if(next.origin===base) resultHeaders.location=this.remoteProxyUrl(next.pathname+next.search+next.hash);
+      if(next.origin===base) resultHeaders.location=this.remoteProxyUrl(next.pathname+next.search+next.hash,token);
       else {
         return {status:502,headers:resultHeaders,body:Buffer.from('External management host navigation was blocked. Open that host as a separately registered device.','utf8')};
       }
@@ -581,18 +586,18 @@ export class DeviceAccessService {
         try{
           const resolved=new URL(raw,upstreamUrl);
           if(resolved.origin!==base)return value;
-          return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash);
+          return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash,token);
         }catch{return value;}
       };
       html=html.replace(/(\\b(?:href|src|action|poster|data-src|data-href)\\s*=\\s*)(["'])(.*?)\\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute('url',value)+quote);
       const loginConfig=JSON.stringify({
-        base,origin:base,path:upstreamUrl.pathname,username,password,domain:session.domain??''
+        base,origin:base,path:upstreamUrl.pathname,username,password,domain:session.domain??'',token
       }).replace(/</g,'\\\\u003c');
-      const injected=`<script>(function(){const c=${loginConfig};const proxy='/api/v1/device-access/remote/content?path=';const route=(v)=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(u.origin!==c.origin)return v;return proxy+encodeURIComponent(u.pathname+u.search+u.hash)}catch(e){return v}};try{const f=window.fetch.bind(window);window.fetch=(input,init)=>{if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'});return f(input,{...(init||{}),credentials:'include'})};const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};window.open=(u)=>{window.location.href=route(String(u));return null}}catch(e){};let attempts=0;function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);})();</script>`;
+      const injected=`<script>(function(){const c=${loginConfig};const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';const route=(v)=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(u.origin!==c.origin)return v;return proxy+encodeURIComponent(u.pathname+u.search+u.hash)}catch(e){return v}};try{const f=window.fetch.bind(window);window.fetch=(input,init)=>{if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'});return f(input,{...(init||{}),credentials:'include'})};const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};window.open=(u)=>{window.location.href=route(String(u));return null}}catch(e){};let attempts=0;function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);})();</script>`;
       if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+injected);else html=injected+html;
       responseBody=Buffer.from(html,'utf8');
     } else if(contentType.toLowerCase().includes('text/css')){
-      const css=responseBody.toString('utf8').replace(/url\\((['"]?)(.*?)\\1\\)/gi,(_all,quote,value)=>'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(new URL(String(value),upstreamUrl).pathname+new URL(String(value),upstreamUrl).search))+quote+')');
+      const css=responseBody.toString('utf8').replace(/url\\((['"]?)(.*?)\\1\\)/gi,(_all,quote,value)=>'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(new URL(String(value),upstreamUrl).pathname+new URL(String(value),upstreamUrl).search,token))+quote+')');
       responseBody=Buffer.from(css,'utf8');
     }
     resultHeaders['content-length']=String(responseBody.length);
