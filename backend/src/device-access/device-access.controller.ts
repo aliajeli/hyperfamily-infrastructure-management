@@ -27,7 +27,7 @@ export class DeviceAccessController {
  @Put('credential-types/:type') saveCredentialType(@Param('type') type:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['credentialId']);return this.service.saveCredentialType(type,i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),actor(req));}
  @Post('remote/session') startRemoteSession(@Body() body:unknown,@Req() req:Request,@Res({passthrough:true}) res:Response){
   const i=parseInputObject(body,['targetType','targetId','allowInvalidTls']);
-  const result=this.service.startRemoteSession(String(i.targetType??''),String(i.targetId??''),i.allowInvalidTls===true,actor(req));
+  const result=this.service.startRemoteSession(String(i.targetType??'') as 'ilo'|'device',String(i.targetId??''),i.allowInvalidTls===true,actor(req));
   const isHttps=req.secure||req.get('x-forwarded-proto')==='https';
   res.cookie('hf_remote_session',result.token,{httpOnly:true,sameSite:'strict',secure:isHttps,path:'/api/v1/device-access/remote/content',maxAge:20*60*1000});
   return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt};

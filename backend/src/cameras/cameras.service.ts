@@ -67,8 +67,9 @@ export class CamerasService {
     const shared = this.db.connection.prepare(`
       SELECT d.id AS device_id,c.username,c.password_ciphertext,c.password_iv,c.password_tag
       FROM devices d
-      JOIN device_access a ON a.device_id=d.id
-      JOIN access_credentials c ON c.id=a.credential_id
+      LEFT JOIN device_access a ON a.device_id=d.id
+      LEFT JOIN credential_type_assignments t ON t.device_type=d.device_type
+      JOIN access_credentials c ON c.id=COALESCE(a.credential_id,t.credential_id)
       WHERE d.id=?
     `).get(deviceId) as { device_id: string; username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
     if (shared) return shared;
@@ -81,12 +82,13 @@ export class CamerasService {
   listSources(): (CameraSource & { hasCredentials: boolean })[] {
     const rows = this.db.connection
       .prepare(`SELECT d.id, d.name, d.management_ip, b.name AS branch_name,
-        COALESCE(shared.username,c.username) AS username,COALESCE(shared.password_ciphertext,c.password_ciphertext) AS password_ciphertext
+        COALESCE(shared.username,c.username) AS username,COALESCE(shared.password_ciphertext,c.password_ciphertext) AS password_ciphertext,COALESCE(a.secure,0) AS secure
         FROM devices d
         JOIN branches b ON b.id = d.branch_id
         LEFT JOIN camera_credentials c ON c.device_id = d.id
         LEFT JOIN device_access a ON a.device_id=d.id
-        LEFT JOIN access_credentials shared ON shared.id=a.credential_id
+        LEFT JOIN credential_type_assignments td ON td.device_type=d.device_type
+        LEFT JOIN access_credentials shared ON shared.id=COALESCE(a.credential_id,td.credential_id)
         WHERE d.device_type IN ('nvr','camera')
         ORDER BY b.name COLLATE NOCASE, d.name COLLATE NOCASE`)
       .all() as {
@@ -96,13 +98,14 @@ export class CamerasService {
         branch_name: string;
         username: string | null;
         password_ciphertext: string | null;
+        secure: number;
       }[];
     return rows.map((row) => ({
       deviceId: row.id,
       deviceName: row.name,
       branchName: row.branch_name,
       host: row.management_ip,
-      secure: false,
+      secure: Boolean(row.secure),
       hasCredentials: Boolean(row.username) && Boolean(row.password_ciphertext),
     }));
   }
@@ -143,8 +146,39 @@ export class CamerasService {
     `).run(deviceId,credentialId);
     return { deviceId, hasCredentials: true };
   }
+  /**
+   * Test a password against the device without storing it, so the operator can
+   * learn that it is wrong before it becomes the saved value. When `password`
+   * is omitted the currently stored password is tested instead.
+   */
+  async testCredentials(deviceId: string, username?: string, password?: string): Promise<{ ok: boolean; error: string; errorKind: '' | HikvisionError['kind']; deviceInfo: { model: string; serial: string; firmware: string } | null; latencyMs: number | null }> {
+    const source = this.listSources().find((item) => item.deviceId === deviceId);
+    if (!source) throw new NotFoundException('Camera host not found.');
+    const stored = this.credentialRow(deviceId);
+    const resolvedUser = username?.trim() || stored?.username || '';
+    let resolvedPassword = password;
+    if (resolvedPassword === undefined || resolvedPassword === '') {
+      if (!stored?.password_ciphertext) return { ok: false, error: 'Camera credentials are not configured for this device.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
+      try {
+        resolvedPassword = openSecret({ ciphertext: stored.password_ciphertext, iv: stored.password_iv, tag: stored.password_tag });
+      } catch {
+        return { ok: false, error: 'The stored password could not be decrypted. Re-enter the credentials.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
+      }
+    }
+    if (!source.host) return { ok: false, error: 'No management IP is recorded for this device.', errorKind: 'network', deviceInfo: null, latencyMs: null };
+    const started = Date.now();
+    try {
+      const info = await probeCredentials(source.host, source.secure, resolvedUser, resolvedPassword);
+      return { ok: true, error: '', errorKind: '', deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware }, latencyMs: Date.now() - started };
+    } catch (error) {
+      const failure = error instanceof HikvisionError ? error : new HikvisionError('Camera request failed.', 'network');
+      return { ok: false, error: failure.message, errorKind: failure.kind, deviceInfo: null, latencyMs: Date.now() - started };
+    }
+  }
+
   clearCredentials(deviceId: string) {
     this.db.connection.prepare('DELETE FROM camera_credentials WHERE device_id = ?').run(deviceId);
+    this.db.connection.prepare("UPDATE device_access SET credential_id=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE device_id=?").run(deviceId);
     return { deviceId, hasCredentials: false };
   }
 
