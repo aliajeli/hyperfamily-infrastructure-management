@@ -1,25 +1,56 @@
-import { useMemo, useState } from 'react';
-import { IconChartHistogram, IconDeviceDesktop, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
+import { useEffect, useMemo, useState } from 'react';
+import { IconChartHistogram, IconDeviceDesktop, IconPlus, IconSearch, IconTrash, IconServerBolt, IconExternalLink } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { deviceTypeLabel, launchWinboxDevice } from '@/lib/api';
+import { api, deviceTypeLabel, launchWinboxDevice, type IloRecord } from '@/lib/api';
 import { ReportsView } from '@/views/operations-views';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 
 const PAGE_SIZE = 40;
 
+type IloDraft = {name:string;managementIp:string;esxiVersion:string;serverModel:string};
 export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices' | 'reports' }) {
   const { devices, branches, navigate, deleteDevice } = useConsole();
   const [query, setQuery] = useState('');
   const [branch, setBranch] = useState('all');
   const [status, setStatus] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [activeTab, setActiveTab] = useState<'devices' | 'reports'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'devices' | 'reports' | 'ilo'>(initialTab);
+  const [iloRows,setIloRows]=useState<IloRecord[]>([]);
+  const [iloDrafts,setIloDrafts]=useState<Record<string,IloDraft>>({});
+  const [iloLoading,setIloLoading]=useState(false);
+  const [iloBusy,setIloBusy]=useState('');
+  const [iloError,setIloError]=useState('');
+  const [iloNotice,setIloNotice]=useState('');
+  useEffect(()=>{
+    if(activeTab!=='ilo')return;
+    let active=true;
+    setIloLoading(true);
+    void api.deviceAccess.ilos().then(rows=>{
+      if(!active)return;
+      setIloRows(rows);
+      setIloDrafts(Object.fromEntries(rows.map(row=>[row.branch_id,{name:row.name,managementIp:row.management_ip,esxiVersion:row.esxi_version,serverModel:row.server_model}])));
+      setIloError('');
+    }).catch(error=>{if(active)setIloError(error instanceof Error?error.message:'iLO inventory could not be loaded.');})
+      .finally(()=>{if(active)setIloLoading(false);});
+    return()=>{active=false;};
+  },[activeTab]);
+  const saveIloInfo=async(row:IloRecord)=>{
+    const draft=iloDrafts[row.branch_id];if(!draft)return;
+    setIloBusy(row.branch_id);setIloError('');setIloNotice('');
+    try{
+      await api.deviceAccess.saveIlo(row.branch_id,{...draft,credentialId:row.credential_id});
+      const rows=await api.deviceAccess.ilos();setIloRows(rows);
+      setIloDrafts(Object.fromEntries(rows.map(item=>[item.branch_id,{name:item.name,managementIp:item.management_ip,esxiVersion:item.esxi_version,serverModel:item.server_model}])));
+      setIloNotice('iLO details saved.');
+    }catch(error){setIloError(error instanceof Error?error.message:'iLO details could not be saved.');}
+    finally{setIloBusy('');}
+  };
 
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
@@ -37,12 +68,51 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
           <button type="button" role="tab" aria-selected={activeTab === 'reports'} onClick={() => { setActiveTab('reports'); navigate({ page: 'Reports' }); }} className={activeTab === 'reports' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
             <IconChartHistogram className="size-4" /> Reports
           </button>
+          <button type="button" role="tab" aria-selected={activeTab === 'ilo'} onClick={() => { setActiveTab('ilo'); navigate({ page: 'Devices' }); }} className={activeTab === 'ilo' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
+            <IconServerBolt className="size-4" /> iLO
+          </button>
         </div>
         {activeTab === 'reports' && <span className="text-[10px] text-muted-foreground">Inventory reports and CSV export</span>}
+        {activeTab === 'ilo' && <span className="text-[10px] text-muted-foreground">One management controller per branch</span>}
       </div>
       {activeTab === 'reports' ? (
         <div role="tabpanel" className="min-w-0">
           <ReportsView />
+        </div>
+      ) : activeTab === 'ilo' ? (
+        <div role="tabpanel" className="flex flex-col gap-3">
+          {iloError&&<div role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{iloError}</div>}
+          {iloNotice&&<div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{iloNotice}</div>}
+          <Card>
+            <CardHeader>
+              <div><CardTitle className="flex items-center gap-2"><IconServerBolt className="size-4 text-primary"/> Branch iLO inventory</CardTitle><CardDescription>Manage the HPE iLO address and associated ESXi/server details here. Credentials are assigned centrally in Credential Manager.</CardDescription></div>
+              <Badge variant="secondary">{iloRows.length} branches</Badge>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-3">
+              {iloLoading&&<p className="py-5 text-center text-xs text-muted-foreground">Loading iLO records…</p>}
+              {!iloLoading&&iloRows.map(row=>{
+                const draft=iloDrafts[row.branch_id]??{name:row.name,managementIp:row.management_ip,esxiVersion:row.esxi_version,serverModel:row.server_model};
+                return <div key={row.branch_id} className="rounded-lg border border-border/70 bg-secondary/10 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div><p className="text-xs font-semibold">{row.branch_name}</p><p className="text-[10px] text-muted-foreground">{row.credential_name?'Credential assigned: '+row.credential_name:'No credential assigned'}</p></div>
+                    <Badge variant={row.management_ip?'success':'warning'}>{row.management_ip?'Configured':'Needs configuration'}</Badge>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                    <div><Label className="text-[10px]">iLO name</Label><Input className="h-8" value={draft.name} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,name:event.target.value}}))}/></div>
+                    <div><Label className="text-[10px]">Management IP</Label><Input className="h-8" placeholder="192.168.10.10" value={draft.managementIp} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,managementIp:event.target.value}}))}/></div>
+                    <div><Label className="text-[10px]">ESXi version</Label><Input className="h-8" placeholder="VMware ESXi 8.0 U3" value={draft.esxiVersion} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,esxiVersion:event.target.value}}))}/></div>
+                    <div><Label className="text-[10px]">Server model</Label><Input className="h-8" placeholder="HPE ProLiant DL380 Gen10" value={draft.serverModel} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,serverModel:event.target.value}}))}/></div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <Button size="sm" variant="outline" onClick={()=>navigate({page:'Credentials'})}>Assign credentials</Button>
+                    <Button size="sm" onClick={()=>void saveIloInfo(row)} disabled={iloBusy===row.branch_id||!draft.name.trim()}>{iloBusy===row.branch_id?'Saving…':'Save iLO details'}</Button>
+                    <Button size="sm" variant="outline" onClick={()=>navigate({page:'RemoteDesktop',targetType:'ilo',targetId:row.branch_id})} disabled={!row.management_ip||!row.credential_id} title={!row.management_ip?'Add an iLO address first':!row.credential_id?'Assign an iLO credential in Credential Manager':'Open in the internal remote workspace'}><IconExternalLink className="size-3.5"/> Open in Remote</Button>
+                  </div>
+                </div>;
+              })}
+              {!iloLoading&&iloRows.length===0&&<p className="py-5 text-center text-xs text-muted-foreground">No branches have been registered yet.</p>}
+            </CardContent>
+          </Card>
         </div>
       ) : (
         <>
@@ -103,6 +173,9 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
                       )}
                       {device.type.toLowerCase() === 'switch' && (
                         <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'SwitchDetails', deviceId: device.id })}>Ports</Button>
+                      )}
+                      {device.type.toLowerCase() === 'nvr' && (
+                        <Button variant="outline" size="xs" onClick={() => navigate({page:'RemoteDesktop',targetType:'device',targetId:device.id})} disabled={!device.ip} title="Open NVR management inside the app"><IconExternalLink className="size-3.5"/> Open in Remote</Button>
                       )}
                       <Button variant="ghost" size="xs" onClick={() => navigate({ page: 'DeviceEditor', deviceId: device.id })}>Edit</Button>
                       <Button variant="ghost" size="xs" className="text-error" aria-label={`Delete ${device.name}`} title={`Delete ${device.name}`} onClick={() => void deleteDevice(device)}><IconTrash className="size-3.5" /></Button>
