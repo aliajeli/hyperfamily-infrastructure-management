@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { IconKey, IconDeviceDesktop, IconShieldCheck, IconPlus, IconEdit, IconTrash, IconRefresh, IconServerBolt } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,7 +60,7 @@ export function CredentialManagerView(){
   const actualDevices=useMemo(()=>devices.filter(row=>row.assignment_type==='device'),[devices]);
   const iloDevices=useMemo(()=>devices.filter(row=>row.assignment_type==='ilo'),[devices]);
 
-  const saveCredential=async(event:React.FormEvent)=>{
+  const saveCredential=async(event:FormEvent)=>{
     event.preventDefault();
     if(!draft.name.trim()||!draft.username.trim()||(!editingId&&!draft.password)){
       setError('Credential name, username and password are required.');return;

@@ -519,10 +519,9 @@ export class DeviceAccessService {
     const cookies=JSON.parse(String(session.cookies_json||'{}')) as Record<string,string>;
     const cookieHeader=Object.entries(cookies).map(([key,value])=>key+'='+value).join('; ');
     const allowedHeaders=['accept','accept-language','content-type','user-agent','range','if-none-match','if-modified-since'];
-    const headers:Record<string,string>={host:upstreamUrl.host,'accept-encoding':'identity'};
+    const headers:Record<string,string>={host:upstreamUrl.host,origin:base,referer:base+resourcePath,'accept-encoding':'identity'};
     for(const key of allowedHeaders){const value=incomingHeaders[key];if(value)headers[key]=value;}
     if(cookieHeader)headers.cookie=cookieHeader;
-    const username=session.username;
     const makeRequest=(authorization?:string)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
       const transport=secure?https:http;
       const requestHeaders={...headers,...(authorization?{authorization}:{})};
@@ -581,7 +580,7 @@ export class DeviceAccessService {
     if(contentType.toLowerCase().includes('text/html')){
       let html=responseBody.toString('utf8');
       html=html.replace(/<base\b[^>]*>/gi,'');
-      const proxyAttribute=(attribute:string,value:string)=>{
+      const proxyAttribute=(value:string)=>{
         const raw=value.trim();
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
         try{
@@ -590,7 +589,7 @@ export class DeviceAccessService {
           return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash,token);
         }catch{return value;}
       };
-      html=html.replace(/(\b(?:href|src|action|poster|data-src|data-href)\s*=\s*)(["'])(.*?)\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute('url',value)+quote);
+      html=html.replace(/(\b(?:href|src|action|poster|data-src|data-href)\s*=\s*)(["'])(.*?)\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute(value)+quote);
       const loginConfig=JSON.stringify({
         base,origin:base,path:upstreamUrl.pathname,username:session.username,password,domain:session.domain??'',token
       }).replace(/</g,'\\u003c');
