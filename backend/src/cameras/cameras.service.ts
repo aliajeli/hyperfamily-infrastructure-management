@@ -136,7 +136,7 @@ export class CamerasService {
     this.db.connection.prepare(`
       INSERT INTO access_credentials(id,name,username,password_ciphertext,password_iv,password_tag,domain)
       VALUES(?,?,?,?,?,?, '')
-      ON CONFLICT(name) DO UPDATE SET username=excluded.username,password_ciphertext=excluded.password_ciphertext,
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,
         password_iv=excluded.password_iv,password_tag=excluded.password_tag,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
     `).run(credentialId,credentialName,username,sealed.ciphertext,sealed.iv,sealed.tag);
     this.db.connection.prepare(`
