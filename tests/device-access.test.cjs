@@ -16,6 +16,7 @@ const { DeviceAccessService } = require('../backend-dist/device-access/device-ac
 let db;
 let service;
 const actor = '00000000-0000-4000-8000-000000000101';
+const branchId = '33333333-3333-4333-8333-333333333333';
 const launcherRoot = path.join(directory, 'launcher');
 const privateDirectory = path.join(launcherRoot, 'private');
 const configDirectory = path.join(launcherRoot, 'config');
@@ -60,11 +61,11 @@ test.before(() => {
   db.connection.prepare('INSERT INTO app_users(id,username,password_hash) VALUES(?,?,?)')
     .run(actor, 'device-access-test', 'unused');
   db.connection.prepare('INSERT INTO branches(id,name) VALUES(?,?)')
-    .run(iloBranchId, 'Device Access Test');
+    .run(branchId, 'Device Access Test');
   db.connection.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)')
-    .run('router-device-access', iloBranchId, 'router', 'Test Router', '172.18.168.1');
+    .run('router-device-access', branchId, 'router', 'Test Router', '172.18.168.1');
   db.connection.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)')
-    .run('client-device-access', iloBranchId, 'client', 'Test Client', '172.18.168.20');
+    .run('client-device-access', branchId, 'client', 'Test Client', '172.18.168.20');
 
   fs.mkdirSync(privateDirectory, { recursive: true });
   fs.mkdirSync(configDirectory, { recursive: true });
@@ -227,41 +228,40 @@ test('RDP launch is available for Checkout, Client and Server using one-time Win
 test('each branch has one iLO record and credentials are returned only on explicit request', () => {
   // Reuse the branch created in test.before; inserting its fixed ID again
   // violates the primary key and makes the full test suite order-dependent.
-  const iloBranchId = '33333333-3333-4333-8333-333333333333';
   const credential = service.createCredential({
     name: 'iLO login test',
     username: 'ilo-admin',
     password: 'iLO!Secret 456',
     domain: ''
   }, actor);
-  service.saveIlo(iloBranchId, {
+  service.saveIlo(branchId, {
     name: 'Branch iLO',
     managementIp: '172.18.168.30',
     esxiVersion: 'VMware ESXi 8.0 U3',
     serverModel: 'HPE ProLiant DL380 Gen10',
     credentialId: credential.id
   }, actor);
-  const listed = service.ilos().filter(row => row.branch_id === iloBranchId);
+  const listed = service.ilos().filter(row => row.branch_id === branchId);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].name, 'Branch iLO');
   assert.equal(listed[0].management_ip, '172.18.168.30');
   assert.equal(listed[0].esxi_version, 'VMware ESXi 8.0 U3');
   assert.equal(listed[0].server_model, 'HPE ProLiant DL380 Gen10');
   assert.equal(JSON.stringify(listed).includes('iLO!Secret'), false);
-  assert.deepEqual(service.iloCredentials(iloBranchId, actor), {
+  assert.deepEqual(service.iloCredentials(branchId, actor), {
     username: 'ilo-admin',
     domain: '',
     password: 'iLO!Secret 456'
   });
-  service.saveIlo(iloBranchId, {
+  service.saveIlo(branchId, {
     name: 'Branch iLO Updated',
     managementIp: '172.18.168.31',
     esxiVersion: 'VMware ESXi 8.0 U3',
     serverModel: 'HPE ProLiant DL380 Gen10',
     credentialId: credential.id
   }, actor);
-  assert.equal(service.ilos().filter(row => row.branch_id === iloBranchId).length, 1);
-  const updated = service.ilos().filter(row => row.branch_id === iloBranchId);
+  assert.equal(service.ilos().filter(row => row.branch_id === branchId).length, 1);
+  const updated = service.ilos().filter(row => row.branch_id === branchId);
   assert.equal(updated.length, 1);
   assert.equal(updated[0].name, 'Branch iLO Updated');
   assert.equal(updated[0].management_ip, '172.18.168.31');
