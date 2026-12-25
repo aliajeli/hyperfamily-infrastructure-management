@@ -165,8 +165,9 @@ test.after(() => {
 
 test('assigns snippets to all switches or an explicit set of switches', () => {
   const secondSwitchId = '44444444-4444-4444-8444-444444444444';
-  db.connection.prepare('INSERT INTO devices(id,branch_id,name,device_type) VALUES(?,?,?,?)')
-    .run(secondSwitchId, branchId, 'Access switch 2', 'switch');
+  try {
+    db.connection.prepare('INSERT INTO devices(id,branch_id,name,device_type) VALUES(?,?,?,?)')
+      .run(secondSwitchId, branchId, 'Access switch 2', 'switch');
 
   const targeted = service.createSnippet({
     name:'Targeted VLAN check',
@@ -200,12 +201,15 @@ test('assigns snippets to all switches or an explicit set of switches', () => {
     applyToAll:false,
     deviceIds:['33333333-3333-4333-8333-333333333333'],
   },''),/registered switches/i);
-  assert.throws(()=>service.createSnippet({
-    name:'Empty target',
-    commands:'show version',
-    applyToAll:false,
-    deviceIds:[],
-  },''),/at least one switch/i);
+    assert.throws(()=>service.createSnippet({
+      name:'Empty target',
+      commands:'show version',
+      applyToAll:false,
+      deviceIds:[],
+    },''),/at least one switch/i);
+  } finally {
+    db.connection.prepare('DELETE FROM devices WHERE id=?').run(secondSwitchId);
+  }
 });
 
 
