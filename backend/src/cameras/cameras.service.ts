@@ -64,6 +64,14 @@ export class CamerasService {
   constructor(private readonly db: DatabaseService) {}
 
   private credentialRow(deviceId: string) {
+    const shared = this.db.connection.prepare(`
+      SELECT d.id AS device_id,c.username,c.password_ciphertext,c.password_iv,c.password_tag
+      FROM devices d
+      JOIN device_access a ON a.device_id=d.id
+      JOIN access_credentials c ON c.id=a.credential_id
+      WHERE d.id=?
+    `).get(deviceId) as { device_id: string; username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
+    if (shared) return shared;
     return this.db.connection
       .prepare('SELECT * FROM camera_credentials WHERE device_id = ?')
       .get(deviceId) as { device_id: string; username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;

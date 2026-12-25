@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
@@ -141,31 +143,99 @@ export class DeviceAccessService {
   }
 
   devices() {
-    return this.db.connection
-      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,CASE WHEN d.device_type IN ('checkout','client','server') THEN COALESCE(a.port,3389) ELSE COALESCE(a.port,2121) END port,a.credential_id,c.name credential_name FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
-      .all();
+    return this.db.connection.prepare(`
+      SELECT d.id,d.id AS target_id,'device' AS assignment_type,d.branch_id,b.name AS branch_name,
+             d.name,d.device_type,d.management_ip,
+             COALESCE(a.port,CASE WHEN d.device_type IN ('checkout','client','server') THEN 3389
+                                  WHEN d.device_type IN ('router','access_point') THEN 2121 ELSE 80 END) AS port,
+             COALESCE(a.secure,0) AS secure,a.credential_id AS override_credential_id,
+             COALESCE(a.credential_id,td.credential_id) AS credential_id,
+             default_credential.id AS default_credential_id,
+             default_credential.name AS credential_name
+        FROM devices d
+        JOIN branches b ON b.id=d.branch_id
+        LEFT JOIN device_access a ON a.device_id=d.id
+        LEFT JOIN credential_type_assignments td ON td.device_type=d.device_type
+        LEFT JOIN access_credentials default_credential ON default_credential.id=COALESCE(a.credential_id,td.credential_id)
+      UNION ALL
+      SELECT 'ilo:'||b.id AS id,b.id AS target_id,'ilo' AS assignment_type,b.id AS branch_id,b.name AS branch_name,
+             COALESCE(i.name,'iLO') AS name,'ilo' AS device_type,COALESCE(i.management_ip,'') AS management_ip,
+             COALESCE(i.port,443) AS port,COALESCE(i.secure,1) AS secure,
+             i.credential_id AS override_credential_id,
+             COALESCE(i.credential_id,td.credential_id) AS credential_id,
+             default_credential.id AS default_credential_id,
+             default_credential.name AS credential_name
+        FROM branches b
+        LEFT JOIN branch_ilos i ON i.branch_id=b.id
+        LEFT JOIN credential_type_assignments td ON td.device_type='ilo'
+        LEFT JOIN access_credentials default_credential ON default_credential.id=COALESCE(i.credential_id,td.credential_id)
+      ORDER BY device_type,name
+    `).all();
   }
 
-  saveDevice(id: string, port: number, credentialId: string | null, actor: string) {
+  saveDevice(id: string, port: number, credentialId: string | null, secure: boolean, actor: string) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('Port must be from 1 to 65535.');
+    if (typeof secure !== 'boolean') throw new BadRequestException('secure must be a boolean.');
+    if (id.startsWith('ilo:')) return this.saveIloAccess(id.slice(4), port, credentialId, secure, actor);
     const device = this.db.connection.prepare('SELECT device_type FROM devices WHERE id=?').get(id) as { device_type: string } | undefined;
     if (!device) throw new NotFoundException('Device not found.');
-    if (!['router', 'access_point', 'checkout', 'client', 'server'].includes(device.device_type)) {
-      throw new BadRequestException('Access settings are available for routers, access points, Checkout, Client and Server devices.');
-    }
     if (credentialId && !this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(credentialId)) {
       throw new NotFoundException('Credential not found.');
     }
     this.db.connection
-      .prepare("INSERT INTO device_access(device_id,port,credential_id) VALUES(?,?,?) ON CONFLICT(device_id) DO UPDATE SET port=excluded.port,credential_id=excluded.credential_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
-      .run(id, port, credentialId);
-    this.audit(actor, 'device_access.updated', id, { port, credentialAssigned: Boolean(credentialId) });
+      .prepare("INSERT INTO device_access(device_id,port,credential_id,secure) VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET port=excluded.port,credential_id=excluded.credential_id,secure=excluded.secure,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      .run(id, port, credentialId, secure ? 1 : 0);
+    this.audit(actor, 'device_access.updated', id, { port, secure, credentialAssigned: Boolean(credentialId) });
     return this.devices().find((row: any) => row.id === id);
+  }
+
+  saveIloAccess(branchId: string, port: number, credentialId: string | null, secure: boolean, actor: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(branchId)) throw new BadRequestException('Invalid branch id.');
+    if (!this.db.connection.prepare('SELECT 1 FROM branches WHERE id=?').get(branchId)) throw new NotFoundException('Branch not found.');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('Port must be from 1 to 65535.');
+    if (typeof secure !== 'boolean') throw new BadRequestException('secure must be a boolean.');
+    if (credentialId && !this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(credentialId)) throw new NotFoundException('Credential not found.');
+    this.db.connection.prepare(`
+      INSERT INTO branch_ilos(branch_id,port,secure,credential_id) VALUES(?,?,?,?)
+      ON CONFLICT(branch_id) DO UPDATE SET port=excluded.port,secure=excluded.secure,credential_id=excluded.credential_id,
+        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    `).run(branchId,port,secure?1:0,credentialId);
+    this.audit(actor,'ilo.access_updated',branchId,{port,secure,credentialAssigned:Boolean(credentialId)});
+    return this.ilos().find((row:any)=>row.branch_id===branchId);
+  }
+
+  credentialTypes() {
+    return this.db.connection.prepare(`
+      SELECT t.device_type,t.credential_id,c.name AS credential_name
+      FROM credential_type_assignments t
+      LEFT JOIN access_credentials c ON c.id=t.credential_id
+      ORDER BY t.device_type
+    `).all();
+  }
+
+  saveCredentialType(deviceType: string, credentialId: string | null, actor: string) {
+    const allowed = ['ilo','router','switch','access_point','nvr','camera','checkout','client','pos','server','printer','scale','pda','other'];
+    if (!allowed.includes(deviceType)) throw new BadRequestException('Unsupported equipment type.');
+    if (credentialId && !this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(credentialId)) throw new NotFoundException('Credential not found.');
+    if (!credentialId) {
+      this.db.connection.prepare('DELETE FROM credential_type_assignments WHERE device_type=?').run(deviceType);
+    } else {
+      this.db.connection.prepare(`
+        INSERT INTO credential_type_assignments(device_type,credential_id) VALUES(?,?)
+        ON CONFLICT(device_type) DO UPDATE SET credential_id=excluded.credential_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      `).run(deviceType,credentialId);
+    }
+    this.audit(actor,'credential_type.assignment_updated',deviceType,{credentialAssigned:Boolean(credentialId)});
+    return this.credentialTypes();
   }
 
   credentials() {
     return this.db.connection
-      .prepare('SELECT c.id,c.name,c.username,c.domain,c.created_at,c.updated_at,((SELECT COUNT(*) FROM device_access a WHERE a.credential_id=c.id)+(SELECT COUNT(*) FROM branch_ilos i WHERE i.credential_id=c.id)) assigned_count FROM access_credentials c ORDER BY c.name COLLATE NOCASE')
+      .prepare(`SELECT c.id,c.name,c.username,c.domain,c.created_at,c.updated_at,
+        ((SELECT COUNT(*) FROM device_access a WHERE a.credential_id=c.id)
+        +(SELECT COUNT(*) FROM branch_ilos i WHERE i.credential_id=c.id)
+        +(SELECT COUNT(*) FROM credential_type_assignments t WHERE t.credential_id=c.id)) assigned_count
+        FROM access_credentials c ORDER BY c.name COLLATE NOCASE`)
       .all();
   }
 
@@ -215,7 +285,7 @@ export class DeviceAccessService {
   }
 
   deleteCredential(id: string, actor: string) {
-    const count = (this.db.connection.prepare('SELECT (SELECT COUNT(*) FROM device_access WHERE credential_id=?)+(SELECT COUNT(*) FROM branch_ilos WHERE credential_id=?) count').get(id,id) as { count: number }).count;
+    const count = (this.db.connection.prepare('SELECT (SELECT COUNT(*) FROM device_access WHERE credential_id=?)+(SELECT COUNT(*) FROM branch_ilos WHERE credential_id=?)+(SELECT COUNT(*) FROM credential_type_assignments WHERE credential_id=?) count').get(id,id,id) as { count: number }).count;
     if (count) throw new ConflictException('Unassign this credential from its devices before deleting.');
     this.db.connection.prepare('DELETE FROM access_credentials WHERE id=?').run(id);
     this.audit(actor, 'credential.deleted', id);
@@ -224,7 +294,7 @@ export class DeviceAccessService {
 
   launch(id: string, actor: string) {
     const device = this.db.connection
-      .prepare('SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?')
+      .prepare('SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,COALESCE(a.credential_id,t.credential_id) credential_id FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN credential_type_assignments t ON t.device_type=d.device_type WHERE d.id=?')
       .get(id) as any;
     if (!device) throw new NotFoundException('Device not found.');
     if (!['router', 'access_point'].includes(device.device_type)) throw new BadRequestException('Winbox is only available for routers and access points.');
@@ -339,10 +409,200 @@ export class DeviceAccessService {
     };
   }
 
+
+  startRemoteSession(targetType: 'ilo' | 'device', targetId: string, allowInvalidTls: boolean, actor: string) {
+    if (typeof allowInvalidTls !== 'boolean') throw new BadRequestException('allowInvalidTls must be a boolean.');
+    let target: { name:string; management_ip:string; port:number; secure:number; credential_id:string|null };
+    if (targetType === 'ilo') {
+      if (!/^[0-9a-f-]{36}$/i.test(targetId)) throw new BadRequestException('Invalid iLO branch id.');
+      const row = this.db.connection.prepare(`
+        SELECT i.name,i.management_ip,COALESCE(i.port,443) AS port,COALESCE(i.secure,1) AS secure,
+               COALESCE(i.credential_id,t.credential_id) AS credential_id
+        FROM branch_ilos i
+        LEFT JOIN credential_type_assignments t ON t.device_type='ilo'
+        WHERE i.branch_id=?
+      `).get(targetId) as any;
+      if (!row) throw new NotFoundException('iLO is not registered for this branch.');
+      target = row;
+    } else if (targetType === 'device') {
+      const row = this.db.connection.prepare(`
+        SELECT d.name,d.device_type,d.management_ip,COALESCE(a.port,80) AS port,COALESCE(a.secure,0) AS secure,
+               COALESCE(a.credential_id,t.credential_id) AS credential_id
+        FROM devices d
+        LEFT JOIN device_access a ON a.device_id=d.id
+        LEFT JOIN credential_type_assignments t ON t.device_type=d.device_type
+        WHERE d.id=? AND d.device_type='nvr'
+      `).get(targetId) as any;
+      if (!row) throw new NotFoundException('Only registered NVR devices can be opened in the browser remote workspace.');
+      target = row;
+    } else {
+      throw new BadRequestException('Unsupported remote target type.');
+    }
+    const ip = String(target.management_ip ?? '').trim();
+    const parts = ip.split('.');
+    if (parts.length !== 4 || !parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+      throw new BadRequestException('The remote device must have a valid IPv4 management address.');
+    }
+    if (!target.credential_id) throw new BadRequestException('Assign a credential in Credential Manager before opening this device.');
+    const credentialExists = this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(target.credential_id);
+    if (!credentialExists) throw new BadRequestException('The assigned credential no longer exists.');
+    if (allowInvalidTls && !target.secure) {
+      throw new BadRequestException('Allowing an untrusted TLS certificate is available only for HTTPS targets.');
+    }
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const sessionId = randomUUID();
+    const expiresAt = Math.floor(Date.now()/1000) + 20*60;
+    this.db.connection.prepare(`
+      INSERT INTO device_remote_sessions(id,token_hash,actor_user_id,target_type,target_id,upstream_ip,upstream_port,upstream_secure,
+        allow_invalid_tls,credential_id,cookies_json,expires_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?, '{}',?)
+    `).run(sessionId,tokenHash,actor,targetType,targetId,ip,target.port,target.secure?1:0,allowInvalidTls?1:0,target.credential_id,expiresAt);
+    this.audit(actor,'remote.session_started',targetId,{targetType,ip,port:target.port,secure:Boolean(target.secure),allowInvalidTls});
+    return {
+      token,
+      url:'/api/v1/device-access/remote/content?path=%2F',
+      deviceName:target.name,
+      expiresAt:new Date(expiresAt*1000).toISOString(),
+    };
+  }
+
+  private digestAuthorization(challenge: string, username: string, password: string, method: string, uri: string) {
+    const values: Record<string,string> = {};
+    for (const match of challenge.matchAll(/([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^, ]+))/g)) values[match[1].toLowerCase()] = match[2] ?? match[3] ?? '';
+    const realm=values.realm, nonce=values.nonce;
+    if (!realm || !nonce || (values.algorithm && !['MD5','MD5-SESS'].includes(values.algorithm.toUpperCase()))) return '';
+    const md5=(value:string)=>createHash('md5').update(value).digest('hex');
+    const qopList=(values.qop??'').split(',').map(value=>value.trim());
+    const qop=qopList.includes('auth')?'auth':'';
+    if (values.qop && !qop) return '';
+    const cnonce=randomBytes(12).toString('hex');
+    const nc='00000001';
+    let ha1=md5(username+':'+realm+':'+password);
+    if ((values.algorithm??'MD5').toUpperCase()==='MD5-SESS') ha1=md5(ha1+':'+nonce+':'+cnonce);
+    const ha2=md5(method+':'+uri);
+    const response=qop?md5(ha1+':'+nonce+':'+nc+':'+cnonce+':'+qop+':'+ha2):md5(ha1+':'+nonce+':'+ha2);
+    const quote=(value:string)=>'"'+value.replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
+    return 'Digest username='+quote(username)+', realm='+quote(realm)+', nonce='+quote(nonce)+', uri='+quote(uri)+', response='+quote(response)+
+      (values.opaque?', opaque='+quote(values.opaque):'')+(values.algorithm?', algorithm='+values.algorithm:'')+
+      (qop?', qop='+qop+', nc='+nc+', cnonce='+quote(cnonce):'');
+  }
+
+  private remoteProxyUrl(path: string) {
+    return '/api/v1/device-access/remote/content?path='+encodeURIComponent(path);
+  }
+
+  async proxyRemoteRequest(token: string, actor: string, requestedPath: string, method: string, incomingHeaders: Record<string,string|undefined>, body?: Buffer) {
+    if (!token || token.length < 32) throw new NotFoundException('Remote session is missing or expired.');
+    if (typeof requestedPath !== 'string' || requestedPath.length > 4096 || requestedPath.includes('\\0') || requestedPath.startsWith('//')) {
+      throw new BadRequestException('Invalid remote resource path.');
+    }
+    const tokenHash=createHash('sha256').update(token).digest('hex');
+    const session=this.db.connection.prepare(`
+      SELECT s.*,c.username,c.domain,c.password_ciphertext,c.password_iv,c.password_tag
+      FROM device_remote_sessions s JOIN access_credentials c ON c.id=s.credential_id
+      WHERE s.token_hash=? AND s.actor_user_id=? AND s.expires_at>?
+    `).get(tokenHash,actor,Math.floor(Date.now()/1000)) as any;
+    if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
+    const secure=Boolean(session.upstream_secure);
+    const base=`${secure?'https':'http'}://${session.upstream_ip}:${session.upstream_port}`;
+    const upstreamUrl=new URL(requestedPath,base+'/');
+    if (upstreamUrl.origin!==base || upstreamUrl.username || upstreamUrl.password) throw new BadRequestException('Remote links may only address the selected management device.');
+    const resourcePath=upstreamUrl.pathname+upstreamUrl.search;
+    const password=openSecret({ciphertext:session.password_ciphertext,iv:session.password_iv,tag:session.password_tag});
+    const cookies=JSON.parse(String(session.cookies_json||'{}')) as Record<string,string>;
+    const cookieHeader=Object.entries(cookies).map(([key,value])=>key+'='+value).join('; ');
+    const allowedHeaders=['accept','accept-language','content-type','user-agent','range','if-none-match','if-modified-since'];
+    const headers:Record<string,string>={host:upstreamUrl.host,'accept-encoding':'identity'};
+    for(const key of allowedHeaders){const value=incomingHeaders[key];if(value)headers[key]=value;}
+    if(cookieHeader)headers.cookie=cookieHeader;
+    const username=session.domain?session.domain+'\\\\'+session.username:session.username;
+    const makeRequest=(authorization?:string)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
+      const transport=secure?https:http;
+      const requestHeaders={...headers,...(authorization?{authorization}:{})};
+      const requestOptions: http.RequestOptions = {
+        hostname:session.upstream_ip,port:session.upstream_port,path:resourcePath,method:method.toUpperCase(),
+        headers:requestHeaders,timeout:25_000,
+        ...(secure?{agent:new https.Agent({rejectUnauthorized:!Boolean(session.allow_invalid_tls)})}:{}),
+      };
+      const request=transport.request(requestOptions,(response)=>{
+        const chunks:Buffer[]=[];
+        response.on('data',(chunk:Buffer|string)=>chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)));
+        response.on('end',()=>resolve({status:response.statusCode??502,headers:response.headers as Record<string,string|string[]|undefined>,body:Buffer.concat(chunks)}));
+      });
+      request.on('timeout',()=>request.destroy(new Error('The management device did not respond within 25 seconds.')));
+      request.on('error',reject);
+      if(body&&body.length)request.write(body);
+      request.end();
+    });
+    let upstream=await makeRequest();
+    if(upstream.status===401){
+      const challengeHeader=upstream.headers['www-authenticate'];
+      const challenges=Array.isArray(challengeHeader)?challengeHeader:[String(challengeHeader??'')];
+      const digest=challenges.find(value=>/^Digest\\s/i.test(value));
+      const basic=challenges.find(value=>/^Basic\\s/i.test(value));
+      let authorization='';
+      if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\\s+/i,''),session.username,password,method.toUpperCase(),resourcePath);
+      else if(basic)authorization='Basic '+Buffer.from(session.username+':'+password,'utf8').toString('base64');
+      if(authorization)upstream=await makeRequest(authorization);
+    }
+    const setCookies=upstream.headers['set-cookie'];
+    if(setCookies){
+      const cookieRows=Array.isArray(setCookies)?setCookies:[setCookies];
+      for(const row of cookieRows){const pair=String(row).split(';',1)[0];const separator=pair.indexOf('=');if(separator>0)cookies[pair.slice(0,separator)]=pair.slice(separator+1);}
+      this.db.connection.prepare('UPDATE device_remote_sessions SET cookies_json=? WHERE id=?').run(JSON.stringify(cookies),session.id);
+    }
+    const resultHeaders:Record<string,string|string[]>={};
+    const contentType=String(upstream.headers['content-type']??'application/octet-stream');
+    for(const key of ['content-type','cache-control','last-modified','etag','accept-ranges','content-range']){
+      const value=upstream.headers[key];if(value)resultHeaders[key]=value;
+    }
+    resultHeaders['cache-control']='no-store';
+    resultHeaders['x-content-type-options']='nosniff';
+    resultHeaders['referrer-policy']='no-referrer';
+    resultHeaders['cross-origin-resource-policy']='same-site';
+    resultHeaders['x-frame-options']='SAMEORIGIN';
+    resultHeaders['content-security-policy']="default-src 'self' data: blob:; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'self'; frame-ancestors 'self'";
+    const location=upstream.headers.location;
+    if(location){
+      const next=new URL(String(location),upstreamUrl);
+      if(next.origin===base) resultHeaders.location=this.remoteProxyUrl(next.pathname+next.search+next.hash);
+      else {
+        return {status:502,headers:resultHeaders,body:Buffer.from('External management host navigation was blocked. Open that host as a separately registered device.','utf8')};
+      }
+    }
+    let responseBody=upstream.body;
+    if(contentType.toLowerCase().includes('text/html')){
+      let html=responseBody.toString('utf8');
+      html=html.replace(/<base\\b[^>]*>/gi,'');
+      const proxyAttribute=(attribute:string,value:string)=>{
+        const raw=value.trim();
+        if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
+        try{
+          const resolved=new URL(raw,upstreamUrl);
+          if(resolved.origin!==base)return value;
+          return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash);
+        }catch{return value;}
+      };
+      html=html.replace(/(\\b(?:href|src|action|poster|data-src|data-href)\\s*=\\s*)(["'])(.*?)\\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute('url',value)+quote);
+      const loginConfig=JSON.stringify({
+        base,origin:base,path:upstreamUrl.pathname,username,password,domain:session.domain??''
+      }).replace(/</g,'\\\\u003c');
+      const injected=`<script>(function(){const c=${loginConfig};const proxy='/api/v1/device-access/remote/content?path=';const route=(v)=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(u.origin!==c.origin)return v;return proxy+encodeURIComponent(u.pathname+u.search+u.hash)}catch(e){return v}};try{const f=window.fetch.bind(window);window.fetch=(input,init)=>{if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'});return f(input,{...(init||{}),credentials:'include'})};const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};window.open=(u)=>{window.location.href=route(String(u));return null}}catch(e){};let attempts=0;function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);})();</script>`;
+      if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+injected);else html=injected+html;
+      responseBody=Buffer.from(html,'utf8');
+    } else if(contentType.toLowerCase().includes('text/css')){
+      const css=responseBody.toString('utf8').replace(/url\\((['"]?)(.*?)\\1\\)/gi,(_all,quote,value)=>'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(new URL(String(value),upstreamUrl).pathname+new URL(String(value),upstreamUrl).search))+quote+')');
+      responseBody=Buffer.from(css,'utf8');
+    }
+    resultHeaders['content-length']=String(responseBody.length);
+    return {status:upstream.status,headers:resultHeaders,body:responseBody};
+  }
+
   launchRemoteDesktop(id: string, actor: string) {
     const device = this.db.connection.prepare(`
-      SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,3389) AS port,a.credential_id
-      FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?
+      SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,3389) AS port,COALESCE(a.credential_id,t.credential_id) AS credential_id
+      FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN credential_type_assignments t ON t.device_type=d.device_type WHERE d.id=?
     `).get(id) as any;
     if (!device) throw new NotFoundException('Device not found.');
     if (!['checkout','client','server'].includes(device.device_type)) {

@@ -25,6 +25,9 @@ export class OriginGuard implements CanActivate {
     if (isAgentRoute) return true;
 
     const origin = request.get('origin');
+    // Sandboxed management UI iframes intentionally have an opaque Origin.
+    // Only the authenticated, session-scoped remote proxy endpoint may use it.
+    if (origin === 'null' && path === '/api/v1/device-access/remote/content') return true;
     if (!origin) throw new ForbiddenException('Origin header is required for browser mutations.');
 
     let suppliedOrigin: string;

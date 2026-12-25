@@ -86,9 +86,10 @@ test('dashboard refresh stays inside the API throttle budget without disabling i
   const branch = await call('/api/v1/branches', { method: 'POST', cookie, body: { name: 'Dashboard Branch' } });
   assert.equal(branch.status, 201);
   const branchId = branch.body.id;
-  for (let index = 0; index < 4; index += 1) {
+  const dashboardDeviceTypes = ['router', 'switch', 'switch', 'switch'];
+  for (let index = 0; index < dashboardDeviceTypes.length; index += 1) {
     const device = await call('/api/v1/devices', {
-      method: 'POST', cookie, body: { branchId, name: `Router ${index + 1}`, deviceType: 'router' },
+      method: 'POST', cookie, body: { branchId, name: `Dashboard Device ${index + 1}`, deviceType: dashboardDeviceTypes[index] },
     });
     assert.equal(device.status, 201);
   }
