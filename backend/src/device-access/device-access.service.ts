@@ -9,6 +9,12 @@ import { openSecret, sealSecret } from '../cameras/camera-crypto';
 
 type Input = Record<string, unknown>;
 
+export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
+  const scheme = secure ? 'https' : 'http';
+  const defaultPort = secure ? 443 : 80;
+  return `${scheme}://${ip}${port === defaultPort ? '' : ':' + port}`;
+}
+
 @Injectable()
 export class DeviceAccessService {
   constructor(private readonly db: DatabaseService) {}
@@ -511,7 +517,7 @@ export class DeviceAccessService {
     `).get(tokenHash,Math.floor(Date.now()/1000)) as any;
     if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
     const secure=Boolean(session.upstream_secure);
-    const base=`${secure?'https':'http'}://${session.upstream_ip}:${session.upstream_port}`;
+    const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
     const upstreamUrl=new URL(requestedPath,base+'/');
     if (upstreamUrl.origin!==base || upstreamUrl.username || upstreamUrl.password) throw new BadRequestException('Remote links may only address the selected management device.');
     const resourcePath=upstreamUrl.pathname+upstreamUrl.search;

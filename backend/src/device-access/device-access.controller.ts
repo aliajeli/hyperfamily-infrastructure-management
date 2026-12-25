@@ -78,11 +78,14 @@ export class DeviceAccessRemoteProxyController {
       }
       const result=await this.service.proxyRemoteRequest(token,requestedPath,req.method,req.headers as Record<string,string|undefined>,body);
       for(const [key,value] of Object.entries(result.headers))if(value!==undefined)res.setHeader(key,value);
-      const appOrigin=`${req.protocol}://${req.get('host')}`;
+      const appHost=req.get('host')||'localhost';
+      const appOrigin=`${req.protocol}://${appHost}`;
+      const alternateAppOrigin=`${req.protocol==='https'?'http':'https'}://${appHost}`;
+      const appOrigins=`${appOrigin} ${alternateAppOrigin}`;
       res.setHeader('X-Frame-Options','SAMEORIGIN');
       // Sandboxed iframe content has an opaque origin. Explicitly allow only
       // resources and form actions routed back through this HyperFamily host.
-      res.setHeader('Content-Security-Policy',`default-src 'none'; base-uri 'none'; object-src 'none'; script-src ${appOrigin} 'unsafe-inline' 'unsafe-eval' data: blob:; style-src ${appOrigin} 'unsafe-inline' data: blob:; img-src ${appOrigin} data: blob:; font-src ${appOrigin} data: blob:; connect-src ${appOrigin} data: blob:; frame-src ${appOrigin} data: blob:; media-src ${appOrigin} data: blob:; worker-src ${appOrigin} blob: data:; form-action ${appOrigin}; frame-ancestors ${appOrigin}`);
+      res.setHeader('Content-Security-Policy',`default-src 'none'; base-uri 'none'; object-src 'none'; script-src ${appOrigins} 'unsafe-inline' 'unsafe-eval' data: blob:; style-src ${appOrigins} 'unsafe-inline' data: blob:; img-src ${appOrigin} data: blob:; font-src ${appOrigin} data: blob:; connect-src ${appOrigin} data: blob:; frame-src ${appOrigin} data: blob:; media-src ${appOrigin} data: blob:; worker-src ${appOrigin} blob: data:; form-action ${appOrigins}; frame-ancestors ${appOrigins}`);
       res.status(result.status);
       res.send(result.body);
     } catch(error) {

@@ -5,13 +5,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-device-access-'));
 process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'device-access.sqlite');
 process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
-const { DeviceAccessService } = require('../backend-dist/device-access/device-access.service.js');
+const { DeviceAccessService, remoteDeviceOrigin } = require('../backend-dist/device-access/device-access.service.js');
 
 let db;
 let service;
@@ -265,6 +266,40 @@ test('each branch has one iLO record and credentials are returned only on explic
   assert.equal(updated.length, 1);
   assert.equal(updated[0].name, 'Branch iLO Updated');
   assert.equal(updated[0].management_ip, '172.18.168.31');
+});
+
+
+test('remote origin normalization omits standard HTTP and HTTPS ports', () => {
+  assert.equal(remoteDeviceOrigin(false, '172.18.168.50', 80), 'http://172.18.168.50');
+  assert.equal(remoteDeviceOrigin(true, '172.18.168.30', 443), 'https://172.18.168.30');
+  assert.equal(remoteDeviceOrigin(true, '172.18.168.30', 8443), 'https://172.18.168.30:8443');
+});
+
+test('in-app remote session proxies NVR requests through the configured device address', async () => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end(request.url === '/remote-check' ? 'remote-ok' : 'wrong-path');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const port = server.address().port;
+    db.connection.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)')
+      .run('nvr-device-access', branchId, 'nvr', 'Test NVR', '127.0.0.1');
+    const credential = service.createCredential({
+      name: 'NVR remote proxy test', username: 'admin', password: 'Nvr!Secret', domain: ''
+    }, actor);
+    service.saveDevice('nvr-device-access', port, credential.id, false, actor);
+    const session = service.startRemoteSession('device', 'nvr-device-access', false, actor);
+    const result = await service.proxyRemoteRequest(session.token, '/remote-check', 'GET', {});
+    assert.equal(result.status, 200);
+    assert.equal(result.body.toString('utf8'), 'remote-ok');
+    assert.match(session.url, /remote\/content\?session=/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('Winbox is restricted to routers and access points', () => {
