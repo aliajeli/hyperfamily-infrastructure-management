@@ -677,8 +677,36 @@ export function RemoteDesktopView() {
   };
 
   const copyText = async (value:string,label:string) => {
-    try{await navigator.clipboard.writeText(value);setNotice(label+' copied to clipboard.');}
-    catch{setError('Clipboard access was denied by the browser. Select and copy the value manually.');}
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        throw new Error('Clipboard API is unavailable in this browser context.');
+      }
+      setNotice(label+' copied to clipboard.');
+      setError('');
+    } catch {
+      // The app may be opened over HTTP on a branch LAN. The Async Clipboard
+      // API requires a secure context, so retain a user-gesture fallback for
+      // older browsers and non-HTTPS internal deployments.
+      const field=document.createElement('textarea');
+      field.value=value;
+      field.setAttribute('readonly','');
+      field.style.position='fixed';
+      field.style.opacity='0';
+      field.style.pointerEvents='none';
+      document.body.appendChild(field);
+      field.select();
+      field.setSelectionRange(0,field.value.length);
+      const copied=document.execCommand('copy');
+      field.remove();
+      if(copied) {
+        setNotice(label+' copied to clipboard.');
+        setError('');
+      } else {
+        setError('Clipboard access was denied by the browser. Select and copy the value manually.');
+      }
+    }
   };
 
   return (
