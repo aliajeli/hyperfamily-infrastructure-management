@@ -499,9 +499,10 @@ export class DeviceAccessService {
 
   async proxyRemoteRequest(token: string, requestedPath: string, method: string, incomingHeaders: Record<string,string|undefined>, body?: Buffer) {
     if (!token || token.length < 32) throw new NotFoundException('Remote session is missing or expired.');
-    if (typeof requestedPath !== 'string' || requestedPath.length > 4096 || requestedPath.includes('\\0') || requestedPath.startsWith('//')) {
+    if (typeof requestedPath !== 'string' || requestedPath.length > 4096 || requestedPath.includes('\0') || requestedPath.startsWith('//')) {
       throw new BadRequestException('Invalid remote resource path.');
     }
+    if (!['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(method.toUpperCase())) throw new BadRequestException('Unsupported remote request method.');
     const tokenHash=createHash('sha256').update(token).digest('hex');
     const session=this.db.connection.prepare(`
       SELECT s.*,c.username,c.domain,c.password_ciphertext,c.password_iv,c.password_tag
@@ -521,7 +522,7 @@ export class DeviceAccessService {
     const headers:Record<string,string>={host:upstreamUrl.host,'accept-encoding':'identity'};
     for(const key of allowedHeaders){const value=incomingHeaders[key];if(value)headers[key]=value;}
     if(cookieHeader)headers.cookie=cookieHeader;
-    const username=session.domain?session.domain+'\\\\'+session.username:session.username;
+    const username=session.username;
     const makeRequest=(authorization?:string)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
       const transport=secure?https:http;
       const requestHeaders={...headers,...(authorization?{authorization}:{})};
@@ -544,10 +545,10 @@ export class DeviceAccessService {
     if(upstream.status===401){
       const challengeHeader=upstream.headers['www-authenticate'];
       const challenges=Array.isArray(challengeHeader)?challengeHeader:[String(challengeHeader??'')];
-      const digest=challenges.find(value=>/^Digest\\s/i.test(value));
-      const basic=challenges.find(value=>/^Basic\\s/i.test(value));
+      const digest=challenges.find(value=>/^Digest\s/i.test(value));
+      const basic=challenges.find(value=>/^Basic\s/i.test(value));
       let authorization='';
-      if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\\s+/i,''),session.username,password,method.toUpperCase(),resourcePath);
+      if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\s+/i,''),session.username,password,method.toUpperCase(),resourcePath);
       else if(basic)authorization='Basic '+Buffer.from(session.username+':'+password,'utf8').toString('base64');
       if(authorization)upstream=await makeRequest(authorization);
     }
@@ -579,7 +580,7 @@ export class DeviceAccessService {
     let responseBody=upstream.body;
     if(contentType.toLowerCase().includes('text/html')){
       let html=responseBody.toString('utf8');
-      html=html.replace(/<base\\b[^>]*>/gi,'');
+      html=html.replace(/<base\b[^>]*>/gi,'');
       const proxyAttribute=(attribute:string,value:string)=>{
         const raw=value.trim();
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
@@ -589,15 +590,15 @@ export class DeviceAccessService {
           return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash,token);
         }catch{return value;}
       };
-      html=html.replace(/(\\b(?:href|src|action|poster|data-src|data-href)\\s*=\\s*)(["'])(.*?)\\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute('url',value)+quote);
+      html=html.replace(/(\b(?:href|src|action|poster|data-src|data-href)\s*=\s*)(["'])(.*?)\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute('url',value)+quote);
       const loginConfig=JSON.stringify({
-        base,origin:base,path:upstreamUrl.pathname,username,password,domain:session.domain??'',token
-      }).replace(/</g,'\\\\u003c');
+        base,origin:base,path:upstreamUrl.pathname,username:session.username,password,domain:session.domain??'',token
+      }).replace(/</g,'\u003c');
       const injected=`<script>(function(){const c=${loginConfig};const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';const route=(v)=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(u.origin!==c.origin)return v;return proxy+encodeURIComponent(u.pathname+u.search+u.hash)}catch(e){return v}};try{const f=window.fetch.bind(window);window.fetch=(input,init)=>{if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'});return f(input,{...(init||{}),credentials:'include'})};const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};window.open=(u)=>{window.location.href=route(String(u));return null}}catch(e){};let attempts=0;function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);})();</script>`;
       if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+injected);else html=injected+html;
       responseBody=Buffer.from(html,'utf8');
     } else if(contentType.toLowerCase().includes('text/css')){
-      const css=responseBody.toString('utf8').replace(/url\\((['"]?)(.*?)\\1\\)/gi,(_all,quote,value)=>'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(new URL(String(value),upstreamUrl).pathname+new URL(String(value),upstreamUrl).search,token))+quote+')');
+      const css=responseBody.toString('utf8').replace(/url\((['"]?)(.*?)\1\)/gi,(_all,quote,value)=>{const u=new URL(String(value),upstreamUrl);return 'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(u.pathname+u.search,token))+quote+')'});
       responseBody=Buffer.from(css,'utf8');
     }
     resultHeaders['content-length']=String(responseBody.length);

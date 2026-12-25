@@ -109,8 +109,8 @@ export class CamerasService {
 
   saveCredentials(deviceId: string, username: string, password: string) {
     const device = this.db.connection
-      .prepare('SELECT id, device_type FROM devices WHERE id = ?')
-      .get(deviceId) as { id: string; device_type: string } | undefined;
+      .prepare('SELECT id, device_type, name FROM devices WHERE id = ?')
+      .get(deviceId) as { id: string; device_type: string; name: string } | undefined;
     if (!device) throw new NotFoundException('Device not found.');
     if (!CAMERA_HOST_TYPES.has(device.device_type)) {
       throw new BadRequestException('Only NVR and camera devices accept camera credentials.');
@@ -118,45 +118,31 @@ export class CamerasService {
     if (!/^[0-9a-zA-Z._-]{1,64}$/.test(username)) throw new BadRequestException('Username is not valid.');
     if (password.length > 200) throw new BadRequestException('Password is too long.');
     const sealed = sealSecret(password);
-    this.db.connection
-      .prepare(`INSERT INTO camera_credentials (device_id, username, password_ciphertext, password_iv, password_tag, updated_at)
-        VALUES (?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-        ON CONFLICT(device_id) DO UPDATE SET username=excluded.username, password_ciphertext=excluded.password_ciphertext,
-          password_iv=excluded.password_iv, password_tag=excluded.password_tag, updated_at=excluded.updated_at`)
-      .run(deviceId, username, sealed.ciphertext, sealed.iv, sealed.tag);
-    return { deviceId, hasCredentials: Boolean(username && sealed.ciphertext) };
-  }
+    this.db.connection.prepare(`
+      INSERT INTO camera_credentials (device_id, username, password_ciphertext, password_iv, password_tag, updated_at)
+      VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      ON CONFLICT(device_id) DO UPDATE SET username=excluded.username,password_ciphertext=excluded.password_ciphertext,
+        password_iv=excluded.password_iv,password_tag=excluded.password_tag,updated_at=excluded.updated_at
+    `).run(deviceId, username, sealed.ciphertext, sealed.iv, sealed.tag);
 
-  /**
-   * Test a password against the device without storing it, so the operator can
-   * learn that it is wrong before it becomes the saved value. When `password`
-   * is omitted the currently stored password is tested instead.
-   */
-  async testCredentials(deviceId: string, username?: string, password?: string): Promise<{ ok: boolean; error: string; errorKind: '' | HikvisionError['kind']; deviceInfo: { model: string; serial: string; firmware: string } | null; latencyMs: number | null }> {
-    const source = this.listSources().find((item) => item.deviceId === deviceId);
-    if (!source) throw new NotFoundException('Camera host not found.');
-    const stored = this.credentialRow(deviceId);
-    const resolvedUser = username?.trim() || stored?.username || '';
-    let resolvedPassword = password;
-    if (resolvedPassword === undefined || resolvedPassword === '') {
-      if (!stored?.password_ciphertext) return { ok: false, error: 'Camera credentials are not configured for this device.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
-      try {
-        resolvedPassword = openSecret({ ciphertext: stored.password_ciphertext, iv: stored.password_iv, tag: stored.password_tag });
-      } catch {
-        return { ok: false, error: 'The stored password could not be decrypted. Re-enter the credentials.', errorKind: 'auth', deviceInfo: null, latencyMs: null };
-      }
-    }
-    if (!source.host) return { ok: false, error: 'No management IP is recorded for this device.', errorKind: 'network', deviceInfo: null, latencyMs: null };
-    const started = Date.now();
-    try {
-      const info = await probeCredentials(source.host, source.secure, resolvedUser, resolvedPassword);
-      return { ok: true, error: '', errorKind: '', deviceInfo: { model: info.model, serial: info.serial, firmware: info.firmware }, latencyMs: Date.now() - started };
-    } catch (error) {
-      const failure = error instanceof HikvisionError ? error : new HikvisionError('Camera request failed.', 'network');
-      return { ok: false, error: failure.message, errorKind: failure.kind, deviceInfo: null, latencyMs: Date.now() - started };
-    }
+    // Keep the ISAPI credentials and the shared vault synchronized. This lets
+    // the same NVR login be assigned, audited and used by the in-app remote view.
+    const credentialName = device.name.slice(0, 62) + ' - NVR ' + device.id.slice(0, 8);
+    const existing = this.db.connection.prepare('SELECT id FROM access_credentials WHERE name=?').get(credentialName) as {id:string}|undefined;
+    const credentialId = existing?.id ?? randomUUID();
+    this.db.connection.prepare(`
+      INSERT INTO access_credentials(id,name,username,password_ciphertext,password_iv,password_tag,domain)
+      VALUES(?,?,?,?,?,?, '')
+      ON CONFLICT(name) DO UPDATE SET username=excluded.username,password_ciphertext=excluded.password_ciphertext,
+        password_iv=excluded.password_iv,password_tag=excluded.password_tag,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    `).run(credentialId,credentialName,username,sealed.ciphertext,sealed.iv,sealed.tag);
+    this.db.connection.prepare(`
+      INSERT INTO device_access(device_id,port,credential_id,secure)
+      VALUES(?,80,?,0)
+      ON CONFLICT(device_id) DO UPDATE SET credential_id=excluded.credential_id,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    `).run(deviceId,credentialId);
+    return { deviceId, hasCredentials: true };
   }
-
   clearCredentials(deviceId: string) {
     this.db.connection.prepare('DELETE FROM camera_credentials WHERE device_id = ?').run(deviceId);
     return { deviceId, hasCredentials: false };
