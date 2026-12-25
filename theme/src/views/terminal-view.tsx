@@ -335,7 +335,6 @@ export function TerminalView() {
           onOpen={(deviceId) => void openSwitch(deviceId)}
           isOpen={(deviceId) => terminal.sessions.some((entry) => entry.deviceId === deviceId && entry.status === 'open')}
           onShell={(shell) => void openLocal(shell)}
-          switchTargets={switchTargets}
           onSnippets={() => setEditing({ id: '', name: '', body: '', applyToAll: true, deviceIds: [] })}
           onEditSnippet={(snippet) => setEditing({ id: snippet.id, name: snippet.name, body: snippet.commands, applyToAll: snippet.applyToAll, deviceIds: snippet.deviceIds })}
           onDeleteSnippet={(id) => void removeSnippet(id)}
@@ -502,12 +501,10 @@ function WorkspaceTab({
   onTheme,
   onFontSize,
   navigate,
-  switchTargets,
 }: {
   groups: { branchId: string; branchName: string; switches: ManagedSwitch[] }[];
   loading: boolean;
   switches: number;
-  switchTargets: SnippetSwitch[];
   tabs: number;
   snippets: CommandSnippet[];
   snippetsError: string;
