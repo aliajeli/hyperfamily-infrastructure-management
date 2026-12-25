@@ -38,11 +38,14 @@ FROM camera_credentials cc
 JOIN devices d ON d.id=cc.device_id
 WHERE d.device_type IN ('nvr','camera') AND cc.username<>'' AND cc.password_ciphertext<>'';
 
-INSERT OR IGNORE INTO device_access(device_id,port,credential_id,secure)
+INSERT INTO device_access(device_id,port,credential_id,secure)
 SELECT d.id,80,c.id,0
 FROM devices d
 JOIN camera_credentials cc ON cc.device_id=d.id
 JOIN access_credentials c ON c.name=substr(d.name,1,62)||' - NVR '||substr(cc.device_id,1,8)
-WHERE d.device_type IN ('nvr','camera') AND cc.username<>'' AND cc.password_ciphertext<>'';
+WHERE d.device_type IN ('nvr','camera') AND cc.username<>'' AND cc.password_ciphertext<>''
+ON CONFLICT(device_id) DO UPDATE SET
+  credential_id=COALESCE(device_access.credential_id,excluded.credential_id),
+  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 
 INSERT OR IGNORE INTO schema_migrations(version) VALUES ('0038_remote_browser_access');

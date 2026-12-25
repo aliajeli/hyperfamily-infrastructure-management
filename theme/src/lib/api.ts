@@ -1039,7 +1039,7 @@ export type CommandSnippet = {
 
 export type IloRecord = {
   branch_id:string; branch_name:string; name:string; management_ip:string; port:number; secure:number|boolean;
-  esxi_version:string; server_model:string; credential_id:string|null; credential_name:string|null;
+  esxi_version:string; server_model:string; override_credential_id:string|null; credential_id:string|null; credential_name:string|null;
 };
 export type DeviceAccessRecord = {
   id:string; target_id:string; assignment_type:'device'|'ilo'; branch_id:string; branch_name:string;

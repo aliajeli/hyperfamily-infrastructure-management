@@ -105,7 +105,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
                   </div>
                   <div className="mt-3 flex flex-wrap justify-end gap-2">
                     <Button size="sm" variant="outline" onClick={()=>navigate({page:'Credentials'})}>Assign credentials</Button>
-                    <Button size="sm" onClick={()=>void saveIloInfo(row)} disabled={iloBusy===row.branch_id||!draft.name.trim()}>{iloBusy===row.branch_id?'Saving…':'Save iLO details'}</Button>
+                    <Button size="sm" onClick={()=>void saveIloInfo(row)} disabled={iloBusy===row.branch_id||!draft.name.trim()}>{iloBusy===row.branch_id?'Saving…':row.management_ip?'Save iLO details':'Add iLO'}</Button>
                     <Button size="sm" variant="outline" onClick={()=>navigate({page:'RemoteDesktop',targetType:'ilo',targetId:row.branch_id})} disabled={!row.management_ip||!row.credential_id} title={!row.management_ip?'Add an iLO address first':!row.credential_id?'Assign an iLO credential in Credential Manager':'Open in the internal remote workspace'}><IconExternalLink className="size-3.5"/> Open in Remote</Button>
                   </div>
                 </div>;
