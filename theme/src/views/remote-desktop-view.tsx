@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { IconBroadcast, IconDeviceDesktop, IconExternalLink, IconKey, IconRefresh, IconServerBolt, IconShieldCheck, IconWifi } from '@tabler/icons-react';
+import { IconBroadcast, IconDeviceDesktop, IconKey, IconRefresh, IconServerBolt, IconShieldCheck, IconWifi } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Label } from '@/components/ui/label';
 import { api, deviceTypeLabel, launchRemoteDesktopDevice, launchTeamViewerDevice, type DeviceAccessRecord } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 

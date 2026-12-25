@@ -65,9 +65,15 @@ export class DeviceAccessRemoteProxyController {
         const contentType=req.get('content-type')??'';
         if(Buffer.isBuffer(req.body))body=req.body;
         else if(req.body&&typeof req.body==='object'){
-          if(contentType.includes('application/x-www-form-urlencoded'))body=Buffer.from(new URLSearchParams(Object.entries(req.body).flatMap(([key,value])=>Array.isArray(value)?value.map(item=>[key,String(item)]):[[key,String(value)]])).toString());
-          else if(contentType.includes('application/json'))body=Buffer.from(JSON.stringify(req.body));
-          else body=Buffer.from(new URLSearchParams(Object.entries(req.body).map(([key,value])=>[key,String(value)])).toString());
+          if(contentType.includes('application/json'))body=Buffer.from(JSON.stringify(req.body));
+          else {
+            const form=new URLSearchParams();
+            for(const [key,value] of Object.entries(req.body as Record<string,unknown>)){
+              const values=Array.isArray(value)?value:[value];
+              for(const item of values)if(item!==undefined&&item!==null)form.append(key,String(item));
+            }
+            body=Buffer.from(form.toString());
+          }
         } else if(typeof req.body==='string')body=Buffer.from(req.body);
       }
       const result=await this.service.proxyRemoteRequest(token,requestedPath,req.method,req.headers as Record<string,string|undefined>,body);

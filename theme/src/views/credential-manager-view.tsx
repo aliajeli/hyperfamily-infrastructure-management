@@ -25,6 +25,8 @@ export function CredentialManagerView(){
   const [editingId,setEditingId]=useState('');
   const [typeDrafts,setTypeDrafts]=useState<Record<string,string>>({});
   const [deviceDrafts,setDeviceDrafts]=useState<Record<string,string>>({});
+  const [devicePortDrafts,setDevicePortDrafts]=useState<Record<string,string>>({});
+  const [deviceSecureDrafts,setDeviceSecureDrafts]=useState<Record<string,boolean>>({});
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState('');
   const [error,setError]=useState('');
@@ -41,6 +43,8 @@ export function CredentialManagerView(){
     setDevices(deviceRows);
     setTypeDrafts(Object.fromEntries(typeRows.map(row=>[row.device_type,row.credential_id])));
     setDeviceDrafts(Object.fromEntries(deviceRows.map(row=>[row.id,row.override_credential_id??'inherit'])));
+    setDevicePortDrafts(Object.fromEntries(deviceRows.map(row=>[row.id,String(row.port)])));
+    setDeviceSecureDrafts(Object.fromEntries(deviceRows.map(row=>[row.id,Boolean(row.secure)])));
   };
 
   useEffect(()=>{
@@ -109,8 +113,8 @@ export function CredentialManagerView(){
     setBusy('device:'+row.id);setError('');setNotice('');
     try{
       await api.deviceAccess.saveDevice(row.id,{
-        port:Number(row.port)||80,
-        secure:Boolean(row.secure),
+        port:Number(devicePortDrafts[row.id]??row.port)||80,
+        secure:deviceSecureDrafts[row.id]??Boolean(row.secure),
         credentialId:selected==='inherit'?null:selected,
       });
       await load();setNotice('Credential assignment saved for '+row.name+'.');
@@ -207,7 +211,10 @@ export function CredentialManagerView(){
             const selected=deviceDrafts[row.id]??row.override_credential_id??'inherit';
             const typeDefault=assignments.find(item=>item.device_type===row.device_type);
             const hasEffective=Boolean(row.credential_id);
-            return <div key={row.id} className="grid gap-2 rounded-lg border border-border/70 p-2.5 md:grid-cols-[minmax(190px,1fr)_minmax(190px,1fr)_auto] md:items-end">
+            const port=Number(devicePortDrafts[row.id]??row.port);
+            const secure=deviceSecureDrafts[row.id]??Boolean(row.secure);
+            const unchanged=selected===(row.override_credential_id??'inherit')&&port===Number(row.port)&&secure===Boolean(row.secure);
+            return <div key={row.id} className="grid gap-2 rounded-lg border border-border/70 p-2.5 md:grid-cols-[minmax(170px,1fr)_minmax(170px,1fr)_88px_80px_auto] md:items-end">
               <div className="min-w-0">
                 <p className="truncate text-xs font-semibold">{row.name}</p>
                 <p className="text-[10px] text-muted-foreground">{row.assignment_type==='ilo'?'iLO':typeName(row.device_type)} · {row.branch_name} · {row.management_ip||'No management IP'}</p>
@@ -223,7 +230,9 @@ export function CredentialManagerView(){
                   </SelectContent>
                 </Select>
               </div>
-              <Button size="sm" variant="outline" disabled={busy==='device:'+row.id||selected===(row.override_credential_id??'inherit')} onClick={()=>void saveDevice(row)}>{busy==='device:'+row.id?'Saving…':'Assign'}</Button>
+              <div><Label className="text-[10px]">Port</Label><Input type="number" min="1" max="65535" className="mt-1 h-8" value={devicePortDrafts[row.id]??String(row.port)} onChange={event=>setDevicePortDrafts(current=>({...current,[row.id]:event.target.value}))}/></div>
+              <label className="flex items-center gap-1.5 pb-2 text-[10px]"><input type="checkbox" checked={secure} onChange={event=>setDeviceSecureDrafts(current=>({...current,[row.id]:event.target.checked}))}/> HTTPS</label>
+              <Button size="sm" variant="outline" disabled={busy==='device:'+row.id||unchanged||port<1||port>65535} onClick={()=>void saveDevice(row)}>{busy==='device:'+row.id?'Saving…':'Save'}</Button>
             </div>;
           })}
           {!loading&&devices.length===0&&<p className="py-5 text-center text-xs text-muted-foreground">No devices or iLO records are available.</p>}
