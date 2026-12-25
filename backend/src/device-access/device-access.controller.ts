@@ -32,9 +32,6 @@ export class DeviceAccessController {
   res.cookie('hf_remote_session',result.token,{httpOnly:true,sameSite:'strict',secure:isHttps,path:'/api/v1/device-access/remote/content',maxAge:20*60*1000});
   return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt};
  }
- @Get('branches/:branchId/ilo/credentials')
- @Header('Cache-Control','no-store, no-cache, must-revalidate')
- iloCredentials(@Param('branchId') branchId:string,@Req() req:Request){return this.service.iloCredentials(branchId,actor(req));}
  @Get('devices/:id/launch') launch(@Param('id') id:string,@Req() req:Request){return this.service.launch(id,actor(req));}
  @Get('credentials') credentials(){return this.service.credentials();}
  @Post('credentials') createCredential(@Body() body:unknown,@Req() req:Request){return this.service.createCredential(parseInputObject(body,['name','username','password','domain']),actor(req));}
