@@ -3949,18 +3949,43 @@ export class SwitchManagerService {
     return [...byCategory.entries()].map(([category, commands]) => ({ category, commands }));
   }
 
+  private snippetTargets(input: Input, applyToAll: boolean): string[] {
+    const raw = input.deviceIds;
+    if (raw !== undefined && !Array.isArray(raw)) throw new BadRequestException('Snippet deviceIds must be an array.');
+    const ids = [...new Set((Array.isArray(raw) ? raw : []).map((id) => {
+      if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new BadRequestException('A snippet contains an invalid switch id.');
+      return id;
+    }))];
+    if (ids.length > 500) throw new BadRequestException('A snippet can be assigned to at most 500 switches.');
+    if (!applyToAll && ids.length === 0) throw new BadRequestException('Choose at least one switch or enable all switches.');
+    if (ids.length) {
+      const rows = this.db.connection.prepare(
+        `SELECT id FROM devices WHERE device_type='switch' AND id IN (${ids.map(() => '?').join(',')})`
+      ).all(...ids) as {id:string}[];
+      if (rows.length !== ids.length) throw new BadRequestException('Snippets can only be assigned to registered switches.');
+    }
+    return ids;
+  }
+
   snippets() {
-    return (
-      this.db.connection.prepare('SELECT * FROM command_snippets ORDER BY name COLLATE NOCASE').all() as {
-        id: string; name: string; vendor: string; commands: string; description: string; created_at: string;
-      }[]
-    ).map((row) => ({
-      id: row.id,
-      name: row.name,
-      vendor: row.vendor,
-      commands: row.commands,
-      description: row.description,
-      createdAt: row.created_at,
+    const rows = this.db.connection.prepare('SELECT * FROM command_snippets ORDER BY name COLLATE NOCASE').all() as {
+      id:string; name:string; vendor:string; commands:string; description:string; created_at:string; apply_to_all?:number;
+    }[];
+    const ids = rows.map(row=>row.id);
+    const bySnippet = new Map<string,string[]>();
+    if (ids.length) {
+      const assignments = this.db.connection.prepare(
+        `SELECT snippet_id,device_id FROM command_snippet_devices WHERE snippet_id IN (${ids.map(()=>'?').join(',')}) ORDER BY device_id`
+      ).all(...ids) as {snippet_id:string;device_id:string}[];
+      for (const assignment of assignments) {
+        const list=bySnippet.get(assignment.snippet_id)??[];
+        list.push(assignment.device_id);
+        bySnippet.set(assignment.snippet_id,list);
+      }
+    }
+    return rows.map(row=>({
+      id:row.id,name:row.name,vendor:row.vendor,commands:row.commands,description:row.description,
+      createdAt:row.created_at,applyToAll:row.apply_to_all!==0,deviceIds:bySnippet.get(row.id)??[],
     }));
   }
 
@@ -3971,14 +3996,19 @@ export class SwitchManagerService {
     if (!commands) throw new BadRequestException('A snippet needs at least one command.');
     if (name.length > 80) throw new BadRequestException('A snippet name is limited to 80 characters.');
     if (commands.length > 4000) throw new BadRequestException('A snippet is limited to 4000 characters.');
-    /** A snippet belongs to the only vendor this product speaks. */
     const vendor = normaliseVendor(input.vendor);
+    const applyToAll = input.applyToAll !== false;
+    const deviceIds = this.snippetTargets(input, applyToAll);
     const id = randomUUID();
-    this.db.connection
-      .prepare('INSERT INTO command_snippets (id, name, vendor, commands, description, created_by) VALUES (?,?,?,?,?,?)')
-      .run(id, name, vendor, commands, String(input.description ?? '').slice(0, 400), actorId || null);
-    this.audit(actorId, 'snippet.created', id);
-    return this.snippets().find((snippet) => snippet.id === id);
+    this.db.connection.transaction(() => {
+      this.db.connection.prepare(
+        'INSERT INTO command_snippets (id,name,vendor,commands,description,created_by,apply_to_all) VALUES (?,?,?,?,?,?,?)'
+      ).run(id,name,vendor,commands,String(input.description??'').slice(0,400),actorId||null,applyToAll?1:0);
+      const insert = this.db.connection.prepare('INSERT INTO command_snippet_devices(snippet_id,device_id) VALUES(?,?)');
+      for (const deviceId of deviceIds) insert.run(id,deviceId);
+    })();
+    this.audit(actorId,'snippet.created',id,{applyToAll,deviceCount:deviceIds.length});
+    return this.snippets().find(snippet=>snippet.id===id);
   }
 
   /**
@@ -3989,8 +4019,8 @@ export class SwitchManagerService {
    * cannot put the list into a state a create would have refused.
    */
   updateSnippet(id: string, input: Input, actorId: string) {
-    const existing = this.db.connection.prepare('SELECT id FROM command_snippets WHERE id = ?').get(uuid(id)) as
-      | { id: string }
+    const existing = this.db.connection.prepare('SELECT id,apply_to_all FROM command_snippets WHERE id = ?').get(uuid(id)) as
+      | { id: string; apply_to_all:number }
       | undefined;
     if (!existing) throw new NotFoundException('Snippet not found.');
     const name = String(input.name ?? '').trim();
@@ -4000,11 +4030,28 @@ export class SwitchManagerService {
     if (name.length > 80) throw new BadRequestException('A snippet name is limited to 80 characters.');
     if (commands.length > 4000) throw new BadRequestException('A snippet is limited to 4000 characters.');
     const vendor = normaliseVendor(input.vendor);
-    this.db.connection
-      .prepare('UPDATE command_snippets SET name = ?, vendor = ?, commands = ?, description = ? WHERE id = ?')
-      .run(name, vendor, commands, String(input.description ?? '').slice(0, 400), uuid(id));
-    this.audit(actorId, 'snippet.updated', id);
-    return this.snippets().find((snippet) => snippet.id === id);
+    const applyToAll = input.applyToAll === undefined ? existing.apply_to_all === 1 : input.applyToAll === true;
+    const deviceIds = input.deviceIds === undefined
+      ? (this.db.connection.prepare('SELECT device_id FROM command_snippet_devices WHERE snippet_id=?').all(uuid(id)) as {device_id:string}[]).map(row=>row.device_id)
+      : this.snippetTargets(input,applyToAll);
+    if (!applyToAll && deviceIds.length === 0) throw new BadRequestException('Choose at least one switch or enable all switches.');
+    if (applyToAll) {
+      // Retain explicit targets as optional future overrides; all-switch snippets
+      // simply ignore them until the operator changes the assignment mode.
+    } else {
+      this.snippetTargets({deviceIds},false);
+    }
+    this.db.connection.transaction(() => {
+      this.db.connection.prepare('UPDATE command_snippets SET name=?,vendor=?,commands=?,description=?,apply_to_all=? WHERE id=?')
+        .run(name,vendor,commands,String(input.description??'').slice(0,400),applyToAll?1:0,uuid(id));
+      if (input.deviceIds !== undefined) {
+        this.db.connection.prepare('DELETE FROM command_snippet_devices WHERE snippet_id=?').run(uuid(id));
+        const insert=this.db.connection.prepare('INSERT INTO command_snippet_devices(snippet_id,device_id) VALUES(?,?)');
+        for(const deviceId of deviceIds) insert.run(uuid(id),deviceId);
+      }
+    })();
+    this.audit(actorId,'snippet.updated',id,{applyToAll,deviceCount:deviceIds.length});
+    return this.snippets().find(snippet=>snippet.id===id);
   }
 
   deleteSnippet(id: string, actorId: string) {

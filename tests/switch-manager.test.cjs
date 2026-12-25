@@ -163,6 +163,52 @@ test.after(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+test('assigns snippets to all switches or an explicit set of switches', () => {
+  const secondSwitchId = '44444444-4444-4444-8444-444444444444';
+  db.connection.prepare('INSERT INTO devices(id,branch_id,name,device_type) VALUES(?,?,?,?)')
+    .run(secondSwitchId, branchId, 'Access switch 2', 'switch');
+
+  const targeted = service.createSnippet({
+    name:'Targeted VLAN check',
+    commands:'show vlan brief',
+    applyToAll:false,
+    deviceIds:[switchId,secondSwitchId],
+  }, '');
+  assert.equal(targeted.applyToAll,false);
+  assert.deepEqual([...targeted.deviceIds].sort(),[switchId,secondSwitchId].sort());
+
+  const global = service.createSnippet({
+    name:'Global interface audit',
+    commands:'show interfaces status',
+    applyToAll:true,
+    deviceIds:[],
+  }, '');
+  assert.equal(global.applyToAll,true);
+  assert.deepEqual(global.deviceIds,[]);
+
+  const edited = service.updateSnippet(targeted.id,{
+    name:'Targeted VLAN check',
+    commands:'show vlan brief',
+    applyToAll:false,
+    deviceIds:[switchId],
+  },'');
+  assert.deepEqual(edited.deviceIds,[switchId]);
+
+  assert.throws(()=>service.createSnippet({
+    name:'Invalid target',
+    commands:'show version',
+    applyToAll:false,
+    deviceIds:['33333333-3333-4333-8333-333333333333'],
+  },''),/registered switches/i);
+  assert.throws(()=>service.createSnippet({
+    name:'Empty target',
+    commands:'show version',
+    applyToAll:false,
+    deviceIds:[],
+  },''),/at least one switch/i);
+});
+
+
 /**
  * One host key for the whole file.
  *

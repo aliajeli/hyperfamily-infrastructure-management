@@ -43,6 +43,8 @@ import { cn } from '@/lib/utils';
 
 /** One tab: the pane the provider keeps for a session. */
 type Tab = { paneId: string; sessionId: string };
+type SnippetDraft = { id:string; name:string; body:string; applyToAll:boolean; deviceIds:string[] };
+type SnippetSwitch = { deviceId:string; name:string; branchName:string };
 
 export function TerminalView() {
   const { navigate } = useConsole();
@@ -60,16 +62,15 @@ export function TerminalView() {
   const [drawerOpen, setDrawerOpen] = useState(true);
 
   /**
-   * Snippets belong to the terminal, not to a switch: they are commands an operator reuses, and
-   * storing them per device meant the same command was retyped for every switch. They are global
-   * here, written over several lines because a real change usually is, and the list shows the
-   * **name** only — a snippet is read in the drawer beside a terminal, or in the editor.
+   * Snippets can be global or assigned to a selected set of switches. The terminal drawer
+   * displays only snippets valid for the active switch; the Workspace list shows all snippets
+   * so their assignments can be reviewed and edited.
    */
   const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
   const [snippetError, setSnippetError] = useState('');
   const [snippetBusy, setSnippetBusy] = useState(false);
   /** `null` closed, `''` a new snippet, an id for the one being edited. */
-  const [editing, setEditing] = useState<{ id: string; name: string; body: string } | null>(null);
+  const [editing, setEditing] = useState<SnippetDraft | null>(null);
 
   useEffect(() => {
     void api.switchManager
@@ -99,6 +100,8 @@ export function TerminalView() {
         const saved = await api.switchManager.updateSnippet(editing.id, {
           name: editing.name.trim(),
           commands: editing.body.trim(),
+          applyToAll: editing.applyToAll,
+          deviceIds: editing.deviceIds,
         });
         setSnippets((current) => current.map((entry) => (entry.id === saved.id ? saved : entry)));
       } else {
@@ -106,6 +109,8 @@ export function TerminalView() {
           name: editing.name.trim(),
           commands: editing.body.trim(),
           description: 'Saved from the Terminal page',
+          applyToAll: editing.applyToAll,
+          deviceIds: editing.deviceIds,
         });
         loadSnippets();
       }
@@ -208,11 +213,30 @@ export function TerminalView() {
     : (tabs.find((tab) => tab.paneId === terminal.activePaneId) ?? tabs[tabs.length - 1] ?? null);
   const activeSession = activeTab ? terminal.sessions.find((session) => session.id === activeTab.sessionId) : undefined;
 
+  // If the final terminal is closed by its pane's own X button, return directly
+  // to Workspace. Otherwise the view can remain on a now non-existent tab until reload.
+  useEffect(() => {
+    if (tabs.length === 0 && !showHome) setShowHome(true);
+  }, [tabs.length, showHome]);
+
   /** Selecting a switch (or a shell) brings its tab forward; the first tab comes back with one press. */
   const revealTab = (paneId: string) => {
     setShowHome(false);
     terminal.activate(paneId);
   };
+
+  const closeTerminalSession = (sessionId:string) => {
+    if (terminal.panes.filter(pane=>pane.sessionId!==sessionId).length===0) setShowHome(true);
+    void terminal.closeSession(sessionId);
+  };
+
+  const switchTargets:SnippetSwitch[] = groups.flatMap(group=>group.switches.map(entry=>({
+    deviceId:entry.deviceId,name:entry.name,branchName:group.branchName,
+  })));
+  const activeDeviceId = activeSession?.kind === 'ssh' ? activeSession.deviceId : null;
+  const availableSnippets = activeDeviceId
+    ? snippets.filter(snippet => snippet.applyToAll || snippet.deviceIds.includes(activeDeviceId))
+    : [];
 
   /** Whether the switch in the tab in front is reached over telnet, so a hand-typed login applies. */
   const telnetDevice =
@@ -285,7 +309,7 @@ export function TerminalView() {
                 type="button"
                 aria-label={`Close ${session.title}`}
                 className="grid size-7 place-items-center rounded opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
-                onClick={() => void terminal.closeSession(session.id)}
+                onClick={() => closeTerminalSession(session.id)}
               >
                 <IconX className="size-3" />
               </button>
@@ -311,8 +335,9 @@ export function TerminalView() {
           onOpen={(deviceId) => void openSwitch(deviceId)}
           isOpen={(deviceId) => terminal.sessions.some((entry) => entry.deviceId === deviceId && entry.status === 'open')}
           onShell={(shell) => void openLocal(shell)}
-          onSnippets={() => setEditing({ id: '', name: '', body: '' })}
-          onEditSnippet={(snippet) => setEditing({ id: snippet.id, name: snippet.name, body: snippet.commands })}
+          switchTargets={switchTargets}
+          onSnippets={() => setEditing({ id: '', name: '', body: '', applyToAll: true, deviceIds: [] })}
+          onEditSnippet={(snippet) => setEditing({ id: snippet.id, name: snippet.name, body: snippet.commands, applyToAll: snippet.applyToAll, deviceIds: snippet.deviceIds })}
           onDeleteSnippet={(id) => void removeSnippet(id)}
           onTheme={(value) => setTheme(value)}
           onFontSize={setFontSize}
@@ -375,7 +400,7 @@ export function TerminalView() {
                 fontSize={fontSize}
                 reconnectToken={terminal.reconnectToken[activeSession.id] ?? 0}
                 onFocus={() => activeTab && terminal.activate(activeTab.paneId)}
-                onClose={() => activeSession && void terminal.closeSession(activeSession.id)}
+                onClose={() => activeSession && closeTerminalSession(activeSession.id)}
               />
             </div>
           </div>
@@ -404,13 +429,13 @@ export function TerminalView() {
                   Press a snippet to paste its lines into this terminal.
                 </p>
                 <SnippetList
-                  snippets={snippets}
+                  snippets={availableSnippets}
                   onApply={(snippet) => void applySnippet(snippet)}
-                  onEdit={(snippet) => setEditing({ id: snippet.id, name: snippet.name, body: snippet.commands })}
+                  onEdit={(snippet) => setEditing({ id: snippet.id, name: snippet.name, body: snippet.commands, applyToAll: snippet.applyToAll, deviceIds: snippet.deviceIds })}
                   onDelete={(id) => void removeSnippet(id)}
                   compact
                 />
-                <Button size="xs" variant="outline" className="h-6 text-[10px]" onClick={() => setEditing({ id: '', name: '', body: '' })}>
+                <Button size="xs" variant="outline" className="h-6 text-[10px]" onClick={() => setEditing({ id: '', name: '', body: '', applyToAll: true, deviceIds: [] })}>
                   <IconPlus className="size-3" /> New snippet
                 </Button>
                 {snippetError && (
@@ -431,6 +456,7 @@ export function TerminalView() {
           draft={editing}
           busy={snippetBusy}
           error={snippetError}
+          switchTargets={switchTargets}
           onChange={setEditing}
           onCancel={() => setEditing(null)}
           onSave={() => void saveSnippet()}
@@ -476,10 +502,12 @@ function WorkspaceTab({
   onTheme,
   onFontSize,
   navigate,
+  switchTargets,
 }: {
   groups: { branchId: string; branchName: string; switches: ManagedSwitch[] }[];
   loading: boolean;
   switches: number;
+  switchTargets: SnippetSwitch[];
   tabs: number;
   snippets: CommandSnippet[];
   snippetsError: string;
@@ -607,35 +635,34 @@ function WorkspaceTab({
           <span className="ml-auto font-mono text-[9.5px] text-slate-500">{switches} switches · {tabs} tabs</span>
         </div>
 
-        <div className="flex flex-col gap-3 p-3 text-slate-200">
-          <p className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            <IconServer className="size-3.5 text-cyan-400" /> Open a switch
-          </p>
-
-          {!loading && groups.length > 0 && (
-            <label className="relative block max-w-md">
-              <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-slate-500" />
-              <input
-                type="search"
-                value={switchQuery}
-                onChange={(event) => setSwitchQuery(event.target.value)}
-                placeholder="Filter switches by name, branch, IP or model…"
-                aria-label="Filter terminal switch list"
-                className="h-9 w-full rounded-md border border-white/10 bg-white/5 pl-7 pr-3 font-mono text-[10px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/50 focus:ring-2 focus:ring-cyan-400/20"
-              />
-            </label>
-          )}
-          {loading ? (
-            <p className="font-mono text-[10.5px] text-slate-500">Loading switches…</p>
-          ) : groups.length === 0 ? (
-            <p className="font-mono text-[10.5px] text-slate-500">No switch is registered yet. Register one in the device inventory first.</p>
-          ) : (
-            visibleGroups.length === 0 ? (
+        <div className="grid gap-4 p-3 text-slate-200 lg:grid-cols-[minmax(0,1.55fr)_minmax(250px,.85fr)]">
+          <div className="flex min-w-0 flex-col gap-3">
+            <p className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <IconServer className="size-3.5 text-cyan-400" /> Switches by branch
+            </p>
+            {!loading && groups.length > 0 && (
+              <label className="relative block max-w-md">
+                <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="search"
+                  value={switchQuery}
+                  onChange={(event) => setSwitchQuery(event.target.value)}
+                  placeholder="Filter switches by name, branch, IP or model…"
+                  aria-label="Filter terminal switch list"
+                  className="h-9 w-full rounded-md border border-white/10 bg-white/5 pl-7 pr-3 font-mono text-[10px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/50 focus:ring-2 focus:ring-cyan-400/20"
+                />
+              </label>
+            )}
+            {loading ? (
+              <p className="font-mono text-[10.5px] text-slate-500">Loading switches…</p>
+            ) : groups.length === 0 ? (
+              <p className="font-mono text-[10.5px] text-slate-500">No switch is registered yet. Register one in the device inventory first.</p>
+            ) : visibleGroups.length === 0 ? (
               <p className="font-mono text-[10.5px] text-slate-500">No switches match this filter.</p>
             ) : visibleGroups.map((group) => (
-              <div key={group.branchId} className="flex flex-col gap-1">
+              <div key={group.branchId} className="flex flex-col gap-1.5">
                 <p className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">{group.branchName}</p>
-                <div className="grid gap-1 sm:grid-cols-2 xl:grid-cols-3">
+                <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
                   {group.switches.map((entry) => {
                     const open = isOpen(entry.deviceId);
                     return (
@@ -647,10 +674,8 @@ function WorkspaceTab({
                         aria-busy={opening === entry.deviceId}
                         title={entry.hasCredentials ? `Open ${entry.name} in a new tab` : 'No credentials stored for this switch yet'}
                         className={cn(
-                          'group flex flex-col gap-0.5 rounded border px-2 py-1 text-left font-mono text-[10.5px] transition-colors',
-                          open
-                            ? 'border-cyan-400/40 bg-cyan-400/10'
-                            : 'border-white/5 bg-white/[0.02] hover:border-cyan-400/40 hover:bg-cyan-400/10',
+                          'group flex flex-col gap-0.5 rounded border px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors',
+                          open ? 'border-cyan-400/40 bg-cyan-400/10' : 'border-white/5 bg-white/[0.02] hover:border-cyan-400/40 hover:bg-cyan-400/10',
                         )}
                       >
                         <span className="flex w-full items-center justify-between gap-2">
@@ -658,44 +683,46 @@ function WorkspaceTab({
                             <IconTerminal2 className="size-3 shrink-0 text-cyan-300" />
                             <span className="truncate text-slate-100">{entry.name}</span>
                           </span>
-                          {opening === entry.deviceId ? (
-                            <IconLoader2 className="size-3 shrink-0 animate-spin text-slate-400" />
-                          ) : open ? (
-                            <span className="shrink-0 text-[9px] text-cyan-300">open</span>
-                          ) : (
-                            <IconArrowRight className="size-3 shrink-0 text-slate-500 group-hover:text-cyan-300" />
-                          )}
+                          {opening === entry.deviceId ? <IconLoader2 className="size-3 shrink-0 animate-spin text-slate-400" /> :
+                            open ? <span className="shrink-0 text-[9px] text-cyan-300">open</span> :
+                            <IconArrowRight className="size-3 shrink-0 text-slate-500 group-hover:text-cyan-300" />}
                         </span>
                         <span className="flex w-full items-center gap-1.5 truncate text-[9.5px] text-slate-500">
                           {entry.ipAddress || 'no address'} · {entry.protocol.toUpperCase()} · {entry.model || entry.vendorLabel || 'IOS-XE'}
                         </span>
-                        {!entry.hasCredentials && (
-                          <span className="text-[9px] text-amber-300">no credentials — press the gear on Switch Manager</span>
-                        )}
+                        {!entry.hasCredentials && <span className="text-[9px] text-amber-300">no credentials — press the gear on Switch Manager</span>}
                       </button>
                     );
                   })}
                 </div>
               </div>
-            ))
-          )}
+            ))}
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2">
+              <p className="mr-1 font-mono text-[9.5px] text-slate-500">Local shell</p>
+              <Button size="xs" variant="outline" onClick={() => onShell('powershell')} disabled={opening === 'powershell'}>
+                <IconDeviceDesktop className="size-3" /> PowerShell
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => onShell('cmd')} disabled={opening === 'cmd'}>
+                <IconDeviceDesktop className="size-3" /> Command Prompt
+              </Button>
+            </div>
+          </div>
 
-          {/* The snippet list of the workspace: names only, editable and removable. */}
-          <div className="flex flex-col gap-1 border-t border-white/10 pt-2">
-            <p className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              <IconBookmark className="size-3.5 text-cyan-400" /> Snippets
-              <button type="button" className="ml-auto text-[9.5px] font-normal normal-case text-cyan-300 hover:underline" onClick={onSnippets}>
-                new
-              </button>
+          <aside className="flex min-w-0 flex-col gap-2 border-t border-white/10 pt-3 lg:border-l lg:border-t-0 lg:pl-3 lg:pt-0">
+            <div className="flex items-center gap-1.5">
+              <p className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <IconBookmark className="size-3.5 text-cyan-400" /> Snippets
+              </p>
+              <Button size="xs" variant="outline" className="ml-auto h-6 text-[9.5px]" onClick={onSnippets}>
+                <IconPlus className="size-3" /> New
+              </Button>
+            </div>
+            <p className="font-mono text-[9.5px] leading-relaxed text-slate-500">
+              Assign a snippet to all switches or select one or more targets. Use the edit icon to change its assignment.
             </p>
             <SnippetList snippets={snippets} onApply={onEditSnippet} onEdit={onEditSnippet} onDelete={onDeleteSnippet} dark />
             {snippetsError && <p className="font-mono text-[9.5px] text-amber-300">{snippetsError}</p>}
-          </div>
-
-          <p className="font-mono text-[10px] text-slate-500">
-            core-sw-1<span className="text-cyan-400">#</span> press a switch above — it opens in a tab beside this one
-            <span className="ml-0.5 inline-block h-2.5 w-1.5 animate-pulse bg-cyan-400 align-middle" />
-          </p>
+          </aside>
         </div>
       </section>
 
@@ -787,14 +814,16 @@ function SnippetEditor({
   draft,
   busy,
   error,
+  switchTargets,
   onChange,
   onCancel,
   onSave,
 }: {
-  draft: { id: string; name: string; body: string };
+  draft: SnippetDraft;
   busy: boolean;
   error: string;
-  onChange: (draft: { id: string; name: string; body: string }) => void;
+  switchTargets: SnippetSwitch[];
+  onChange: (draft: SnippetDraft) => void;
   onCancel: () => void;
   onSave: () => void;
 }) {
@@ -833,6 +862,43 @@ function SnippetEditor({
               autoFocus
             />
           </div>
+          <div className="rounded-md border border-border/70 bg-secondary/30 p-2">
+            <Label className="mb-1.5 block text-[10px]">Apply this snippet to</Label>
+            <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+              <input
+                type="checkbox"
+                checked={draft.applyToAll}
+                onChange={(event) => onChange({ ...draft, applyToAll:event.target.checked })}
+                className="size-3.5 accent-primary"
+              />
+              <span className="font-medium">All switches</span>
+            </label>
+            {!draft.applyToAll && (
+              <div className="mt-2 max-h-36 space-y-1 overflow-y-auto border-t border-border/60 pt-2">
+                {switchTargets.map((target) => (
+                  <label key={target.deviceId} className="flex cursor-pointer items-center gap-2 text-[10px]">
+                    <input
+                      type="checkbox"
+                      checked={draft.deviceIds.includes(target.deviceId)}
+                      onChange={(event) => onChange({
+                        ...draft,
+                        deviceIds:event.target.checked
+                          ? [...draft.deviceIds,target.deviceId]
+                          : draft.deviceIds.filter(id=>id!==target.deviceId),
+                      })}
+                      className="size-3.5 accent-primary"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{target.name}</span>
+                    <span className="truncate text-muted-foreground">{target.branchName}</span>
+                  </label>
+                ))}
+                {switchTargets.length===0 && <p className="text-[10px] text-muted-foreground">No switches are registered.</p>}
+              </div>
+            )}
+            <p className="mt-1.5 text-[9px] text-muted-foreground">
+              {draft.applyToAll ? 'This snippet will be available on every registered and future switch.' : `${draft.deviceIds.length} switch(es) selected.`}
+            </p>
+          </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="snippet-commands" className="text-[10px]">Commands — one per line, as many as you need</Label>
             <textarea
@@ -854,7 +920,7 @@ function SnippetEditor({
             <Button size="sm" variant="ghost" onClick={onCancel}>
               Cancel
             </Button>
-            <Button size="sm" onClick={onSave} disabled={busy || !draft.name.trim() || !draft.body.trim()}>
+            <Button size="sm" onClick={onSave} disabled={busy || !draft.name.trim() || !draft.body.trim() || (!draft.applyToAll && draft.deviceIds.length===0)}>
               {busy ? <IconLoader2 className="size-4 animate-spin" /> : null} {draft.id ? 'Save changes' : 'Save snippet'}
             </Button>
           </div>

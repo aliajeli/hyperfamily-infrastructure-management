@@ -25,6 +25,7 @@ test('branch inventory validates, persists, counts devices and protects referenc
   const device=f.service.createDevice({branchId:branch.id,name:'Core Router',deviceType:'router',managementIp:'10.0.0.1'},f.actor);
   assert.equal(device.name,'Core Router');
   assert.equal(f.service.listBranches()[0].device_count,1);
+  assert.throws(()=>f.service.createDevice({branchId:branch.id,name:'Second Router',deviceType:'router'},f.actor),/Each branch can have only one router/i);
   assert.throws(()=>f.service.deleteBranch(branch.id,f.actor),/devices are assigned/i);
   assert.throws(()=>f.service.createBranch({name:'Tehran Central'},f.actor),/already exists/i);
 });

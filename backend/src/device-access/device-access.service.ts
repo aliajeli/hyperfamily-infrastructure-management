@@ -142,7 +142,7 @@ export class DeviceAccessService {
 
   devices() {
     return this.db.connection
-      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,2121) port,a.credential_id,c.name credential_name FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
+      .prepare("SELECT d.id,d.name,d.device_type,d.management_ip,CASE WHEN d.device_type IN ('checkout','client','server') THEN COALESCE(a.port,3389) ELSE COALESCE(a.port,2121) END port,a.credential_id,c.name credential_name FROM devices d LEFT JOIN device_access a ON a.device_id=d.id LEFT JOIN access_credentials c ON c.id=a.credential_id ORDER BY d.device_type,d.name")
       .all();
   }
 
@@ -150,7 +150,9 @@ export class DeviceAccessService {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('Port must be from 1 to 65535.');
     const device = this.db.connection.prepare('SELECT device_type FROM devices WHERE id=?').get(id) as { device_type: string } | undefined;
     if (!device) throw new NotFoundException('Device not found.');
-    if (!['router', 'access_point'].includes(device.device_type)) throw new BadRequestException('Only routers and access points are supported.');
+    if (!['router', 'access_point', 'checkout', 'client', 'server'].includes(device.device_type)) {
+      throw new BadRequestException('Access settings are available for routers, access points, Checkout, Client and Server devices.');
+    }
     if (credentialId && !this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(credentialId)) {
       throw new NotFoundException('Credential not found.');
     }
@@ -163,7 +165,7 @@ export class DeviceAccessService {
 
   credentials() {
     return this.db.connection
-      .prepare('SELECT c.id,c.name,c.username,c.domain,c.created_at,c.updated_at,(SELECT COUNT(*) FROM device_access a WHERE a.credential_id=c.id) assigned_count FROM access_credentials c ORDER BY c.name COLLATE NOCASE')
+      .prepare('SELECT c.id,c.name,c.username,c.domain,c.created_at,c.updated_at,((SELECT COUNT(*) FROM device_access a WHERE a.credential_id=c.id)+(SELECT COUNT(*) FROM branch_ilos i WHERE i.credential_id=c.id)) assigned_count FROM access_credentials c ORDER BY c.name COLLATE NOCASE')
       .all();
   }
 
@@ -213,7 +215,7 @@ export class DeviceAccessService {
   }
 
   deleteCredential(id: string, actor: string) {
-    const count = (this.db.connection.prepare('SELECT COUNT(*) count FROM device_access WHERE credential_id=?').get(id) as { count: number }).count;
+    const count = (this.db.connection.prepare('SELECT (SELECT COUNT(*) FROM device_access WHERE credential_id=?)+(SELECT COUNT(*) FROM branch_ilos WHERE credential_id=?) count').get(id,id) as { count: number }).count;
     if (count) throw new ConflictException('Unassign this credential from its devices before deleting.');
     this.db.connection.prepare('DELETE FROM access_credentials WHERE id=?').run(id);
     this.audit(actor, 'credential.deleted', id);
@@ -261,11 +263,12 @@ export class DeviceAccessService {
       this.db.connection.prepare('DELETE FROM device_access_launch_tickets WHERE nonce=?').run(token);
       if (!row.credential_id) return { username: '', password: '' };
       const credential = this.db.connection.prepare(
-        'SELECT username,password_ciphertext,password_iv,password_tag FROM access_credentials WHERE id=?'
-      ).get(row.credential_id) as { username: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
-      if (!credential) return { username: '', password: '' };
+        'SELECT username,domain,password_ciphertext,password_iv,password_tag FROM access_credentials WHERE id=?'
+      ).get(row.credential_id) as { username: string; domain: string; password_ciphertext: string; password_iv: string; password_tag: string } | undefined;
+      if (!credential) return { username: '', domain: '', password: '' };
       return {
         username: credential.username,
+        domain: credential.domain,
         password: openSecret({
           ciphertext: credential.password_ciphertext,
           iv: credential.password_iv,
@@ -274,6 +277,89 @@ export class DeviceAccessService {
       };
     });
     return redeem(nonce);
+  }
+
+
+  /** Exactly one iLO record is maintained for each branch. */
+  ilos() {
+    return this.db.connection.prepare(`
+      SELECT b.id AS branch_id,b.name AS branch_name,
+             COALESCE(i.name,'iLO') AS name,COALESCE(i.management_ip,'') AS management_ip,
+             COALESCE(i.esxi_version,'') AS esxi_version,COALESCE(i.server_model,'') AS server_model,
+             i.credential_id,c.name AS credential_name
+      FROM branches b
+      LEFT JOIN branch_ilos i ON i.branch_id=b.id
+      LEFT JOIN access_credentials c ON c.id=i.credential_id
+      ORDER BY b.name COLLATE NOCASE
+    `).all();
+  }
+
+  saveIlo(branchId: string, input: Input, actor: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(branchId)) throw new BadRequestException('Invalid branch id.');
+    if (!this.db.connection.prepare('SELECT 1 FROM branches WHERE id=?').get(branchId)) throw new NotFoundException('Branch not found.');
+    const name = this.req(input.name, 'name', 160);
+    const managementIp = typeof input.managementIp === 'string' ? input.managementIp.trim() : '';
+    if (managementIp) {
+      const parts = managementIp.split('.');
+      if (parts.length !== 4 || !parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+        throw new BadRequestException('The iLO management address must be a valid IPv4 address.');
+      }
+    }
+    const esxiVersion = this.opt(input.esxiVersion, 80);
+    const serverModel = this.opt(input.serverModel, 160);
+    const credentialId = input.credentialId === undefined || input.credentialId === null || input.credentialId === ''
+      ? null : this.req(input.credentialId, 'credentialId', 36);
+    if (credentialId && !this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(credentialId)) throw new NotFoundException('Credential not found.');
+    this.db.connection.prepare(`
+      INSERT INTO branch_ilos(branch_id,name,management_ip,esxi_version,server_model,credential_id)
+      VALUES(?,?,?,?,?,?)
+      ON CONFLICT(branch_id) DO UPDATE SET name=excluded.name,management_ip=excluded.management_ip,
+        esxi_version=excluded.esxi_version,server_model=excluded.server_model,credential_id=excluded.credential_id,
+        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    `).run(branchId,name,managementIp,esxiVersion,serverModel,credentialId);
+    this.audit(actor,'ilo.updated',branchId,{hasIp:Boolean(managementIp),credentialAssigned:Boolean(credentialId)});
+    return this.ilos().find((row:any)=>row.branch_id===branchId);
+  }
+
+  iloCredentials(branchId: string, actor: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(branchId)) throw new BadRequestException('Invalid branch id.');
+    const row = this.db.connection.prepare(`
+      SELECT i.name,i.management_ip,i.credential_id,c.username,c.domain,
+             c.password_ciphertext,c.password_iv,c.password_tag
+      FROM branch_ilos i LEFT JOIN access_credentials c ON c.id=i.credential_id
+      WHERE i.branch_id=?
+    `).get(branchId) as any;
+    if (!row) throw new NotFoundException('iLO record not found for this branch.');
+    if (!row.credential_id || !row.password_ciphertext) throw new BadRequestException('Assign a saved credential to this branch iLO before requesting its login.');
+    this.audit(actor,'ilo.credentials_requested',branchId,{name:row.name,ip:row.management_ip});
+    return {
+      username: row.username,
+      domain: row.domain,
+      password: openSecret({ciphertext:row.password_ciphertext,iv:row.password_iv,tag:row.password_tag}),
+    };
+  }
+
+  launchRemoteDesktop(id: string, actor: string) {
+    const device = this.db.connection.prepare(`
+      SELECT d.id,d.name,d.device_type,d.management_ip,COALESCE(a.port,3389) AS port,a.credential_id
+      FROM devices d LEFT JOIN device_access a ON a.device_id=d.id WHERE d.id=?
+    `).get(id) as any;
+    if (!device) throw new NotFoundException('Device not found.');
+    if (!['checkout','client','server'].includes(device.device_type)) {
+      throw new BadRequestException('Remote Desktop is available only for Checkout, Client and Server devices.');
+    }
+    const ip = String(device.management_ip ?? '').trim();
+    const parts = ip.split('.');
+    if (parts.length !== 4 || !parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+      throw new BadRequestException('The device must have a valid IPv4 management address for Remote Desktop.');
+    }
+    if (!device.credential_id) throw new BadRequestException('Assign a Windows credential to this device in Remote access before connecting.');
+    const nonce = randomBytes(16).toString('hex');
+    this.db.connection.prepare('INSERT INTO device_access_launch_tickets(nonce,device_id,credential_id,expires_at) VALUES(?,?,?,?)')
+      .run(nonce,id,device.credential_id,Math.floor(Date.now()/1000)+90);
+    const uri = this.createLaunchUri({version:1,app:'rdp',deviceId:id,ip,port:device.port,issuedAtUnix:Math.floor(Date.now()/1000),nonce});
+    this.audit(actor,'rdp.launch_requested',id,{ip,port:device.port});
+    return {uri,deviceName:device.name,ip,port:device.port};
   }
 
   launchTeamViewer(id: string, actor: string) {

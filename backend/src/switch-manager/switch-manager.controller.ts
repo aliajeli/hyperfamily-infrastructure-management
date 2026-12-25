@@ -27,7 +27,7 @@ const SERVICE_FIELDS = [
   'snmpContext', 'snmpTimeoutMs', 'snmpPollEnabled', 'snmpPollIntervalSeconds',
 ] as const;
 
-const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description'] as const;
+const SNIPPET_FIELDS = ['name', 'vendor', 'commands', 'description', 'applyToAll', 'deviceIds'] as const;
 const VLAN_FIELDS = ['kind', 'vlanId', 'name'] as const;
 
 const actorOf = (request: Request): { id: string; username: string } =>

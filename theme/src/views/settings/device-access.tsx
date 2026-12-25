@@ -164,7 +164,7 @@ export function DeviceAccessSettings() {
       <CardHeader>
         <div>
           <CardTitle className="flex items-center gap-1.5"><IconKey className="size-4 text-primary"/> Credential Manager</CardTitle>
-          <CardDescription>Shared router credentials; passwords are encrypted and never returned to the browser.</CardDescription>
+          <CardDescription>Reusable credentials for routers, access points, Windows Remote Desktop and branch iLO. Passwords are encrypted and never returned in inventory lists.</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="space-y-3 pt-3">

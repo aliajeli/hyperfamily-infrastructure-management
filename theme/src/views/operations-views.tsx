@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   IconActivity,
   IconAlertTriangle,
+  IconCopy,
+  IconDeviceDesktop,
+  IconExternalLink,
+  IconKey,
   IconCheck,
   IconCircleCheck,
   IconFileSpreadsheet,
@@ -15,9 +19,12 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { api, deviceTypeLabel, type SystemStatus } from '@/lib/api';
+import { api, deviceTypeLabel, launchRemoteDesktopDevice, launchTeamViewerDevice, type IloRecord, type SystemStatus } from '@/lib/api';
 import { isAttention, statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -565,19 +572,242 @@ export function TerminalView() {
   );
 }
 
+type RemoteCredential = {id:string;name:string;username:string;domain:string;assigned_count:number};
+type RemoteAccessRecord = {
+  id:string;name:string;device_type:string;management_ip:string;port:number;
+  credential_id:string|null;credential_name:string|null;
+};
+type RemoteAccessDraft = {port:string;credentialId:string};
+type IloDraft = {name:string;managementIp:string;esxiVersion:string;serverModel:string;credentialId:string};
+
 export function RemoteDesktopView() {
+  const {branches,devices,navigate} = useConsole();
+  const [credentials,setCredentials] = useState<RemoteCredential[]>([]);
+  const [accessRows,setAccessRows] = useState<RemoteAccessRecord[]>([]);
+  const [accessDrafts,setAccessDrafts] = useState<Record<string,RemoteAccessDraft>>({});
+  const [iloRows,setIloRows] = useState<IloRecord[]>([]);
+  const [iloDrafts,setIloDrafts] = useState<Record<string,IloDraft>>({});
+  const [launcher,setLauncher] = useState({launcherReady:false,teamviewerConfigured:false});
+  const [loading,setLoading] = useState(true);
+  const [busy,setBusy] = useState('');
+  const [error,setError] = useState('');
+  const [notice,setNotice] = useState('');
+  const [iloLogin,setIloLogin] = useState<{branchName:string;username:string;domain:string;password:string}|null>(null);
+
+  const load = async () => {
+    const [credentialRows,deviceRows,settings,iloRecords] = await Promise.all([
+      api.deviceAccess.credentials(),
+      api.deviceAccess.devices(),
+      api.deviceAccess.settings(),
+      api.deviceAccess.ilos(),
+    ]);
+    setCredentials(credentialRows);
+    setAccessRows(deviceRows as RemoteAccessRecord[]);
+    setLauncher({launcherReady:settings.launcherReady,teamviewerConfigured:settings.teamviewerConfigured});
+    setIloRows(iloRecords);
+    setAccessDrafts(Object.fromEntries((deviceRows as RemoteAccessRecord[]).map(row=>[
+      row.id,{port:String(row.port || (['checkout','client','server'].includes(row.device_type)?3389:2121)),credentialId:row.credential_id??'none'}
+    ])));
+    setIloDrafts(Object.fromEntries(iloRecords.map(row=>[
+      row.branch_id,{
+        name:row.name,managementIp:row.management_ip,esxiVersion:row.esxi_version,
+        serverModel:row.server_model,credentialId:row.credential_id??'none',
+      }
+    ])));
+  };
+
+  useEffect(()=>{
+    let mounted=true;
+    void (async()=>{
+      try{await load();if(mounted)setError('');}
+      catch(cause){if(mounted)setError(cause instanceof Error?cause.message:'Remote access inventory could not be loaded.');}
+      finally{if(mounted)setLoading(false);}
+    })();
+    return()=>{mounted=false;};
+  },[]);
+
+  const remoteDevices = useMemo(()=>devices.filter(device=>
+    ['checkout','client','server'].includes(device.type.toLowerCase().replace(/[\s-]/g,'_'))
+  ),[devices]);
+  const remoteGroups = useMemo(()=>branches.map(branch=>({
+    branch,
+    devices:remoteDevices.filter(device=>device.branch===branch.name),
+  })).filter(group=>group.devices.length>0),[branches,remoteDevices]);
+
+  const saveRemoteSettings = async (deviceId:string) => {
+    const draft=accessDrafts[deviceId];
+    if(!draft)return;
+    const port=Number(draft.port);
+    if(!Number.isInteger(port)||port<1||port>65535){setError('Enter a valid TCP port between 1 and 65535.');return;}
+    setBusy(deviceId);setError('');setNotice('');
+    try{
+      await api.deviceAccess.saveDevice(deviceId,{port,credentialId:draft.credentialId==='none'?null:draft.credentialId});
+      await load();
+      setNotice('Remote access settings saved.');
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not save Remote Desktop settings.');}
+    finally{setBusy('');}
+  };
+
+  const saveIlo = async (branchId:string) => {
+    const draft=iloDrafts[branchId];
+    if(!draft)return;
+    setBusy('ilo:'+branchId);setError('');setNotice('');
+    try{
+      await api.deviceAccess.saveIlo(branchId,{
+        name:draft.name,managementIp:draft.managementIp,esxiVersion:draft.esxiVersion,
+        serverModel:draft.serverModel,credentialId:draft.credentialId==='none'?null:draft.credentialId,
+      });
+      await load();
+      setNotice('Branch iLO information saved.');
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not save iLO information.');}
+    finally{setBusy('');}
+  };
+
+  const openIlo = async (row:IloRecord) => {
+    if(!row.management_ip){setError('Enter the iLO management IP address first.');return;}
+    // Open synchronously from the click so the browser does not block the new tab.
+    window.open('https://'+row.management_ip,'_blank','noopener,noreferrer');
+    setBusy('ilo-login:'+row.branch_id);setError('');setNotice('');
+    try{
+      const login=await api.deviceAccess.iloCredentials(row.branch_id);
+      setIloLogin({branchName:row.branch_name,username:login.username,domain:login.domain,password:login.password});
+      setNotice('iLO opened in a new tab. Copy the assigned login details below and enter them on the iLO sign-in page.');
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not retrieve the assigned iLO credential.');}
+    finally{setBusy('');}
+  };
+
+  const copyText = async (value:string,label:string) => {
+    try{await navigator.clipboard.writeText(value);setNotice(label+' copied to clipboard.');}
+    catch{setError('Clipboard access was denied by the browser. Select and copy the value manually.');}
+  };
+
   return (
     <div className="flex flex-col gap-3">
-      <PreviewNotice title="Remote access is not enabled" detail="No RDP, Winbox or remote command is launched by this page." />
+      <section className="relative overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-80" style={{background:'radial-gradient(850px 240px at 10% -15%, color-mix(in srgb, var(--primary) 25%, transparent), transparent 62%), radial-gradient(700px 220px at 100% 0%, color-mix(in srgb, #38bdf8 16%, transparent), transparent 60%)'}}/>
+        <div className="relative flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+          <div className="grid size-16 shrink-0 place-items-center rounded-2xl border border-primary/20 bg-primary/10 text-primary shadow-inner">
+            <IconDeviceDesktop className="size-9"/>
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold tracking-wide">REMOTE ACCESS</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Branch endpoints · Windows Remote Desktop · TeamViewer LAN · HPE iLO</p>
+            <p className="mt-2 max-w-3xl text-[11px] leading-relaxed text-muted-foreground">
+              Start a remote session from this workspace. Windows endpoints use the native Remote Desktop client; Client devices also support TeamViewer over the local network. iLO opens in HTTPS in your browser.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 sm:justify-end">
+            <Badge variant={launcher.launcherReady?'success':'warning'}>{launcher.launcherReady?'Launcher ready':'Launcher unavailable'}</Badge>
+            <Badge variant="outline">{remoteDevices.length} Windows endpoint{remoteDevices.length===1?'':'s'}</Badge>
+            <Badge variant="outline">{branches.length} branches</Badge>
+          </div>
+        </div>
+      </section>
+
+      {error&&<div role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{error}</div>}
+      {notice&&<div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{notice}</div>}
+
+      {iloLogin&&(
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <span className="grid size-8 place-items-center rounded-lg bg-info/10 text-info"><IconKey className="size-4"/></span>
+              <div><CardTitle>iLO sign-in details · {iloLogin.branchName}</CardTitle><CardDescription>Credentials are revealed only after an explicit request. Enter them on the iLO browser tab.</CardDescription></div>
+            </div>
+            <Button size="xs" variant="ghost" onClick={()=>setIloLogin(null)}><IconX className="size-3.5"/> Close</Button>
+          </CardHeader>
+          <CardContent className="grid gap-2 pt-2 sm:grid-cols-2">
+            <div className="rounded-md border border-border p-2">
+              <Label>Username</Label>
+              <div className="mt-1 flex items-center gap-2"><code className="min-w-0 flex-1 break-all text-xs">{iloLogin.domain?iloLogin.domain+'\\':''}{iloLogin.username}</code><Button size="iconSm" variant="outline" aria-label="Copy iLO username" onClick={()=>void copyText(iloLogin.domain?iloLogin.domain+'\\'+iloLogin.username:iloLogin.username,'iLO username')}><IconCopy className="size-3.5"/></Button></div>
+            </div>
+            <div className="rounded-md border border-border p-2">
+              <Label>Password</Label>
+              <div className="mt-1 flex items-center gap-2"><code className="min-w-0 flex-1 break-all text-xs">{iloLogin.password}</code><Button size="iconSm" variant="outline" aria-label="Copy iLO password" onClick={()=>void copyText(iloLogin.password,'iLO password')}><IconCopy className="size-3.5"/></Button></div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
-        <CardHeader><div><CardTitle>Remote access centre</CardTitle><CardDescription>Planned connection methods</CardDescription></div><Badge variant="outline">preview</Badge></CardHeader>
-        <CardContent className="grid gap-2 pt-3 sm:grid-cols-3">
-          {[{ name: 'Windows Remote Desktop', protocol: 'RDP' }, { name: 'MikroTik Winbox', protocol: 'WINBOX' }, { name: 'Support session', protocol: 'HELPER' }].map((item) => (
-            <div key={item.protocol} className="rounded-lg border border-border bg-secondary/30 p-3">
-              <p className="text-xs font-semibold">{item.name}</p>
-              <Badge variant="outline" className="mt-2">{item.protocol}</Badge>
+        <CardHeader>
+          <div><CardTitle className="flex items-center gap-1.5"><IconDeviceDesktop className="size-4 text-primary"/> Windows Remote Desktop</CardTitle><CardDescription>Checkout, Client and Server devices grouped by branch. Credentials are assigned individually.</CardDescription></div>
+          <Badge variant="secondary">{remoteDevices.length} targets</Badge>
+        </CardHeader>
+        <CardContent className="space-y-3 pt-3">
+          {!launcher.launcherReady&&<p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-[10px] text-warning">Install or repair the current HyperFamily Windows setup to enable local RDP launching.</p>}
+          {loading&&<p className="py-4 text-center text-xs text-muted-foreground">Loading remote endpoints…</p>}
+          {!loading&&remoteGroups.length===0&&<p className="py-6 text-center text-xs text-muted-foreground">No Checkout, Client or Server devices are registered. Add them in Devices first.</p>}
+          {remoteGroups.map(({branch,devices:branchDevices})=>(
+            <div key={branch.id} className="space-y-2 rounded-lg border border-border/70 p-2.5">
+              <div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold">{branch.name}</p><Badge variant="outline">{branchDevices.length} endpoint{branchDevices.length===1?'':'s'}</Badge></div>
+              {branchDevices.map(device=>{
+                const row=accessRows.find(item=>item.id===device.id);
+                const draft=accessDrafts[device.id]??{port:String(row?.port??3389),credentialId:row?.credential_id??'none'};
+                const synced=Boolean(row)&&Number(draft.port)===row!.port&&draft.credentialId===(row!.credential_id??'none');
+                const kind=device.type.toLowerCase().replace(/[\s-]/g,'_');
+                const isClient=kind==='client';
+                const hasIp=Boolean(device.ip);
+                return (
+                  <div key={device.id} className="grid gap-2 rounded-md border border-border/60 bg-secondary/20 p-2 lg:grid-cols-[minmax(160px,1fr)_92px_minmax(150px,1fr)_auto] lg:items-end">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold">{device.name}</p>
+                      <p className="text-[10px] text-muted-foreground">{deviceTypeLabel(device.type)} · {device.ip||'No management IP'}</p>
+                    </div>
+                    <div><Label className="text-[10px]">RDP port</Label><Input type="number" min="1" max="65535" className="h-8" value={draft.port} onChange={event=>setAccessDrafts(current=>({...current,[device.id]:{...draft,port:event.target.value}}))}/></div>
+                    <div><Label className="text-[10px]">Windows credential</Label><Select value={draft.credentialId} onValueChange={value=>setAccessDrafts(current=>({...current,[device.id]:{...draft,credentialId:value}}))}><SelectTrigger className="h-8"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Not assigned</SelectItem>{credentials.map(credential=><SelectItem key={credential.id} value={credential.id}>{credential.name}</SelectItem>)}</SelectContent></Select></div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="outline" onClick={()=>void saveRemoteSettings(device.id)} disabled={busy===device.id||!draft.port||Number(draft.port)<1||Number(draft.port)>65535}>{busy===device.id?'Saving…':'Save'}</Button>
+                      <Button size="sm" onClick={()=>launchRemoteDesktopDevice(device.id)} disabled={!launcher.launcherReady||!hasIp||!row?.credential_id||!synced} title={!row?.credential_id?'Assign and save a Windows credential first':!synced?'Save changed access settings first':'Open Remote Desktop'}>
+                        <IconExternalLink className="size-3.5"/> RDP
+                      </Button>
+                      {isClient&&<Button size="sm" variant="outline" onClick={()=>launchTeamViewerDevice(device.id)} disabled={!launcher.launcherReady||!launcher.teamviewerConfigured||!hasIp} title={!launcher.teamviewerConfigured?'Configure TeamViewer in Settings > Device Access':'TeamViewer LAN connection'}>
+                        TeamViewer
+                      </Button>}
+                    </div>
+                    {!row?.credential_id&&<p className="text-[9px] text-warning lg:col-start-3">Assign a credential before launching Remote Desktop.</p>}
+                  </div>
+                );
+              })}
             </div>
           ))}
+          <p className="text-[10px] text-muted-foreground">RDP credentials are stored in the signed-in Windows user's Credential Manager for the target host; the password is not embedded in the launch URI or command line.</p>
+          <div><Button size="xs" variant="ghost" onClick={()=>navigate({page:'Settings'} as never)}>Manage shared credentials in Settings</Button></div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div><CardTitle className="flex items-center gap-1.5"><IconServerBolt className="size-4 text-primary"/> Branch iLO management</CardTitle><CardDescription>One iLO record per branch · Name, management IP, ESXi version and server model.</CardDescription></div>
+          <Badge variant="secondary">{iloRows.length} iLO records</Badge>
+        </CardHeader>
+        <CardContent className="space-y-3 pt-3">
+          {loading&&<p className="py-4 text-center text-xs text-muted-foreground">Loading iLO inventory…</p>}
+          {iloRows.map(row=>{
+            const draft=iloDrafts[row.branch_id]??{name:row.name,managementIp:row.management_ip,esxiVersion:row.esxi_version,serverModel:row.server_model,credentialId:row.credential_id??'none'};
+            return (
+              <div key={row.branch_id} className="rounded-lg border border-border/70 p-3">
+                <div className="mb-2 flex items-center justify-between gap-2"><div><p className="text-xs font-semibold">{row.branch_name}</p><p className="text-[10px] text-muted-foreground">Dedicated management controller</p></div><Badge variant={row.management_ip?'success':'warning'}>{row.management_ip?'Configured':'Needs configuration'}</Badge></div>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  <div><Label className="text-[10px]">iLO name</Label><Input className="h-8" value={draft.name} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,name:event.target.value}}))}/></div>
+                  <div><Label className="text-[10px]">iLO IP address</Label><Input className="h-8" placeholder="192.168.10.10" value={draft.managementIp} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,managementIp:event.target.value}}))}/></div>
+                  <div><Label className="text-[10px]">ESXi version</Label><Input className="h-8" placeholder="VMware ESXi 8.0 U3" value={draft.esxiVersion} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,esxiVersion:event.target.value}}))}/></div>
+                  <div><Label className="text-[10px]">Server model</Label><Input className="h-8" placeholder="HPE ProLiant DL380 Gen10" value={draft.serverModel} onChange={event=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,serverModel:event.target.value}}))}/></div>
+                  <div><Label className="text-[10px]">iLO credential</Label><Select value={draft.credentialId} onValueChange={value=>setIloDrafts(current=>({...current,[row.branch_id]:{...draft,credentialId:value}}))}><SelectTrigger className="h-8"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Not assigned</SelectItem>{credentials.map(credential=><SelectItem key={credential.id} value={credential.id}>{credential.name}</SelectItem>)}</SelectContent></Select></div>
+                  <div className="flex items-end gap-1.5">
+                    <Button size="sm" className="flex-1" onClick={()=>void saveIlo(row.branch_id)} disabled={busy==='ilo:'+row.branch_id||!draft.name.trim()}>
+                      {busy==='ilo:'+row.branch_id?'Saving…':'Save iLO'}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={()=>void openIlo(row)} disabled={!row.management_ip||!row.credential_id||busy==='ilo-login:'+row.branch_id} title={!row.management_ip?'Save an iLO IP first':!row.credential_id?'Assign an iLO credential first':'Open iLO in browser'}>
+                      <IconExternalLink className="size-3.5"/> Open iLO
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          <p className="text-[10px] text-muted-foreground">iLO credentials are retrieved only when you press Open iLO. The browser opens the iLO HTTPS page; due to browser cross-origin security, enter the copied username and password on the iLO login page manually.</p>
+          <div><Button size="xs" variant="ghost" onClick={()=>navigate({page:'Settings'} as never)}>Manage shared credentials in Settings</Button></div>
         </CardContent>
       </Card>
     </div>
@@ -591,7 +821,7 @@ export function HelpCenterView() {
     { category: 'Inventory', title: 'Manage branches and devices', detail: 'Register branches, review equipment and filter the inventory' },
     { category: 'Operations', title: 'Monitoring and diagnostics', detail: 'Probe cadence, retention and the diagnostic checklist' },
     { category: 'Administration', title: 'Updates, backups and settings', detail: 'Release channels, verified snapshots and rollback' },
-    { category: 'Security', title: 'Remote access and credentials', detail: 'Planned access controls and audit history' },
+    { category: 'Security', title: 'Remote access and credentials', detail: 'Windows Remote Desktop, TeamViewer LAN, branch iLO and assigned credentials' },
     { category: 'Reports', title: 'Export inventory data', detail: 'Create a CSV snapshot from the stored records' },
   ];
   const visible = articles.filter((article) => `${article.title} ${article.detail} ${article.category}`.toLowerCase().includes(query.trim().toLowerCase()));

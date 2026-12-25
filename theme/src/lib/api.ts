@@ -1033,6 +1033,13 @@ export type CommandSnippet = {
   commands: string;
   description: string;
   createdAt: string;
+  applyToAll: boolean;
+  deviceIds: string[];
+};
+
+export type IloRecord = {
+  branch_id:string; branch_name:string; name:string; management_ip:string;
+  esxi_version:string; server_model:string; credential_id:string|null; credential_name:string|null;
 };
 
 /** What a read taken from an open terminal session collected. */
@@ -1188,6 +1195,11 @@ export const api = {
 
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
     launchTeamViewer: (id:string) => request<{uri:string;deviceName:string;teamviewerIp:string}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer/launch'),
+    launchRemoteDesktop: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/remote/launch'),
+    ilos: () => request<IloRecord[]>('/api/v1/device-access/ilos'),
+    saveIlo: (branchId:string,input:{name:string;managementIp:string;esxiVersion:string;serverModel:string;credentialId:string|null}) =>
+      request<IloRecord>('/api/v1/device-access/branches/'+encodeURIComponent(branchId)+'/ilo',json('PUT',input)),
+    iloCredentials: (branchId:string) => request<{username:string;domain:string;password:string}>('/api/v1/device-access/branches/'+encodeURIComponent(branchId)+'/ilo/credentials'),
     credentials: () => request<{id:string;name:string;username:string;domain:string;assigned_count:number}[]>('/api/v1/device-access/credentials'),
     createCredential: (input:{name:string;username:string;password:string;domain:string}) => request('/api/v1/device-access/credentials',json('POST',input)),
     updateCredential: (id:string,input:Record<string,string>) => request('/api/v1/device-access/credentials/'+encodeURIComponent(id),json('PUT',input)),
@@ -1499,10 +1511,10 @@ export const api = {
         `/api/v1/switch-manager/command-library/complete?vendor=${encodeURIComponent(vendor)}&prefix=${encodeURIComponent(prefix)}`,
       ),
     snippets: () => request<CommandSnippet[]>('/api/v1/switch-manager/snippets'),
-    createSnippet: (input: { name: string; vendor?: string; commands: string; description?: string }) =>
+    createSnippet: (input: { name: string; vendor?: string; commands: string; description?: string; applyToAll?:boolean; deviceIds?:string[] }) =>
       request<CommandSnippet>('/api/v1/switch-manager/snippets', json('POST', input)),
     /** Change a saved snippet; the list offers edit as well as delete. */
-    updateSnippet: (id: string, input: { name: string; commands: string; description?: string; vendor?: string }) =>
+    updateSnippet: (id: string, input: { name: string; commands: string; description?: string; vendor?: string; applyToAll?:boolean; deviceIds?:string[] }) =>
       request<CommandSnippet>(`/api/v1/switch-manager/snippets/${encodeURIComponent(id)}`, json('PATCH', input)),
     deleteSnippet: (id: string) =>
       request<{ success: boolean }>(`/api/v1/switch-manager/snippets/${encodeURIComponent(id)}`, json('DELETE')),
@@ -1623,6 +1635,10 @@ export function launchWinboxDevice(deviceId: string) {
 
 export function launchTeamViewerDevice(deviceId: string) {
   return dispatchNativeRequest(api.deviceAccess.launchTeamViewer(deviceId), 'Could not open TeamViewer');
+}
+
+export function launchRemoteDesktopDevice(deviceId: string) {
+  return dispatchNativeRequest(api.deviceAccess.launchRemoteDesktop(deviceId), 'Could not open Windows Remote Desktop');
 }
 
 export function configureNativeApplication(app: 'winbox' | 'teamviewer' | 'teamviewer-password') {

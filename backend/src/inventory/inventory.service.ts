@@ -68,6 +68,8 @@ export class InventoryService {
         this.db.connection.prepare(`INSERT INTO branches (id,name,warehouse_id,manager_name,manager_phone,deputy_name,deputy_phone,link_1,link_2,link_3)
           VALUES (@id,@name,@warehouse_id,@manager_name,@manager_phone,@deputy_name,@deputy_phone,@link_1,@link_2,@link_3)`)
           .run({id,name,warehouse_id:optionalText(input.warehouseId,'warehouseId',80),manager_name:optionalText(input.managerName,'managerName',120),manager_phone:optionalText(input.managerPhone,'managerPhone',40),deputy_name:optionalText(input.deputyName,'deputyName',120),deputy_phone:optionalText(input.deputyPhone,'deputyPhone',40),link_1:optionalText(input.link1,'link1',500),link_2:optionalText(input.link2,'link2',500),link_3:optionalText(input.link3,'link3',500)});
+        const iloTable = this.db.connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_ilos'").get();
+        if (iloTable) this.db.connection.prepare("INSERT OR IGNORE INTO branch_ilos(branch_id,name) VALUES(?,'iLO')").run(id);
         this.audit(actorId,'branch.created','branch',id);
       });
     } catch (error) { if (String(error).includes('UNIQUE')) throw new ConflictException('A branch with this name already exists.'); throw error; }
@@ -120,6 +122,9 @@ export class InventoryService {
     const id=randomUUID();
     const managementIp=optionalText(input.managementIp,'managementIp',64);
     return this.atomic(() => {
+      if (type === 'router' && this.db.connection.prepare("SELECT 1 FROM devices WHERE branch_id=? AND device_type='router' LIMIT 1").get(branchId)) {
+        throw new ConflictException('Each branch can have only one router.');
+      }
       this.assertUniqueManagementIp(branchId,managementIp);
       this.db.connection.prepare(`INSERT INTO devices(id,branch_id,device_type,name,hostname,vendor,model,management_ip,mac_address,management_vlan,location,status,notes)
         VALUES(@id,@branchId,@type,@name,@hostname,@vendor,@model,@ip,@mac,@vlan,@location,@status,@notes)`).run({id,branchId,type,name,hostname:optionalText(input.hostname,'hostname',160),vendor:optionalText(input.vendor,'vendor',100),model:optionalText(input.model,'model',120),ip:managementIp,mac:optionalText(input.macAddress,'macAddress',32),vlan,location:optionalText(input.location,'location',160),status:pinnedStatus??'unknown',notes:optionalText(input.notes,'notes',2000)});

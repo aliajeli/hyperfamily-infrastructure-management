@@ -191,9 +191,77 @@ test('Winbox launch redeems assigned credentials once without placing them in th
   assert.equal(JSON.stringify(ticket).includes('S3cret'), false);
   assert.deepEqual(service.redeemLaunchCredentials(ticket.nonce), {
     username: 'router-admin',
+    domain: '',
     password: 'S3cret! pass'
   });
   assert.throws(() => service.redeemLaunchCredentials(ticket.nonce), /invalid, expired, or already used/i);
+});
+
+
+test('RDP launch is available for Checkout, Client and Server using one-time Windows credentials', () => {
+  const credential = service.createCredential({
+    name: 'RDP launch test',
+    username: 'desktop-admin',
+    password: 'Rdp!Secret 123',
+    domain: 'GIG'
+  }, actor);
+  service.saveDevice('client-device-access', 3390, credential.id, actor);
+  const result = service.launchRemoteDesktop('client-device-access', actor);
+  assert.equal(result.ip, '172.18.168.20');
+  assert.equal(result.port, 3390);
+  const ticket = verifyLaunchUri(result.uri);
+  assert.equal(ticket.app, 'rdp');
+  assert.equal(ticket.deviceId, 'client-device-access');
+  assert.equal(ticket.ip, '172.18.168.20');
+  assert.equal(ticket.port, 3390);
+  assert.equal(result.uri.includes('Rdp!Secret'), false);
+  assert.deepEqual(service.redeemLaunchCredentials(ticket.nonce), {
+    username: 'desktop-admin',
+    domain: 'GIG',
+    password: 'Rdp!Secret 123'
+  });
+  assert.throws(() => service.redeemLaunchCredentials(ticket.nonce), /invalid, expired, or already used/i);
+  assert.throws(() => service.launchRemoteDesktop('router-device-access', actor), /only for Checkout, Client and Server/i);
+});
+
+test('each branch has one iLO record and credentials are returned only on explicit request', () => {
+  const credential = service.createCredential({
+    name: 'iLO login test',
+    username: 'ilo-admin',
+    password: 'iLO!Secret 456',
+    domain: ''
+  }, actor);
+  service.saveIlo('branch-device-access', {
+    name: 'Branch iLO',
+    managementIp: '172.18.168.30',
+    esxiVersion: 'VMware ESXi 8.0 U3',
+    serverModel: 'HPE ProLiant DL380 Gen10',
+    credentialId: credential.id
+  }, actor);
+  const listed = service.ilos().filter(row => row.branch_id === 'branch-device-access');
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].name, 'Branch iLO');
+  assert.equal(listed[0].management_ip, '172.18.168.30');
+  assert.equal(listed[0].esxi_version, 'VMware ESXi 8.0 U3');
+  assert.equal(listed[0].server_model, 'HPE ProLiant DL380 Gen10');
+  assert.equal(JSON.stringify(listed).includes('iLO!Secret'), false);
+  assert.deepEqual(service.iloCredentials('branch-device-access', actor), {
+    username: 'ilo-admin',
+    domain: '',
+    password: 'iLO!Secret 456'
+  });
+  service.saveIlo('branch-device-access', {
+    name: 'Branch iLO Updated',
+    managementIp: '172.18.168.31',
+    esxiVersion: 'VMware ESXi 8.0 U3',
+    serverModel: 'HPE ProLiant DL380 Gen10',
+    credentialId: credential.id
+  }, actor);
+  assert.equal(service.ilos().filter(row => row.branch_id === 'branch-device-access').length, 1);
+  const updated = service.ilos().filter(row => row.branch_id === 'branch-device-access');
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].name, 'Branch iLO Updated');
+  assert.equal(updated[0].management_ip, '172.18.168.31');
 });
 
 test('Winbox is restricted to routers and access points', () => {

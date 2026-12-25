@@ -85,29 +85,42 @@ internal static class Program
         var ticket = LauncherCore.VerifyTicket(encodedTicket, signature, File.ReadAllText(PublicKeyPath));
         ConsumeNonce(ticket.Nonce);
 
-        var settings = ReadSettings();
-        if (!settings.Applications.TryGetValue(ticket.App, out var application) ||
-            string.IsNullOrWhiteSpace(application.Path))
-            throw new InvalidOperationException(
-                ticket.App == "winbox"
-                    ? "Winbox is not configured on this Windows workstation. Open Settings > Device Access > Browse for Winbox."
-                    : "TeamViewer is not configured on this Windows workstation. Open Settings > Device Access > Browse for TeamViewer.");
+        ProcessStartInfo startInfo;
+        string launchDescription;
+        if (ticket.App == "rdp")
+        {
+            var credentials = FetchLaunchCredentials(ticket.Nonce);
+            RemoteDesktopCredentialStore.Save(ticket.Ip, credentials.Domain, credentials.Username, credentials.Password);
+            startInfo = LauncherCore.CreateRemoteDesktopStartInfo(ticket);
+            launchDescription = "Windows Remote Desktop";
+        }
+        else
+        {
+            var settings = ReadSettings();
+            if (!settings.Applications.TryGetValue(ticket.App, out var application) ||
+                string.IsNullOrWhiteSpace(application.Path))
+                throw new InvalidOperationException(
+                    ticket.App == "winbox"
+                        ? "Winbox is not configured on this Windows workstation. Open Settings > Device Access > Browse for Winbox."
+                        : "TeamViewer is not configured on this Windows workstation. Open Settings > Device Access > Browse for TeamViewer.");
 
-        var executable = Path.GetFullPath(application.Path);
-        var teamViewerPassword = ticket.App == "teamviewer"
-            ? TeamViewerCredentialStore.GetOrCreatePassword()
-            : null;
-        var winboxCredentials = ticket.App == "winbox" ? FetchWinboxCredentials(ticket.Nonce) : null;
-        var startInfo = LauncherCore.CreateStartInfo(executable, ticket, teamViewerPassword,
-            winboxCredentials?.Username, winboxCredentials?.Password);
-        WriteLog("INFO", $"Launching configured executable '{executable}' for {ticket.App}.");
+            var executable = Path.GetFullPath(application.Path);
+            var teamViewerPassword = ticket.App == "teamviewer"
+                ? TeamViewerCredentialStore.GetOrCreatePassword()
+                : null;
+            var winboxCredentials = ticket.App == "winbox" ? FetchLaunchCredentials(ticket.Nonce) : null;
+            startInfo = LauncherCore.CreateStartInfo(executable, ticket, teamViewerPassword,
+                winboxCredentials?.Username, winboxCredentials?.Password);
+            launchDescription = $"configured executable '{executable}'";
+        }
 
+        WriteLog("INFO", $"Launching {launchDescription} for {ticket.App}.");
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Windows did not return a process handle for the requested application.");
         WriteLog("INFO", $"Started {ticket.App}; PID={process.Id}; device={ticket.DeviceId}.");
     }
 
-    private static WinboxCredentials FetchWinboxCredentials(string nonce)
+    private static LaunchCredentials FetchLaunchCredentials(string nonce)
     {
         // Credentials are redeemed over loopback using a one-time 128-bit token.
         // They are deliberately not embedded in the custom-protocol URI or its
@@ -116,10 +129,10 @@ internal static class Program
         var endpoint = "http://127.0.0.1:4317/api/v1/device-access/launch-credentials/" + Uri.EscapeDataString(nonce);
         using var response = client.GetAsync(endpoint).GetAwaiter().GetResult();
         if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException("Could not securely retrieve the assigned Winbox credentials from the local HyperFamily service. Reopen the device and try again.");
+            throw new InvalidOperationException("Could not securely retrieve the assigned device credentials from the local HyperFamily service. Reopen the device and try again.");
         var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-        return JsonSerializer.Deserialize<WinboxCredentials>(json, Json)
-            ?? throw new InvalidOperationException("The local HyperFamily service returned invalid Winbox credential data.");
+        return JsonSerializer.Deserialize<LaunchCredentials>(json, Json)
+            ?? throw new InvalidOperationException("The local HyperFamily service returned invalid device credential data.");
     }
 
     private static void ConfigureApplication(string app)
@@ -264,9 +277,10 @@ internal static class Program
     }
 }
 
-internal sealed class WinboxCredentials
+internal sealed class LaunchCredentials
 {
     [JsonPropertyName("username")] public string Username { get; set; } = "";
+    [JsonPropertyName("domain")] public string Domain { get; set; } = "";
     [JsonPropertyName("password")] public string Password { get; set; } = "";
 }
 
@@ -346,6 +360,15 @@ internal static class LauncherCore
             if (!string.IsNullOrEmpty(payload.Ip) || payload.Port != 0)
                 throw new InvalidOperationException("The TeamViewer request contains unexpected parameters.");
         }
+        else if (payload.App == "rdp")
+        {
+            if (!IPAddress.TryParse(payload.Ip, out var remoteAddress) ||
+                remoteAddress.AddressFamily != AddressFamily.InterNetwork ||
+                payload.Port is < 1 or > 65535)
+                throw new InvalidOperationException("The Remote Desktop target address or port is invalid.");
+            if (!string.IsNullOrEmpty(payload.TeamViewerIp))
+                throw new InvalidOperationException("The Remote Desktop request contains unexpected parameters.");
+        }
         else
         {
             throw new InvalidOperationException("This application is not permitted by the HyperFamily launcher.");
@@ -361,6 +384,7 @@ internal static class LauncherCore
         "teamviewer" when !string.IsNullOrWhiteSpace(teamViewerPassword) =>
             new[] { "-i", ticket.TeamViewerIp, "-p", teamViewerPassword },
         "teamviewer" => throw new InvalidOperationException("The TeamViewer LAN password is not configured."),
+        "rdp" => new[] { "/v:" + ticket.Ip + ":" + ticket.Port },
         _ => throw new InvalidOperationException("Unsupported application.")
     };
 
@@ -377,6 +401,22 @@ internal static class LauncherCore
         };
         foreach (var argument in BuildArguments(ticket, teamViewerPassword, winboxUsername, winboxPassword))
             startInfo.ArgumentList.Add(argument);
+        return startInfo;
+    }
+
+    public static ProcessStartInfo CreateRemoteDesktopStartInfo(LaunchTicket ticket)
+    {
+        if (ticket.App != "rdp") throw new InvalidOperationException("This is not a Remote Desktop request.");
+        var executable = Path.Combine(Environment.SystemDirectory, "mstsc.exe");
+        if (!File.Exists(executable)) throw new InvalidOperationException("Windows Remote Desktop (mstsc.exe) was not found on this workstation.");
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable,
+            WorkingDirectory = Environment.SystemDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = false
+        };
+        foreach (var argument in BuildArguments(ticket)) startInfo.ArgumentList.Add(argument);
         return startInfo;
     }
 
@@ -454,6 +494,23 @@ internal static class LauncherCore
             };
             if (!BuildArguments(teamViewer, "FMR@ICT").SequenceEqual(new[] { "-i", "172.18.168.20", "-p", "FMR@ICT" }))
                 throw new InvalidOperationException("TeamViewer LAN argument construction failed.");
+
+            var remoteDesktop = new LaunchTicket
+            {
+                Version = 1, App = "rdp", DeviceId = "server-ci", Ip = "192.0.2.11", Port = 3389,
+                IssuedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Nonce = Guid.NewGuid().ToString("N")
+            };
+            if (!BuildArguments(remoteDesktop).SequenceEqual(new[] { "/v:192.0.2.11:3389" }))
+                throw new InvalidOperationException("Remote Desktop argument construction failed.");
+            var rdpEncoded = Encode(remoteDesktop);
+            var rdpVerified = VerifyTicket(rdpEncoded, Sign(rdpEncoded, rsa), publicKey);
+            if (rdpVerified.App != "rdp") throw new InvalidOperationException("Remote Desktop launch ticket verification failed.");
+            remoteDesktop.Ip = "192.0.2.11 /admin";
+            AssertRejected(() =>
+            {
+                var invalidEncoded = Encode(remoteDesktop);
+                VerifyTicket(invalidEncoded, Sign(invalidEncoded, rsa), publicKey);
+            }, "Remote Desktop argument injection");
             teamViewer.TeamViewerIp = "172.18.168.20 --password secret";
             AssertRejected(() =>
             {
@@ -558,6 +615,85 @@ internal sealed class TeamViewerPasswordForm : Form
         Controls.Add(cancel);
         AcceptButton = save;
         CancelButton = cancel;
+    }
+}
+
+
+/// <summary>
+/// Writes RDP credentials into the current Windows logon session. The password
+/// never appears in the browser URI, mstsc arguments, or HyperFamily database.
+/// </summary>
+internal static class RemoteDesktopCredentialStore
+{
+    private const uint GenericCredential = 1;
+    private const uint PersistSession = 1;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NativeCredential
+    {
+        public uint Flags;
+        public uint Type;
+        [MarshalAs(UnmanagedType.LPWStr)] public string TargetName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+        public uint CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public uint Persist;
+        public uint AttributeCount;
+        public IntPtr Attributes;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? TargetAlias;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? UserName;
+    }
+
+    [DllImport("Advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredWrite(ref NativeCredential credential, uint flags);
+
+    public static void Save(string ip, string domain, string username, string password)
+    {
+        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+            throw new InvalidOperationException("The selected device has no complete Windows username and password.");
+        if (!IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+            throw new InvalidOperationException("The Remote Desktop address is invalid.");
+
+        var bytes = Encoding.Unicode.GetBytes(password);
+        var blob = Marshal.AllocHGlobal(bytes.Length);
+        try
+        {
+            Marshal.Copy(bytes, 0, blob, bytes.Length);
+            var credential = new NativeCredential
+            {
+                Flags = 0,
+                Type = GenericCredential,
+                TargetName = "TERMSRV/" + address,
+                Comment = "HyperFamily Remote Desktop session credential",
+                CredentialBlobSize = (uint)bytes.Length,
+                CredentialBlob = blob,
+                Persist = PersistSession,
+                AttributeCount = 0,
+                Attributes = IntPtr.Zero,
+                TargetAlias = null,
+                UserName = string.IsNullOrWhiteSpace(domain) ? username : domain + "\\" + username
+            };
+            if (!CredWrite(ref credential, 0))
+                throw new InvalidOperationException("Could not register the Remote Desktop credential in Windows Credential Manager (Win32 " + Marshal.GetLastWin32Error() + ").");
+        }
+        finally
+        {
+            try
+            {
+                // CredWrite has copied the credential. Clear the unmanaged copy
+                // as well as the managed buffer before releasing the allocation.
+                var zeroes = new byte[bytes.Length];
+                Marshal.Copy(zeroes, 0, blob, zeroes.Length);
+                CryptographicOperations.ZeroMemory(zeroes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+                Marshal.FreeHGlobal(blob);
+            }
+        }
     }
 }
 

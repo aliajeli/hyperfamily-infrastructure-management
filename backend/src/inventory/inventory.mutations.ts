@@ -44,6 +44,10 @@ export class InventoryMutationService {
       if(input.branchId!==undefined) { const branchId=validId(value(input,'branchId',36)); if(!this.db.connection.prepare('SELECT 1 FROM branches WHERE id=?').get(branchId)) throw new NotFoundException('Branch not found.'); sets.push('branch_id=@branchId'); params.branchId=branchId; }
       const targetBranchId=String(params.branchId??current.branch_id);
       const targetManagementIp=String(params.managementIp??current.management_ip??'');
+      const targetType=String(params.deviceType??current.device_type);
+      if (targetType === 'router' && this.db.connection.prepare("SELECT 1 FROM devices WHERE branch_id=? AND device_type='router' AND id<>? LIMIT 1").get(targetBranchId,id)) {
+        throw new ConflictException('Each branch can have only one router.');
+      }
       this.assertUniqueManagementIp(targetBranchId,targetManagementIp,id);
       if(!sets.length) throw new BadRequestException('No supported fields supplied.');
       sets.push("updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')");
