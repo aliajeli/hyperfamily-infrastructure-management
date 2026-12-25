@@ -13,7 +13,9 @@ import { DevicesView } from '@/views/devices-view';
 import { MonitoringView } from '@/views/monitoring-view';
 import { SettingsView } from '@/views/settings-view';
 import { CamerasView } from '@/views/cameras-view';
-import { DiagnosticsView, HelpCenterView, NotificationsView, RemoteDesktopView } from '@/views/operations-views';
+import { DiagnosticsView, HelpCenterView, NotificationsView } from '@/views/operations-views';
+import { RemoteDesktopView } from '@/views/remote-desktop-view';
+import { CredentialManagerView } from '@/views/credential-manager-view';
 import { TopologyView } from '@/views/topology-view';
 import { SwitchManagerView } from '@/views/switch-manager-view';
 import { SwitchDetailsView } from '@/views/switch-details-view';
@@ -52,6 +54,7 @@ function pageTitle(page: string): string {
     : page === 'SwitchManager' ? 'Switch Manager'
     : page === 'SwitchDetails' ? 'Switch details'
     : page === 'RemoteDesktop' ? 'Remote desktop'
+    : page === 'Credentials' ? 'Credential Manager'
     : page === 'HelpCenter' ? 'Help centre'
     : page;
 }
@@ -141,7 +144,8 @@ function Shell() {
       case 'SwitchManager': return <SwitchManagerView />;
       case 'SwitchDetails': return <SwitchDetailsView deviceId={route.deviceId} tab={route.tab} />;
       case 'Terminal': return <TerminalView />;
-      case 'RemoteDesktop': return <RemoteDesktopView />;
+      case 'RemoteDesktop': return <RemoteDesktopView targetType={route.targetType} targetId={route.targetId} />;
+      case 'Credentials': return <CredentialManagerView />;
       case 'HelpCenter': return <HelpCenterView />;
       default: return <DashboardView />;
     }

@@ -1038,9 +1038,16 @@ export type CommandSnippet = {
 };
 
 export type IloRecord = {
-  branch_id:string; branch_name:string; name:string; management_ip:string;
+  branch_id:string; branch_name:string; name:string; management_ip:string; port:number; secure:number|boolean;
   esxi_version:string; server_model:string; credential_id:string|null; credential_name:string|null;
 };
+export type DeviceAccessRecord = {
+  id:string; target_id:string; assignment_type:'device'|'ilo'; branch_id:string; branch_name:string;
+  name:string; device_type:string; management_ip:string; port:number; secure:number|boolean;
+  override_credential_id:string|null; credential_id:string|null; default_credential_id:string|null; credential_name:string|null;
+};
+export type CredentialTypeAssignment = {device_type:string;credential_id:string;credential_name:string|null};
+export type RemoteSession = {url:string;deviceName:string;expiresAt:string};
 
 /** What a read taken from an open terminal session collected. */
 export type TerminalRead = {
@@ -1190,8 +1197,11 @@ export const api = {
   deviceAccess: {
     settings: () => request<{launcherReady:boolean;winboxPath:string;configured:boolean;teamviewerPath:string;teamviewerConfigured:boolean}>('/api/v1/device-access/settings'),
     configure: (app:'winbox'|'teamviewer'|'teamviewer-password') => request<{uri:string}>('/api/v1/device-access/configure/'+app),
-    devices: () => request<{id:string;name:string;device_type:string;management_ip:string;port:number;credential_id:string|null;credential_name:string|null}[]>('/api/v1/device-access/devices'),
-    saveDevice: (id:string,input:{port:number;credentialId:string|null}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
+    devices: () => request<DeviceAccessRecord[]>('/api/v1/device-access/devices'),
+    saveDevice: (id:string,input:{port:number;credentialId:string|null;secure?:boolean}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
+    credentialTypes: () => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types'),
+    saveCredentialType: (type:string,credentialId:string|null) => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types/'+encodeURIComponent(type),json('PUT',{credentialId})),
+    startRemoteSession: (targetType:'ilo'|'device',targetId:string,allowInvalidTls:boolean) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId,allowInvalidTls})),
 
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
     launchTeamViewer: (id:string) => request<{uri:string;deviceName:string;teamviewerIp:string}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer/launch'),
