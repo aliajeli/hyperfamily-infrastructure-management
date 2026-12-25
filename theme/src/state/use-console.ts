@@ -18,8 +18,7 @@ export type Route =
   | { page: 'Notifications' }
   | { page: 'Settings'; tab?: string }
   | { page: 'Terminal' }
-  | { page: 'RemoteDesktop'; targetType?: 'ilo' | 'device'; targetId?: string }
-  | { page: 'Credentials' }
+  | { page: 'RemoteDesktop' }
   | { page: 'HelpCenter' };
 
 export type ConsoleState = {
