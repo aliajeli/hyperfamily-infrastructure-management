@@ -301,7 +301,7 @@ export class DeviceAccessService {
     const managementIp = typeof input.managementIp === 'string' ? input.managementIp.trim() : '';
     if (managementIp) {
       const parts = managementIp.split('.');
-      if (parts.length !== 4 || !parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+      if (parts.length !== 4 || !parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
         throw new BadRequestException('The iLO management address must be a valid IPv4 address.');
       }
     }
@@ -350,7 +350,7 @@ export class DeviceAccessService {
     }
     const ip = String(device.management_ip ?? '').trim();
     const parts = ip.split('.');
-    if (parts.length !== 4 || !parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
+    if (parts.length !== 4 || !parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
       throw new BadRequestException('The device must have a valid IPv4 management address for Remote Desktop.');
     }
     if (!device.credential_id) throw new BadRequestException('Assign a Windows credential to this device in Remote access before connecting.');
