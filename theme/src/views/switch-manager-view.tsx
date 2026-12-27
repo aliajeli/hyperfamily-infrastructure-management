@@ -204,6 +204,7 @@ export function SwitchManagerView() {
             <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Reloading…' : 'Reload'}
           </Button>
         </div>
+      </div>
       </PageActions>
 
       {error && (

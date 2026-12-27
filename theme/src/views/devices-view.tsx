@@ -62,7 +62,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
 
   return (
     <div className="flex flex-col gap-3">
-      <PageActions><div role="tablist" aria-label="Devices workspace" className="inline-flex flex-wrap rounded-lg border border-border bg-secondary/50 p-1">
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><div role="tablist" aria-label="Devices workspace" className="inline-flex flex-wrap rounded-lg border border-border bg-secondary/50 p-1">
           <button type="button" role="tab" aria-selected={activeTab === 'devices'} onClick={() => { setActiveTab('devices'); navigate({ page: 'Devices' }); }} className={activeTab === 'devices' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
             <IconDeviceDesktop className="size-4" /> Devices
           </button>
