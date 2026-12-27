@@ -23,6 +23,7 @@ import { useConsole } from '@/state/use-console';
 import { useTerminal, sessionSubtitle } from '@/state/terminal-provider';
 import { TerminalPane, TERMINAL_THEMES, type TerminalTheme } from '@/components/terminal/terminal-pane';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 
 /**
  * The terminal workspace — the one page where a terminal is shown.
@@ -264,7 +265,7 @@ export function TerminalView() {
   return (
     <div className="flex flex-col gap-2">
       {/* The page is the tab strip; the card below is whatever tab is in front. */}
-      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto border-b border-border pb-1">
+      <PageActions><div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 overflow-x-auto border-b border-border pb-1">
         <button
           type="button"
           onClick={() => setShowHome(true)}
@@ -324,7 +325,7 @@ export function TerminalView() {
         >
           <IconPlus className="size-3.5" /> New tab
         </button>
-      </div>
+      </div></PageActions>
 
       {showHome ? (
         <WorkspaceTab

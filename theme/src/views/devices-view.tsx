@@ -11,6 +11,7 @@ import { api, deviceTypeLabel, launchWinboxDevice, type IloRecord } from '@/lib/
 import { ReportsView } from '@/views/operations-views';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
+import { PageActions } from '@/components/layout/page-frame';
 
 const PAGE_SIZE = 40;
 
@@ -61,8 +62,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="tablist" aria-label="Devices workspace" className="inline-flex rounded-lg border border-border bg-secondary/50 p-1">
+      <PageActions><div role="tablist" aria-label="Devices workspace" className="inline-flex flex-wrap rounded-lg border border-border bg-secondary/50 p-1">
           <button type="button" role="tab" aria-selected={activeTab === 'devices'} onClick={() => { setActiveTab('devices'); navigate({ page: 'Devices' }); }} className={activeTab === 'devices' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
             <IconDeviceDesktop className="size-4" /> Devices
           </button>
@@ -75,7 +75,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
         </div>
         {activeTab === 'reports' && <span className="text-[10px] text-muted-foreground">Inventory reports and CSV export</span>}
         {activeTab === 'ilo' && <span className="text-[10px] text-muted-foreground">One management controller per branch</span>}
-      </div>
+      </div></PageActions>
       {activeTab === 'reports' ? (
         <div role="tabpanel" className="min-w-0">
           <ReportsView />

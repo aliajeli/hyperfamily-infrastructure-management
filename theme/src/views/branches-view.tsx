@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { isAttention } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
+import { PageActions } from '@/components/layout/page-frame';
 
 export function BranchesView() {
   const { branches, devices, navigate } = useConsole();
@@ -27,13 +28,7 @@ export function BranchesView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full sm:w-auto">
-          <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search branches" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search branches…" className="w-full sm:w-64 pl-8" />
-        </div>
-        <Button size="sm" onClick={() => navigate({ page: 'BranchEditor' })}><IconPlus className="size-4" /> Add branch</Button>
-      </div>
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><div className="relative w-full min-w-[180px] sm:w-auto"><IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input aria-label="Search branches" value={query} onChange={(event)=>setQuery(event.target.value)} placeholder="Search branches…" className="w-full sm:w-64 pl-8"/></div><Button size="sm" onClick={()=>navigate({page:'BranchEditor'})}><IconPlus className="size-4"/> Add branch</Button></div></PageActions>
 
       <Card>
         <CardHeader>

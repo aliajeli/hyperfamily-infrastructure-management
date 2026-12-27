@@ -23,6 +23,7 @@ import { TerminalView } from '@/views/terminal-view';
 import { TerminalLauncher } from '@/components/terminal/terminal-panel';
 import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
+import { PageFrame } from '@/components/layout/page-frame';
 
 type Theme =
   | 'hyperfamily-dark'
@@ -177,7 +178,7 @@ function Shell() {
               <IconAlertTriangle className="size-4 shrink-0" /> {console.error}
             </div>
           )}
-          {view}
+          <PageFrame page={route.page}>{view}</PageFrame>
         </main>
         {/**
           * The terminal is drawn on the Terminal page itself.

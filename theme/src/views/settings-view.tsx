@@ -22,6 +22,7 @@ import { CameraCredentials } from '@/views/settings/camera-credentials';
 import { AgentsSettings } from '@/views/settings/agents';
 import { DeviceAccessSettings } from '@/views/settings/device-access';
 import { Switch } from '@/components/ui/switch';
+import { PageActions } from '@/components/layout/page-frame';
 
 type Theme =
   | 'hyperfamily-dark'
@@ -95,7 +96,7 @@ export function SettingsView({ showSidebarLabels, onSidebarLabelsChange, theme, 
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="h-auto flex-wrap">
+        <PageActions><TabsList className="h-auto flex-wrap">
           <TabsTrigger value="interface"><IconLayoutGrid className="size-3.5" /> Interface</TabsTrigger>
           <TabsTrigger value="monitoring"><IconSettings className="size-3.5" /> Monitoring</TabsTrigger>
           <TabsTrigger value="cameras"><IconDeviceCctv className="size-3.5" /> Camera accounts</TabsTrigger>
@@ -104,7 +105,7 @@ export function SettingsView({ showSidebarLabels, onSidebarLabelsChange, theme, 
           <TabsTrigger value="agents"><IconRobot className="size-3.5" /> Agents</TabsTrigger>
           <TabsTrigger value="backups"><IconDatabase className="size-3.5" /> Backups</TabsTrigger>
           <TabsTrigger value="service"><IconServer className="size-3.5" /> Service</TabsTrigger>
-        </TabsList>
+        </TabsList></PageActions>
 
         <TabsContent value="interface" className="mt-3">
           <Card>

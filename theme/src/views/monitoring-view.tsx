@@ -8,6 +8,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { Chart } from '@/components/chart';
 import { api, type DashboardPayload, type LatestCheck } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
+import { PageActions } from '@/components/layout/page-frame';
 
 /**
  * Device-level probe results and per-branch router history. Dashboard is
@@ -73,18 +74,7 @@ export function MonitoringView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          Device-level ICMP monitoring, router latency history and branch drill-down. Probe cadence and retention are configured in{' '}
-          <button className="font-semibold text-primary underline" onClick={() => navigate({ page: 'Settings' })}>Settings → Monitoring</button>.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => void loadChecks()} disabled={refreshing || loading} aria-busy={refreshing}>
-            <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Reloading…' : 'Reload'}
-          </Button>
-          <Button size="sm" onClick={() => void runCheck()} disabled={busy}><IconActivity className="size-4" /> {busy ? 'Working…' : 'Run all-device check'}</Button>
-        </div>
-      </div>
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><Button variant="outline" size="sm" onClick={()=>void loadChecks()} disabled={refreshing||loading} aria-busy={refreshing}><IconRefresh className={cn('size-4',refreshing&&'animate-spin')}/>{refreshing?'Reloading…':'Reload'}</Button><Button size="sm" onClick={()=>void runCheck()} disabled={busy}><IconActivity className="size-4"/>{busy?'Working…':'Run all-device check'}</Button></div></PageActions>
 
       {error && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">

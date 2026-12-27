@@ -139,13 +139,7 @@ export function DeviceEditorView({ deviceId }: { deviceId?: string }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" size="iconSm" onClick={() => navigate({ page: 'Devices' })} aria-label="Back"><IconArrowLeft className="size-4" /></Button>
-        <div>
-          <h2 className="text-base font-semibold leading-tight">{existing ? 'Edit device' : 'Add device'}</h2>
-          <p className="text-[11px] text-muted-foreground">Only devices with a management IP take part in ICMP monitoring.</p>
-        </div>
-      </div>
+      <PageActions><Button variant="ghost" size="iconSm" onClick={() => navigate({ page: 'Devices' })} aria-label="Back"><IconArrowLeft className="size-4" /></Button></PageActions>
 
       <form onSubmit={submit} className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
         <Card>

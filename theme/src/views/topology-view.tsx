@@ -33,6 +33,7 @@ import {
 } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 
 type ViewMode = 'physical' | 'vlan' | 'health';
 type Relation = 'discovered' | 'manual' | 'observed' | 'inferred' | 'logical';
@@ -1093,17 +1094,7 @@ export function TopologyView() {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-bold tracking-tight">Network topology</h1>
-            <Badge variant="outline" className="border-primary/30 bg-primary/5 text-primary">Branch view</Badge>
-          </div>
-          <p className="mt-1 max-w-2xl text-[10px] leading-relaxed text-muted-foreground">
-            A focused map of device relationships and the evidence behind each connection.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2">
           <label className="sr-only" htmlFor="topology-branch">Select branch</label>
           <select
             id="topology-branch"
@@ -1118,11 +1109,8 @@ export function TopologyView() {
           <Button size="sm" variant="outline" className="h-9" onClick={() => void load(true)} disabled={refreshing}>
             <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </Button>
-          <Button size="sm" className="h-9" onClick={openAddLink} disabled={!data?.branches.some((branch) => branch.devices.length >= 2)}>
-            <IconPlus className="size-4" /> <span className="hidden sm:inline">Add connection</span><span className="sm:hidden">Add</span>
-          </Button>
-        </div>
-      </div>
+          <Button size="sm" className="h-9" onClick={openAddLink} disabled={!data?.branches.some((branch) => branch.devices.length >= 2)}><IconPlus className="size-4"/> <span className="hidden sm:inline">Add connection</span><span className="sm:hidden">Add</span></Button>
+        </div></PageActions>
 
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">

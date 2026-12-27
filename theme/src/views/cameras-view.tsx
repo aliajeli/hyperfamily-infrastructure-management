@@ -22,6 +22,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, isUnauthorized, type CameraDiagnosis, type CameraProbe, type CameraSource, type StoredCamera } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 
 /** One camera as the page renders it, from a live probe or from memory. */
 type DisplayChannel = {
@@ -259,23 +260,7 @@ export function CamerasView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <IconDeviceCctv className="size-4 text-primary" />
-          {sources.length} recorder{sources.length === 1 ? '' : 's'} across {grouped.length} branch
-          {grouped.length === 1 ? '' : 'es'}
-          {checkedAt && <span className="text-[10px]">· checked {new Date(checkedAt).toLocaleTimeString()}</span>}
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => void loadSources()} disabled={loading || busyAll}>
-            <IconRefresh className={cn('size-4', loading && 'animate-spin')} /> Reload
-          </Button>
-          <Button size="sm" onClick={() => void probeAll()} disabled={probing !== null || sources.length === 0}>
-            {busyAll ? <IconLoader2 className="size-4 animate-spin" /> : <IconVideo className="size-4" />}
-            {busyAll ? 'Checking all…' : 'Check all now'}
-          </Button>
-        </div>
-      </div>
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><Badge variant="outline">{sources.length} recorders · {grouped.length} branches</Badge><Button variant="outline" size="sm" onClick={()=>void loadSources()} disabled={loading||busyAll}><IconRefresh className={cn('size-4',loading&&'animate-spin')}/> Reload</Button><Button size="sm" onClick={()=>void probeAll()} disabled={probing!==null||sources.length===0}>{busyAll?<IconLoader2 className="size-4 animate-spin"/>:<IconVideo className="size-4"/>}{busyAll?'Checking all…':'Check all now'}</Button></div></PageActions>
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error" role="alert">

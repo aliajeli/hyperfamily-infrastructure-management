@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { PageActions } from '@/components/layout/page-frame';
 import {
   IconActivity,
   IconAlertTriangle,
@@ -80,10 +81,7 @@ export function DiagnosticsView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">Read-only checks against the local SQLite database and process state.</p>
-        <Button size="sm" onClick={() => void load()} disabled={loading}><IconPlayerPlay className="size-4" /> {loading ? 'Checking…' : 'Re-run checks'}</Button>
-      </div>
+      <PageActions><Button size="sm" onClick={() => void load()} disabled={loading}><IconPlayerPlay className="size-4" /> {loading ? 'Checking…' : 'Re-run checks'}</Button></PageActions>
       {error && <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">{error}</div>}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

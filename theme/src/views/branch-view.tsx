@@ -18,6 +18,7 @@ import { api, deviceTypeLabel, launchWinboxDevice, type HistorySample } from '@/
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 
 const LATENCY_DAYS = 1;
 
@@ -97,16 +98,7 @@ export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId:
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="iconSm" onClick={() => navigate({ page: returnTo })} aria-label="Back"><IconArrowLeft className="size-4" /></Button>
-          <span className="grid size-9 place-items-center rounded-lg bg-primary/15 text-primary"><IconBuildingWarehouse className="size-5" /></span>
-          <div>
-            <h2 className="text-base font-semibold leading-tight">{branch.name}</h2>
-            <p className="text-[11px] text-muted-foreground">{branch.warehouseId || 'No warehouse id'} · {branchDevices.length} devices</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><Button variant="ghost" size="iconSm" onClick={() => navigate({ page: returnTo })} aria-label="Back"><IconArrowLeft className="size-4"/></Button><Badge variant="outline">{branchDevices.length} devices</Badge>
           <Button variant="outline" size="sm" onClick={() => void runCheck()} disabled={checking}>
             <IconActivity className="size-4" /> {checking ? 'Checking…' : 'Run ICMP check'}
           </Button>
@@ -116,9 +108,8 @@ export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId:
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={() => navigate({ page: 'BranchEditor', branchId: branch.id })}><IconPencil className="size-4" /> Edit</Button>
-          <Button variant="destructive" size="sm" onClick={() => void deleteBranch(branch)}><IconTrash className="size-4" /> Delete</Button>
-        </div>
-      </div>
+          <Button variant="destructive" size="sm" onClick={() => void deleteBranch(branch)}><IconTrash className="size-4"/> Delete</Button>
+        </div></PageActions>
 
       {historyError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">

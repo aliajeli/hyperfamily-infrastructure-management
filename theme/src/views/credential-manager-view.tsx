@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { PageActions } from '@/components/layout/page-frame';
 import { IconKey, IconDeviceDesktop, IconShieldCheck, IconPlus, IconEdit, IconTrash, IconRefresh, IconServerBolt } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -124,19 +125,7 @@ export function CredentialManagerView(){
 
   return (
     <div className="flex flex-col gap-3">
-      <section className="relative overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-80" style={{background:'radial-gradient(850px 240px at 5% -20%, color-mix(in srgb, var(--primary) 25%, transparent), transparent 62%)'}}/>
-        <div className="relative flex flex-wrap items-center gap-3 p-4">
-          <div className="grid size-14 place-items-center rounded-2xl border border-primary/20 bg-primary/10 text-primary"><IconKey className="size-8"/></div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold tracking-wide">CREDENTIAL MANAGER</p>
-            <p className="mt-1 text-xs text-muted-foreground">Central credential vault · device-level overrides · equipment-type defaults</p>
-            <p className="mt-1 max-w-3xl text-[10px] text-muted-foreground">Passwords are encrypted at rest by the local service. They are never shown in the credential list and are retrieved only when an authenticated operation needs them.</p>
-          </div>
-          <Badge variant="outline">{credentials.length} credentials</Badge>
-          <Badge variant="outline">{devices.length} assignments</Badge>
-        </div>
-      </section>
+      <PageActions><Badge variant="outline">{credentials.length} credentials</Badge><Badge variant="outline">{devices.length} assignments</Badge></PageActions>
 
       {error&&<div role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{error}</div>}
       {notice&&<div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{notice}</div>}

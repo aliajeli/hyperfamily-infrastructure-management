@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api, type ManagedSwitch, type SwitchConnection } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 import { ConnectionDialog } from './switch-details/connection-dialog';
 import { queueTypedRead } from './switch-details-view';
 
@@ -160,7 +161,7 @@ export function SwitchManagerView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+      <PageActions><div className="flex w-full flex-wrap items-center justify-end gap-2">
         <div className="flex w-full min-w-0 flex-1 flex-wrap items-center gap-2 sm:w-auto">
           <div className="relative w-full sm:w-auto">
             <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -203,7 +204,7 @@ export function SwitchManagerView() {
             <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Reloading…' : 'Reload'}
           </Button>
         </div>
-      </div>
+      </PageActions>
 
       {error && (
         <div className="flex items-start gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error" role="alert">

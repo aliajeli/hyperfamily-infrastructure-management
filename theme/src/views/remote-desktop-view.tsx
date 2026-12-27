@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { api, deviceTypeLabel, launchRemoteDesktopDevice, launchTeamViewerDevice, type DeviceAccessRecord } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
+import { PageActions } from '@/components/layout/page-frame';
 
 type TargetType='ilo'|'device';
 type RemoteTarget={key:string;type:TargetType;targetId:string;row:DeviceAccessRecord};
@@ -71,19 +72,7 @@ export function RemoteDesktopView({targetType,targetId}:{targetType?:TargetType;
 
   return (
     <div className="flex flex-col gap-3">
-      <section className="relative overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-80" style={{background:'radial-gradient(850px 240px at 7% -18%, color-mix(in srgb, var(--primary) 25%, transparent), transparent 62%), radial-gradient(700px 220px at 100% 0%, color-mix(in srgb, #38bdf8 16%, transparent), transparent 60%)'}}/>
-        <div className="relative flex flex-wrap items-center gap-3 p-4">
-          <div className="grid size-14 shrink-0 place-items-center rounded-2xl border border-primary/20 bg-primary/10 text-primary"><IconBroadcast className="size-8"/></div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold tracking-wide">IN-APP REMOTE WORKSPACE</p>
-            <p className="mt-1 text-xs text-muted-foreground">iLO / ESXi and Hikvision NVR management · embedded browser session</p>
-            <p className="mt-1 max-w-3xl text-[10px] text-muted-foreground">The management interface is proxied through the HyperFamily service and displayed in this page. Login credentials are retrieved from the vault for this session and the page attempts automatic sign-in.</p>
-          </div>
-          <Badge variant="outline">{remoteCount} browser targets</Badge>
-          <Button size="sm" variant="outline" onClick={()=>navigate({page:'Credentials'})}><IconKey className="size-3.5"/> Credential Manager</Button>
-        </div>
-      </section>
+      <PageActions><Badge variant="outline">{remoteCount} browser targets</Badge><Button size="sm" variant="outline" onClick={()=>navigate({page:'Credentials'})}><IconKey className="size-3.5"/> Credential Manager</Button></PageActions>
 
       {error&&<div role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{error}</div>}
       {notice&&<div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{notice}</div>}
