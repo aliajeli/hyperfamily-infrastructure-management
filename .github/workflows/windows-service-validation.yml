@@ -34,9 +34,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            theme/package-lock.json
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+          cache: true
+          cache-dependency-path: |
+            windows-service/**/*.csproj
+            agent/**/*.csproj
+            launcher/**/*.csproj
       - name: Install Node dependencies
         run: npm ci
       - name: Build backend and browser assets
@@ -61,7 +70,7 @@ jobs:
             }
           }
           Invoke-Build 'backend build' 'npm' @('run','backend:build')
-          Invoke-Build 'theme dependency install' 'npm' @('install','--prefix','theme','--no-audit','--no-fund')
+          Invoke-Build 'theme dependency install' 'npm' @('ci','--prefix','theme','--no-audit','--no-fund')
           Invoke-Build 'theme single-file build' 'npm' @('run','theme:build:single')
           if (-not (Test-Path -LiteralPath 'theme/dist-single/index.html' -PathType Leaf)) {
             Write-Host '::error title=Theme build output missing::theme/dist-single/index.html was not produced.'

@@ -618,6 +618,9 @@ export function Sidebar({
               <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-200 hover:bg-sidebar-accent/70 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Diagnostics' ? 'bg-primary/10 text-primary' : 'text-sidebar-foreground')} aria-label="Diagnostics" title="Diagnostics" aria-current={current === 'Diagnostics' ? 'page' : undefined} onClick={() => { onNavigate('Diagnostics'); onCloseMobile(); }}>
                 <IconShieldCheck className="size-4" />
               </button>
+              <button type="button" className={cn('grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-200 hover:bg-sidebar-accent/70 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-95', current === 'Credentials' ? 'bg-primary/10 text-primary' : 'text-sidebar-foreground')} aria-label="Credential Manager" title="Credential Manager" aria-current={current === 'Credentials' ? 'page' : undefined} onClick={() => { onNavigate('Credentials'); onCloseMobile(); }}>
+                <IconKey className="size-4" />
+              </button>
             </div>
           </div>
           <SidebarUpdates />

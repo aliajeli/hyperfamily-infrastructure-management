@@ -26,9 +26,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            theme/package-lock.json
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+          cache: true
+          cache-dependency-path: |
+            windows-service/**/*.csproj
+            agent/**/*.csproj
+            launcher/**/*.csproj
       - name: Resolve release version
         id: version
         shell: pwsh
@@ -56,7 +65,7 @@ jobs:
       - name: Install dependencies and build application
         shell: pwsh
         run: |
-          npm install
+          npm ci
           npm run backend:build
           if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
           npm ci --prefix theme --no-audit --no-fund
