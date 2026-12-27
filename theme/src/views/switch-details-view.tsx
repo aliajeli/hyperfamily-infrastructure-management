@@ -47,6 +47,7 @@ import { describeProbe } from '@/lib/switch-privilege';
 import { useConsole } from '@/state/use-console';
 import { useTerminal } from '@/state/terminal-provider';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 import {
   clearSelection,
   pruneSelection,
@@ -587,31 +588,11 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
   return (
     <div className="flex flex-col gap-3">
       {/* ------------------------------------------------------------- header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2">
-          <Button size="iconSm" variant="ghost" onClick={() => navigate({ page: 'SwitchManager' })} aria-label="Back to switches">
-            <IconArrowLeft className="size-4" />
-          </Button>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-lg font-semibold">{detail.device.name}</h1>
-              <span className={cn('rounded-full border px-2 py-0.5 text-[10px] capitalize', statusTone[detail.device.status] ?? statusTone.unknown)}>
-                {detail.device.status}
-              </span>
-            </div>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {[
-                detail.device.branchName,
-                detail.capabilities.adapterLabel,
-                detail.device.model || 'model unknown',
-                detail.device.ipAddress || 'no address',
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+      <PageActions>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <Button size="iconSm" variant="ghost" onClick={() => navigate({ page: 'SwitchManager' })} aria-label="Back to switches"><IconArrowLeft className="size-4"/></Button>
+          <Badge variant="outline">{detail.device.name}</Badge>
+          <Badge variant="secondary">{detail.device.status}</Badge>
           {/*
             The probe needs a login, not a username: a telnet vty with only a password is a valid
             device (that is what `password …` means), and it used to leave Refresh disabled with no
@@ -658,7 +639,7 @@ export function SwitchDetailsView({ deviceId, tab }: { deviceId: string; tab?: s
             Open terminal
           </Button>
         </div>
-      </div>
+      </PageActions>
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
