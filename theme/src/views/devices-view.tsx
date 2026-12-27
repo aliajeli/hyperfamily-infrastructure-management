@@ -117,7 +117,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
         </div>
       ) : (
         <>
-      <div className="flex flex-wrap items-center gap-2">
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2">
         <div className="relative w-full sm:w-auto">
           <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input aria-label="Search devices" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="w-full sm:w-56 pl-8" />
@@ -135,8 +135,8 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
             {['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Button size="sm" className="ml-auto" onClick={() => navigate({ page: 'DeviceEditor' })}><IconPlus className="size-4" /> Add device</Button>
-      </div>
+        <Button size="sm" onClick={() => navigate({ page: 'DeviceEditor' })}><IconPlus className="size-4" /> Add device</Button>
+      </div></PageActions>
 
       <Card>
         <CardHeader>

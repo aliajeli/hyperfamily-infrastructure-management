@@ -294,20 +294,14 @@ export function ReportsView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-sm font-semibold">Inventory & branch reports</p>
-          <p className="text-[11px] text-muted-foreground">Current inventory snapshot · {devices.length} devices across {branches.length} branches</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>
             <IconRefresh className="size-4" /> {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
           <Button size="sm" onClick={exportCsv} disabled={sortedRows.length === 0}>
             <IconFileSpreadsheet className="size-4" /> Export CSV ({sortedRows.length})
           </Button>
-        </div>
-      </div>
+        </div></PageActions>
 
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
@@ -513,10 +507,7 @@ export function NotificationsView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">{alerts.length} devices need attention · {read.length} marked read</p>
-        <Button variant="outline" size="sm" onClick={() => setRead(alerts.map((device) => device.id))} disabled={read.length >= alerts.length}>Mark all read</Button>
-      </div>
+      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><Badge variant="outline">{alerts.length} devices need attention · {read.length} marked read</Badge><Button variant="outline" size="sm" onClick={() => setRead(alerts.map((device) => device.id))} disabled={read.length >= alerts.length}>Mark all read</Button></div></PageActions>
       <Card>
         <CardHeader><div><CardTitle>Alert inbox</CardTitle><CardDescription>Derived from the current device statuses</CardDescription></div></CardHeader>
         <CardContent className="space-y-1.5 pt-3">
@@ -853,7 +844,7 @@ export function HelpCenterView() {
   const visible = articles.filter((article) => `${article.title} ${article.detail} ${article.category}`.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <div className="flex flex-col gap-3">
-      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search help topics…" className="h-10 w-full rounded-md border border-border bg-input px-3 text-sm" />
+      <PageActions><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search help topics…" aria-label="Search help topics" className="h-9 w-full max-w-[280px] rounded-md border border-border bg-input px-3 text-sm" /></PageActions>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {visible.map((article) => (
           <Card key={article.title}>
