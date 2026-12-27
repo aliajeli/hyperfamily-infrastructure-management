@@ -68,7 +68,6 @@ export function CamerasView() {
   const [formError, setFormError] = useState('');
   const [diagnosis, setDiagnosis] = useState<Record<string, CameraDiagnosis>>({});
   const [diagnosing, setDiagnosing] = useState<string | null>(null);
-  const [checkedAt, setCheckedAt] = useState<string>('');
   /** Guards the automatic first check against React's double effect run. */
   const autoChecked = useRef(false);
 
@@ -95,7 +94,6 @@ export function CamerasView() {
       setProbes((current) => ({ ...current, [deviceId]: result }));
       if (result.reachable) {
         setStored(await api.cameras.stored());
-        setCheckedAt(new Date().toISOString());
       }
     } catch (cause) {
       if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The camera request failed.');
@@ -110,7 +108,6 @@ export function CamerasView() {
       const results = await api.cameras.probeAll();
       setProbes(Object.fromEntries(results.map((result) => [result.source.deviceId, result])));
       setStored(await api.cameras.stored());
-      setCheckedAt(new Date().toISOString());
     } catch (cause) {
       if (!isUnauthorized(cause)) setError(cause instanceof Error ? cause.message : 'The camera request failed.');
     } finally {

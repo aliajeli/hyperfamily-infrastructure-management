@@ -115,13 +115,7 @@ const resultTone: Record<string, string> = {
   pending: 'text-muted-foreground',
 };
 
-const statusTone: Record<string, string> = {
-  online: 'bg-success/15 text-success border-success/30',
-  warning: 'bg-warning/15 text-warning border-warning/30',
-  offline: 'bg-error/15 text-error border-error/30',
-  maintenance: 'bg-info/15 text-info border-info/30',
-  unknown: 'bg-secondary text-muted-foreground border-border',
-};
+
 
 /**
  * A typed login waiting for *this* page.
