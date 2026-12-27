@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { deviceTypeOptions } from '@/lib/api';
 import { isIpv4, useConsole } from '@/state/use-console';
+import { PageActions } from '@/components/layout/page-frame';
 
 const EMPTY_BRANCH = { name: '', warehouseId: '', manager: '', managerPhone: '', deputy: '', deputyPhone: '', links: ['', '', ''] as [string, string, string] };
 
