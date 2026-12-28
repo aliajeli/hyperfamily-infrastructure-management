@@ -61,6 +61,7 @@ export function TerminalView() {
   const [fontSize, setFontSize] = useState(13);
   /** The snippet drawer beside an open terminal. */
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [newTabOpen, setNewTabOpen] = useState(false);
 
   /**
    * Snippets can be global or assigned to a selected set of switches. The terminal drawer
@@ -91,6 +92,15 @@ export function TerminalView() {
   useEffect(() => {
     loadSnippets();
   }, []);
+
+  useEffect(() => {
+    if (!newTabOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNewTabOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [newTabOpen]);
 
   const saveSnippet = async () => {
     if (!editing || !editing.name.trim() || !editing.body.trim()) return;
@@ -265,7 +275,8 @@ export function TerminalView() {
   return (
     <div className="flex flex-col gap-2">
       {/* The page is the tab strip; the card below is whatever tab is in front. */}
-      <PageTabs><div role="tablist" aria-label="Terminal workspace tabs" className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/50 p-1">
+      <PageTabs><div className="flex w-full min-w-0 items-center gap-2">
+        <div role="tablist" aria-label="Terminal workspace tabs" className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap rounded-lg border border-border bg-secondary/50 p-1">
         <button
           type="button"
           onClick={() => setShowHome(true)}
@@ -300,7 +311,7 @@ export function TerminalView() {
               <button
                 type="button"
                 aria-current={active ? 'page' : undefined}
-                aria-label={`Switch to terminal session ${session.title}`}
+                aria-label={`Switch to terminal session ${session.kind === 'ssh' ? (session.deviceName || session.title) : session.shell === 'powershell' ? 'PowerShell' : 'Command Prompt'}`}
                 className="max-w-[180px] truncate"
                 onClick={() => revealTab(tab.paneId)}
               >
@@ -317,15 +328,75 @@ export function TerminalView() {
             </div>
           );
         })}
+        </div>
         <button
           type="button"
-          onClick={() => setShowHome(true)}
-          title="Open another switch"
-          className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={() => setNewTabOpen(true)}
+          title="Open a new terminal tab"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm hover:bg-accent"
         >
-          <IconPlus className="size-3.5" /> New tab
+          <IconPlus className="size-3.5" /> New Tab
         </button>
       </div></PageTabs>
+
+      {newTabOpen && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
+          role="presentation"
+          onMouseDown={() => setNewTabOpen(false)}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="terminal-new-tab-title"
+            className="flex max-h-[min(82vh,760px)] w-[min(94vw,680px)] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <div className="grid size-9 place-items-center rounded-lg bg-primary/10 text-primary"><IconTerminal2 className="size-5" /></div>
+                <div><h2 id="terminal-new-tab-title" className="text-sm font-semibold">Open a new terminal tab</h2><p className="text-[10px] text-muted-foreground">Choose a switch or a local shell.</p></div>
+              </div>
+              <button type="button" aria-label="Close dialog" onClick={() => setNewTabOpen(false)} className="grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><IconX className="size-4" /></button>
+            </header>
+            <div className="space-y-3 overflow-y-auto p-4">
+              <div>
+                <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Local terminals</p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button type="button" disabled={opening === 'powershell'} onClick={() => { setNewTabOpen(false); void openLocal('powershell'); }} className="flex items-center gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50">
+                    <IconDeviceDesktop className="size-5 text-primary" /><span className="min-w-0"><b className="block text-xs">PowerShell</b><span className="text-[10px] text-muted-foreground">Windows PowerShell session</span></span>
+                  </button>
+                  <button type="button" disabled={opening === 'cmd'} onClick={() => { setNewTabOpen(false); void openLocal('cmd'); }} className="flex items-center gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50">
+                    <IconDeviceDesktop className="size-5 text-primary" /><span className="min-w-0"><b className="block text-xs">Command Prompt</b><span className="text-[10px] text-muted-foreground">Windows CMD session</span></span>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Managed switches</p><Badge variant="secondary">{switches.length} switches</Badge></div>
+                {loading ? <p className="py-5 text-center text-xs text-muted-foreground">Loading switch inventory…</p> : groups.length === 0 ? <p className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">No managed switches are available.</p> : (
+                  <div className="space-y-3">
+                    {groups.map((group) => (
+                      <div key={group.branchId} className="overflow-hidden rounded-lg border border-border/70">
+                        <div className="border-b border-border/70 bg-secondary/30 px-3 py-2 text-xs font-semibold">{group.branchName}<span className="ml-2 text-[10px] font-normal text-muted-foreground">{group.switches.length} switches</span></div>
+                        <div className="grid gap-1 p-2 sm:grid-cols-2">
+                          {group.switches.map((entry) => (
+                            <button key={entry.deviceId} type="button" disabled={Boolean(opening)} onClick={() => { setNewTabOpen(false); void openSwitch(entry.deviceId); }} className="flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent disabled:opacity-50">
+                              <IconServer className="size-4 shrink-0 text-primary" />
+                              <span className="min-w-0 flex-1"><b className="block truncate text-xs">{entry.name}</b><span className="block truncate text-[10px] text-muted-foreground">{entry.ipAddress || entry.model || 'Managed switch'}</span></span>
+                              <IconPlus className="size-3.5 shrink-0 text-muted-foreground" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <footer className="flex justify-end border-t border-border px-4 py-2.5"><Button size="sm" variant="outline" onClick={() => setNewTabOpen(false)}>Cancel</Button></footer>
+          </section>
+        </div>
+      )}
 
       {showHome ? (
         <WorkspaceTab

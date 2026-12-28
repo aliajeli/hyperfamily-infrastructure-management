@@ -54,6 +54,15 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
     finally{setIloBusy('');}
   };
 
+  const deviceStats = useMemo(() => ({
+    total: devices.length,
+    online: devices.filter((device) => device.status === 'Online').length,
+    offline: devices.filter((device) => device.status === 'Offline').length,
+    attention: devices.filter((device) => device.status === 'Warning' || device.status === 'Maintenance').length,
+    unknown: devices.filter((device) => device.status === 'Unknown').length,
+    withIp: devices.filter((device) => Boolean(device.ip)).length,
+  }), [devices]);
+
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
     if (status !== 'all' && device.status !== status) return false;
@@ -73,7 +82,6 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
             <IconServerBolt className="size-4" /> iLO
           </button>
         </div>
-        {activeTab === 'reports' && <span className="text-[10px] text-muted-foreground">Inventory reports and CSV export</span>}
         {activeTab === 'ilo' && <span className="text-[10px] text-muted-foreground">One management controller per branch</span>}
       </div></PageTabs>
       {activeTab === 'reports' ? (
@@ -118,6 +126,14 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
       ) : (
         <>
       <PageActions>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Device inventory summary">
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Devices</span><b className="tabular-nums">{deviceStats.total}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Online</span><b className="tabular-nums text-success">{deviceStats.online}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-error/20 bg-error/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Offline</span><b className="tabular-nums text-error">{deviceStats.offline}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-warning/20 bg-warning/5 px-2 py-1 text-[10px]" title="Warning or Maintenance"><span className="text-muted-foreground">Attention</span><b className="tabular-nums text-warning">{deviceStats.attention}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Unknown</span><b className="tabular-nums">{deviceStats.unknown}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">With IP</span><b className="tabular-nums">{deviceStats.withIp}</b></span>
+        </div>
         <Button size="sm" onClick={() => navigate({ page: 'DeviceEditor' })}>
           <IconPlus className="size-4" /> Add device
         </Button>
