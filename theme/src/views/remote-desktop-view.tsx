@@ -158,8 +158,13 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <PageActions>
-        <Badge variant="outline">{targets.length} remote targets</Badge>
-        <Badge variant="secondary">{tabs.length} open tabs</Badge>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Remote desktop summary">
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Remote targets</span><b className="tabular-nums">{targets.length}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Browser targets</span><b className="tabular-nums">{targets.filter(isBrowserTarget).length}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Windows endpoints</span><b className="tabular-nums">{targets.filter(isWindowsTarget).length}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Ready</span><b className="tabular-nums text-success">{onlineCredentialCount}</b></span>
+        </div>
+        <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}><IconRefresh className={'size-3.5 ' + (loading ? 'animate-spin' : '')} /> Refresh devices</Button>
         <Button size="sm" variant="outline" onClick={() => navigate({ page: 'Credentials' })}><IconKey className="size-3.5" /> Credential Manager</Button>
       </PageActions>
 
@@ -218,20 +223,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
 
       {activeKey === 'workspace' || !activeTab ? (
         <div className="flex min-w-0 flex-col gap-3">
-          <section className="relative overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-            <div aria-hidden className="pointer-events-none absolute inset-0 opacity-70" style={{ background: 'radial-gradient(1100px 280px at 8% -10%, color-mix(in srgb, var(--primary) 22%, transparent), transparent 60%), radial-gradient(800px 240px at 100% 0%, color-mix(in srgb, #22d3ee 15%, transparent), transparent 60%)' }} />
-            <div className="relative flex flex-wrap items-center justify-between gap-4 p-4">
-              <div className="flex min-w-0 items-center gap-3"><div className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><IconBroadcast className="size-6" /></div><div><p className="text-sm font-bold tracking-wide">HYPER<span className="text-primary">FAMILY</span></p><p className="text-[10px] tracking-[0.16em] text-muted-foreground">REMOTE DESKTOP WORKSPACE</p></div></div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2"><p className="text-[10px] text-muted-foreground">Remote targets</p><p className="text-lg font-semibold tabular-nums">{targets.length}</p></div>
-                <div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2"><p className="text-[10px] text-muted-foreground">Browser targets</p><p className="text-lg font-semibold tabular-nums">{targets.filter(isBrowserTarget).length}</p></div>
-                <div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2"><p className="text-[10px] text-muted-foreground">Windows endpoints</p><p className="text-lg font-semibold tabular-nums">{targets.filter(isWindowsTarget).length}</p></div>
-                <div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2"><p className="text-[10px] text-muted-foreground">Ready with IP + credential</p><p className="text-lg font-semibold tabular-nums">{onlineCredentialCount}</p></div>
-              </div>
-              <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}><IconRefresh className={'size-3.5 ' + (loading ? 'animate-spin' : '')} /> Refresh devices</Button>
-            </div>
-          </section>
-
           <section className="overflow-hidden rounded-xl border border-border bg-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5"><div><h2 className="text-xs font-semibold">Available devices</h2><p className="text-[10px] text-muted-foreground">Select a device to open a dedicated tab. Each tab keeps its own remote session.</p></div><Badge variant="secondary">{targets.length} available</Badge></div>
             <div className="space-y-3 p-3">

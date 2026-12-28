@@ -1,8 +1,9 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   IconActivity,
   IconBell,
+  IconChartHistogram,
   IconBroadcast,
   IconBuildingWarehouse,
   IconDeviceCctv,
@@ -22,6 +23,7 @@ type K =
   | 'Branch'
   | 'BranchEditor'
   | 'Devices'
+  | 'Ilo'
   | 'DeviceEditor'
   | 'Reports'
   | 'Monitoring'
@@ -44,7 +46,8 @@ const META: Record<K, { title: string; description: string; detail: string; icon
   BranchEditor: { title: 'Branch editor', description: 'Create or update a branch record', detail: 'Maintain the branch profile and its operational contact information.', icon: IconBuildingWarehouse },
   Devices: { title: 'Devices', description: 'Infrastructure inventory and equipment records', detail: 'Manage endpoints, network equipment, recorders and branch iLO information.', icon: IconDevicesPc },
   DeviceEditor: { title: 'Device editor', description: 'Create or update an equipment record', detail: 'Maintain device identity, assignment, management address and inventory details.', icon: IconDevicesPc },
-  Reports: { title: 'Reports', description: 'Infrastructure inventory reports', detail: 'Review and export structured inventory information.', icon: IconDevicesPc },
+  Reports: { title: 'Reports', description: 'Infrastructure inventory reports', detail: 'Review and export structured inventory information.', icon: IconChartHistogram },
+  Ilo: { title: 'iLO', description: 'Branch management controllers', detail: 'Manage one HPE iLO controller and its server details per branch.', icon: IconServerBolt },
   Monitoring: { title: 'Monitoring', description: 'Connectivity checks and device health', detail: 'Review ICMP probe results, branch router latency and recent checks.', icon: IconActivity },
   Cameras: { title: 'Cameras', description: 'Recorder and camera channel status', detail: 'Review camera channels and live availability reported by registered NVRs.', icon: IconDeviceCctv },
   Topology: { title: 'Network topology', description: 'Infrastructure relationships and network map', detail: 'Explore physical and logical links, VLANs and the evidence behind each connection.', icon: IconServerBolt },
@@ -59,16 +62,19 @@ const META: Record<K, { title: string; description: string; detail: string; icon
   HelpCenter: { title: 'Help centre', description: 'Product guidance and operational reference', detail: 'Find information about the console and its infrastructure workflows.', icon: IconInfoCircle },
 };
 
+const HeadingContext = createContext<((page: K | null) => void) | null>(null);
 const ActionsContext = createContext<HTMLElement | null>(null);
 const TabsContext = createContext<HTMLElement | null>(null);
 
 export function PageFrame({ page, children }: { page: string; children: ReactNode }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [tabsHost, setTabsHost] = useState<HTMLDivElement | null>(null);
-  const meta = META[page as K] ?? META.Dashboard;
+  const [headingOverride, setHeadingOverride] = useState<K | null>(null);
+  const meta = META[headingOverride ?? page as K] ?? META.Dashboard;
   const PageIcon = meta.icon;
 
   return (
+    <HeadingContext.Provider value={setHeadingOverride}>
     <ActionsContext.Provider value={host}>
       <TabsContext.Provider value={tabsHost}>
       <div className="flex min-w-0 flex-col gap-3">
@@ -98,7 +104,17 @@ export function PageFrame({ page, children }: { page: string; children: ReactNod
       </div>
       </TabsContext.Provider>
     </ActionsContext.Provider>
+    </HeadingContext.Provider>
   );
+}
+
+export function PageHeading({ page }: { page: K }) {
+  const setHeading = useContext(HeadingContext);
+  useEffect(() => {
+    setHeading?.(page);
+    return () => setHeading?.(null);
+  }, [page, setHeading]);
+  return null;
 }
 
 export function PageActions({ children }: { children: ReactNode }) {

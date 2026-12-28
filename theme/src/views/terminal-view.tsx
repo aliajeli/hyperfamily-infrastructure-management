@@ -303,28 +303,20 @@ export function TerminalView() {
             <div
               key={tab.paneId}
               className={cn(
-                'group inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                'group inline-flex shrink-0 items-center gap-0 whitespace-nowrap rounded-md text-xs font-medium transition-colors',
                 active
                   ? 'bg-card text-foreground shadow-sm'
                   : 'text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
-              <IconCircleDot
-                className={cn('size-3 shrink-0', session.status === 'open' ? 'text-success' : 'text-warning')}
-              />
-              <button
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                aria-label={`Switch to terminal session ${tabTitle}`}
-                className="max-w-[180px] truncate"
-                onClick={() => revealTab(tab.paneId)}
-              >
-                {tabTitle}
+              <button type="button" role="tab" aria-selected={active} aria-label={`Switch to terminal session ${tabTitle}`} className="inline-flex min-w-0 items-center gap-1.5 rounded-l-md px-2.5 py-1.5 text-left" onClick={() => revealTab(tab.paneId)}>
+                <IconCircleDot className={cn('size-3 shrink-0', session.status === 'open' ? 'text-success' : 'text-warning')} />
+                <span className="max-w-[180px] truncate">{tabTitle}</span>
               </button>
               <button
                 type="button"
                 aria-label={`Close ${tabTitle}`}
-                className="grid size-7 place-items-center rounded opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
+                className="grid size-7 place-items-center rounded-r-md px-1.5 opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
                 onClick={() => closeTerminalSession(session.id)}
               >
                 <IconX className="size-3" />

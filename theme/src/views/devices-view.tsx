@@ -11,7 +11,7 @@ import { api, deviceTypeLabel, launchWinboxDevice, type IloRecord } from '@/lib/
 import { ReportsView } from '@/views/operations-views';
 import { statusVariant } from '@/lib/status';
 import { useConsole } from '@/state/use-console';
-import { PageActions, PageTabs } from '@/components/layout/page-frame';
+import { PageActions, PageHeading, PageTabs } from '@/components/layout/page-frame';
 
 const PAGE_SIZE = 40;
 
@@ -21,6 +21,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
   const [query, setQuery] = useState('');
   const [branch, setBranch] = useState('all');
   const [status, setStatus] = useState('all');
+  const [deviceType, setDeviceType] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [activeTab, setActiveTab] = useState<'devices' | 'reports' | 'ilo'>(initialTab);
   const [iloRows,setIloRows]=useState<IloRecord[]>([]);
@@ -63,14 +64,29 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
     withIp: devices.filter((device) => Boolean(device.ip)).length,
   }), [devices]);
 
+  const availableDeviceTypes = useMemo(() => [...new Set(devices.map((device) => device.type))].sort((a, b) => a.localeCompare(b)), [devices]);
+
   const filtered = useMemo(() => devices.filter((device) => {
     if (branch !== 'all' && device.branch !== branch) return false;
+    if (deviceType !== 'all' && device.type !== deviceType) return false;
     if (status !== 'all' && device.status !== status) return false;
     return (device.name + device.ip + device.type + device.branch).toLowerCase().includes(query.toLowerCase());
-  }), [devices, branch, status, query]);
+  }), [devices, branch, deviceType, status, query]);
 
   return (
     <div className="flex flex-col gap-3">
+      <PageHeading page={activeTab === 'reports' ? 'Reports' : activeTab === 'ilo' ? 'Ilo' : 'Devices'} />
+      <PageActions>
+        {activeTab !== 'ilo' && <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Device inventory summary">
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Devices</span><b className="tabular-nums">{deviceStats.total}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Online</span><b className="tabular-nums text-success">{deviceStats.online}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-error/20 bg-error/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Offline</span><b className="tabular-nums text-error">{deviceStats.offline}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-warning/20 bg-warning/5 px-2 py-1 text-[10px]" title="Warning or Maintenance"><span className="text-muted-foreground">Attention</span><b className="tabular-nums text-warning">{deviceStats.attention}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Unknown</span><b className="tabular-nums">{deviceStats.unknown}</b></span>
+          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">With IP</span><b className="tabular-nums">{deviceStats.withIp}</b></span>
+        </div>}
+        {activeTab === 'devices' && <Button size="sm" onClick={() => navigate({ page: 'DeviceEditor' })}><IconPlus className="size-4" /> Add device</Button>}
+      </PageActions>
       <PageTabs><div className="flex min-w-0 flex-wrap items-center gap-2"><div role="tablist" aria-label="Devices workspace" className="inline-flex flex-wrap rounded-lg border border-border bg-secondary/50 p-1">
           <button type="button" role="tab" aria-selected={activeTab === 'devices'} onClick={() => { setActiveTab('devices'); navigate({ page: 'Devices' }); }} className={activeTab === 'devices' ? 'inline-flex items-center gap-2 rounded-md bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm' : 'inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'}>
             <IconDeviceDesktop className="size-4" /> Devices
@@ -125,19 +141,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
         </div>
       ) : (
         <>
-      <PageActions>
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Device inventory summary">
-          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Devices</span><b className="tabular-nums">{deviceStats.total}</b></span>
-          <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Online</span><b className="tabular-nums text-success">{deviceStats.online}</b></span>
-          <span className="inline-flex items-center gap-1 rounded-md border border-error/20 bg-error/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Offline</span><b className="tabular-nums text-error">{deviceStats.offline}</b></span>
-          <span className="inline-flex items-center gap-1 rounded-md border border-warning/20 bg-warning/5 px-2 py-1 text-[10px]" title="Warning or Maintenance"><span className="text-muted-foreground">Attention</span><b className="tabular-nums text-warning">{deviceStats.attention}</b></span>
-          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Unknown</span><b className="tabular-nums">{deviceStats.unknown}</b></span>
-          <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">With IP</span><b className="tabular-nums">{deviceStats.withIp}</b></span>
-        </div>
-        <Button size="sm" onClick={() => navigate({ page: 'DeviceEditor' })}>
-          <IconPlus className="size-4" /> Add device
-        </Button>
-      </PageActions>
+
 
       <Card>
         <CardHeader className="flex flex-col items-stretch gap-3">
@@ -148,23 +152,22 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
             </div>
             <Badge variant="secondary">{filtered.filter((device) => device.ip).length} monitorable</Badge>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+          <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+            <div className="relative min-w-[190px] flex-1">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input aria-label="Search devices" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices…" className="h-8 w-full pl-8 text-xs" />
             </div>
             <Select value={branch} onValueChange={setBranch}>
-              <SelectTrigger aria-label="Filter devices by branch" className="h-8 w-full text-xs sm:w-40"><SelectValue placeholder="All branches" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All branches</SelectItem>
-                {branches.map((item) => <SelectItem key={item.id} value={item.name}>{item.name}</SelectItem>)}
-              </SelectContent>
+              <SelectTrigger aria-label="Filter devices by branch" className="h-8 w-[150px] shrink-0 text-xs"><SelectValue placeholder="All branches" /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All branches</SelectItem>{branches.map((item) => <SelectItem key={item.id} value={item.name}>{item.name}</SelectItem>)}</SelectContent>
+            </Select>
+            <Select value={deviceType} onValueChange={setDeviceType}>
+              <SelectTrigger aria-label="Filter devices by type" className="h-8 w-[160px] shrink-0 text-xs"><SelectValue placeholder="All device types" /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All device types</SelectItem>{availableDeviceTypes.map((type) => <SelectItem key={type} value={type}>{deviceTypeLabel(type)}</SelectItem>)}</SelectContent>
             </Select>
             <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger aria-label="Filter devices by status" className="h-8 w-full text-xs sm:w-36"><SelectValue placeholder="All statuses" /></SelectTrigger>
-              <SelectContent>
-                {['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}
-              </SelectContent>
+              <SelectTrigger aria-label="Filter devices by status" className="h-8 w-[145px] shrink-0 text-xs"><SelectValue placeholder="All statuses" /></SelectTrigger>
+              <SelectContent>{['all', 'Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((item) => <SelectItem key={item} value={item}>{item === 'all' ? 'All statuses' : item}</SelectItem>)}</SelectContent>
             </Select>
           </div>
         </CardHeader>
