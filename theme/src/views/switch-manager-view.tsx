@@ -5,15 +5,12 @@ import {
   IconChevronRight,
   IconNetwork,
   IconRefresh,
-  IconSearch,
   IconServer,
   IconSettings,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, type ManagedSwitch, type SwitchConnection } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
@@ -30,8 +27,6 @@ import { queueTypedRead } from './switch-details-view';
  * the `portSource` badge states explicitly rather than showing a zero that looks
  * like an empty switch.
  */
-
-type SortKey = 'name' | 'branch' | 'ports' | 'connections' | 'status';
 
 const statusTone: Record<string, string> = {
   online: 'bg-success/15 text-success border-success/30',
@@ -64,9 +59,6 @@ export function SwitchManagerView() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [branch, setBranch] = useState('all');
-  const [sort, setSort] = useState<SortKey>('branch');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const load = useMemo(
@@ -92,36 +84,7 @@ export function SwitchManagerView() {
 
   const allSwitches = useMemo(() => groups.flatMap((group) => group.switches), [groups]);
 
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matches = (entry: ManagedSwitch) =>
-      !needle ||
-      [entry.name, entry.branchName, entry.ipAddress, entry.model, entry.vendorLabel, entry.vendor]
-        .join(' ')
-        .toLowerCase()
-        .includes(needle);
-    const filtered = groups
-      .filter((group) => branch === 'all' || group.branchId === branch)
-      .map((group) => ({ ...group, switches: group.switches.filter(matches) }))
-      .filter((group) => group.switches.length > 0);
-
-    const compare = (left: ManagedSwitch, right: ManagedSwitch): number => {
-      switch (sort) {
-        case 'name':
-          return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
-        case 'ports':
-          return right.portCounts.total - left.portCounts.total;
-        case 'connections':
-          return right.portCounts.connected - left.portCounts.connected;
-        case 'status':
-          return left.status.localeCompare(right.status);
-        default:
-          return left.branchName.localeCompare(right.branchName, undefined, { sensitivity: 'base' })
-            || left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
-      }
-    };
-    return filtered.map((group) => ({ ...group, switches: [...group.switches].sort(compare) }));
-  }, [groups, query, branch, sort]);
+  const visible = groups;
 
   /**
    * The connection pop-up, opened from the gear on a card.
@@ -161,50 +124,13 @@ export function SwitchManagerView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <PageActions><div className="flex w-full flex-wrap items-center justify-end gap-2">
-        <div className="flex w-full min-w-0 flex-1 flex-wrap items-center gap-2 sm:w-auto">
-          <div className="relative w-full sm:w-auto">
-            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search name, branch, address, model…"
-              className="w-full sm:w-64 pl-8"
-            />
-          </div>
-          <Select value={branch} onValueChange={setBranch}>
-            <SelectTrigger className="h-9 w-full sm:w-40">
-              <SelectValue placeholder="All branches" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All branches</SelectItem>
-              {groups.map((group) => (
-                <SelectItem key={group.branchId} value={group.branchId}>
-                  {group.branchName}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={sort} onValueChange={(value) => setSort(value as SortKey)}>
-            <SelectTrigger className="h-9 w-full sm:w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="branch">Sort by branch</SelectItem>
-              <SelectItem value="name">Sort by name</SelectItem>
-              <SelectItem value="ports">Sort by port count</SelectItem>
-              <SelectItem value="connections">Sort by connected</SelectItem>
-              <SelectItem value="status">Sort by status</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
-          <Badge variant="secondary">{allSwitches.length} switches</Badge>
+      <PageActions>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <Badge variant="secondary">{allSwitches.length} switches · {groups.length} branches</Badge>
           <Button size="sm" variant="outline" onClick={() => void load()} disabled={refreshing} aria-busy={refreshing}>
             <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> {refreshing ? 'Reloading…' : 'Reload'}
           </Button>
         </div>
-      </div>
       </PageActions>
 
       {error && (
@@ -382,10 +308,6 @@ export function SwitchManagerView() {
           </Card>
         );
       })}
-
-      {allSwitches.length > 0 && visible.length === 0 && (
-        <p className="py-10 text-center text-xs text-muted-foreground">No switch matches the current filter.</p>
-      )}
 
       {/*
         The connection pop-up behind the gear.

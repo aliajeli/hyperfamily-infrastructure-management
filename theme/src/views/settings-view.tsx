@@ -8,6 +8,7 @@ import {
   IconServer,
   IconSettings,
   IconLayoutGrid,
+  IconNetwork,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -22,7 +23,7 @@ import { CameraCredentials } from '@/views/settings/camera-credentials';
 import { AgentsSettings } from '@/views/settings/agents';
 import { DeviceAccessSettings } from '@/views/settings/device-access';
 import { Switch } from '@/components/ui/switch';
-import { PageActions } from '@/components/layout/page-frame';
+import { PageTabs } from '@/components/layout/page-frame';
 
 type Theme =
   | 'hyperfamily-dark'
@@ -96,16 +97,16 @@ export function SettingsView({ showSidebarLabels, onSidebarLabelsChange, theme, 
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        <PageActions><TabsList className="h-auto flex-wrap">
+        <PageTabs><TabsList className="h-auto max-w-full flex-wrap rounded-lg border border-border bg-secondary/50 p-1">
           <TabsTrigger value="interface"><IconLayoutGrid className="size-3.5" /> Interface</TabsTrigger>
           <TabsTrigger value="monitoring"><IconSettings className="size-3.5" /> Monitoring</TabsTrigger>
           <TabsTrigger value="cameras"><IconDeviceCctv className="size-3.5" /> Camera accounts</TabsTrigger>
-          <TabsTrigger value="device-access">Device Access</TabsTrigger>
+          <TabsTrigger value="device-access"><IconNetwork className="size-3.5" /> Device Access</TabsTrigger>
           <TabsTrigger value="updates"><IconCloudDownload className="size-3.5" /> Updates</TabsTrigger>
           <TabsTrigger value="agents"><IconRobot className="size-3.5" /> Agents</TabsTrigger>
           <TabsTrigger value="backups"><IconDatabase className="size-3.5" /> Backups</TabsTrigger>
           <TabsTrigger value="service"><IconServer className="size-3.5" /> Service</TabsTrigger>
-        </TabsList></PageActions>
+        </TabsList></PageTabs>
 
         <TabsContent value="interface" className="mt-3">
           <Card>

@@ -60,14 +60,17 @@ const META: Record<K, { title: string; description: string; detail: string; icon
 };
 
 const ActionsContext = createContext<HTMLElement | null>(null);
+const TabsContext = createContext<HTMLElement | null>(null);
 
 export function PageFrame({ page, children }: { page: string; children: ReactNode }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const [tabsHost, setTabsHost] = useState<HTMLDivElement | null>(null);
   const meta = META[page as K] ?? META.Dashboard;
   const PageIcon = meta.icon;
 
   return (
     <ActionsContext.Provider value={host}>
+      <TabsContext.Provider value={tabsHost}>
       <div className="flex min-w-0 flex-col gap-3">
         <section className="page-frame-header relative grid min-h-[116px] w-full grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-center gap-4 overflow-hidden rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
           <div
@@ -90,8 +93,10 @@ export function PageFrame({ page, children }: { page: string; children: ReactNod
           </div>
           <div ref={setHost} className="page-actions-host relative flex min-w-0 flex-wrap items-center justify-end gap-2" />
         </section>
+        <div ref={setTabsHost} className="page-tabs-host" />
         {children}
       </div>
+      </TabsContext.Provider>
     </ActionsContext.Provider>
   );
 }
@@ -99,4 +104,9 @@ export function PageFrame({ page, children }: { page: string; children: ReactNod
 export function PageActions({ children }: { children: ReactNode }) {
   const host = useContext(ActionsContext);
   return host ? createPortal(<div className="page-actions-group">{children}</div>, host) : null;
+}
+
+export function PageTabs({ children }: { children: ReactNode }) {
+  const host = useContext(TabsContext);
+  return host ? createPortal(<div className="page-tabs-bar">{children}</div>, host) : null;
 }

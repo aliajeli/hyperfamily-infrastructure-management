@@ -23,7 +23,7 @@ import { useConsole } from '@/state/use-console';
 import { useTerminal, sessionSubtitle } from '@/state/terminal-provider';
 import { TerminalPane, TERMINAL_THEMES, type TerminalTheme } from '@/components/terminal/terminal-pane';
 import { cn } from '@/lib/utils';
-import { PageActions } from '@/components/layout/page-frame';
+import { PageTabs } from '@/components/layout/page-frame';
 
 /**
  * The terminal workspace — the one page where a terminal is shown.
@@ -265,16 +265,16 @@ export function TerminalView() {
   return (
     <div className="flex flex-col gap-2">
       {/* The page is the tab strip; the card below is whatever tab is in front. */}
-      <PageActions><div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 overflow-x-auto border-b border-border pb-1">
+      <PageTabs><div role="tablist" aria-label="Terminal workspace tabs" className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/50 p-1">
         <button
           type="button"
           onClick={() => setShowHome(true)}
           aria-current={showHome ? 'page' : undefined}
           className={cn(
-            'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
+            'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-colors',
             showHome
-              ? 'border-primary bg-primary/10 text-foreground'
-              : 'border-transparent text-muted-foreground hover:bg-accent',
+              ? 'bg-card text-foreground shadow-sm'
+              : 'text-muted-foreground hover:bg-accent hover:text-foreground',
           )}
         >
           <IconLayoutDashboard className="size-3.5 shrink-0" />
@@ -288,10 +288,10 @@ export function TerminalView() {
             <div
               key={tab.paneId}
               className={cn(
-                'group flex shrink-0 items-center gap-1 whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-1 text-[11px]',
+                'group inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
                 active
-                  ? 'border-primary bg-primary/10 text-foreground'
-                  : 'border-transparent text-muted-foreground hover:bg-accent',
+                  ? 'bg-card text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
               <IconCircleDot
@@ -321,11 +321,11 @@ export function TerminalView() {
           type="button"
           onClick={() => setShowHome(true)}
           title="Open another switch"
-          className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <IconPlus className="size-3.5" /> New tab
         </button>
-      </div></PageActions>
+      </div></PageTabs>
 
       {showHome ? (
         <WorkspaceTab

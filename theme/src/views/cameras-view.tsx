@@ -13,6 +13,8 @@ import {
   IconStethoscope,
   IconInfoCircle,
   IconBuildingWarehouse,
+  IconChevronDown,
+  IconChevronRight,
 } from '@tabler/icons-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -61,6 +63,7 @@ export function CamerasView() {
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [collapsedBranches, setCollapsedBranches] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<CameraSource | null>(null);
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
@@ -257,7 +260,27 @@ export function CamerasView() {
 
   return (
     <div className="flex flex-col gap-3">
-      <PageActions><div className="flex flex-wrap items-center justify-end gap-2"><Badge variant="outline">{sources.length} recorders · {grouped.length} branches</Badge><Button variant="outline" size="sm" onClick={()=>void loadSources()} disabled={loading||busyAll}><IconRefresh className={cn('size-4',loading&&'animate-spin')}/> Reload</Button><Button size="sm" onClick={()=>void probeAll()} disabled={probing!==null||sources.length===0}>{busyAll?<IconLoader2 className="size-4 animate-spin"/>:<IconVideo className="size-4"/>}{busyAll?'Checking all…':'Check all now'}</Button></div></PageActions>
+      <PageActions>
+        <div className="flex w-full min-w-0 flex-col items-end gap-1">
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">All cameras</span>
+            <span className="text-[10px] text-muted-foreground">Total <strong className="ml-0.5 tabular-nums text-foreground">{totals.total}</strong></span>
+            <span className="text-[10px] text-success">Online <strong className="ml-0.5 tabular-nums">{totals.online}</strong></span>
+            <span className="text-[10px] text-error">Offline <strong className="ml-0.5 tabular-nums">{totals.offline}</strong></span>
+            <span className="text-[10px] text-muted-foreground">Unknown <strong className="ml-0.5 tabular-nums text-foreground">{totals.unknown}</strong></span>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <Badge variant="outline" className="h-6 px-2 text-[9px]">{sources.length} NVR · {grouped.length} branches</Badge>
+            <Button variant="outline" size="xs" onClick={() => void loadSources()} disabled={loading || busyAll}>
+              <IconRefresh className={cn('size-3.5', loading && 'animate-spin')} /> Reload
+            </Button>
+            <Button size="xs" onClick={() => void probeAll()} disabled={probing !== null || sources.length === 0}>
+              {busyAll ? <IconLoader2 className="size-3.5 animate-spin" /> : <IconVideo className="size-3.5" />}
+              {busyAll ? 'Checking…' : 'Check all'}
+            </Button>
+          </div>
+        </div>
+      </PageActions>
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error" role="alert">
@@ -272,20 +295,6 @@ export function CamerasView() {
         snapshot is downloaded. Passwords are entered in <b>Settings → Camera accounts</b>.
       </div>
 
-      {sources.length > 0 && (
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle className="flex items-center gap-1.5">
-                <IconVideo className="size-4 text-primary" /> All cameras
-              </CardTitle>
-              <CardDescription>Every camera reported by every recorder, live where possible.</CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="pt-3">{renderCounts(totals, 'lg')}</CardContent>
-        </Card>
-      )}
-
       {!loading && sources.length === 0 && (
         <Card>
           <CardContent className="flex flex-col items-center gap-2 p-10 text-center">
@@ -299,22 +308,35 @@ export function CamerasView() {
         </Card>
       )}
 
-      {grouped.map((branch) => (
-        <section key={branch.branchName} className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border/70 pb-1.5">
-            <IconBuildingWarehouse className="size-4 text-primary" />
-            <h2 className="text-sm font-semibold">{branch.branchName}</h2>
-            <span className="text-[11px] text-muted-foreground">
-              {branch.devices.length} recorder{branch.devices.length === 1 ? '' : 's'}
+      {grouped.map((branch, branchIndex) => {
+        const isCollapsed = collapsedBranches[branch.branchName] ?? false;
+        return (
+        <section key={branch.branchName} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+          <button
+            type="button"
+            className="flex min-h-11 w-full flex-wrap items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/30"
+            aria-expanded={!isCollapsed}
+            aria-controls={`camera-branch-${branchIndex}`}
+            onClick={() => setCollapsedBranches((current) => ({ ...current, [branch.branchName]: !isCollapsed }))}
+          >
+            {isCollapsed
+              ? <IconChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              : <IconChevronDown className="size-4 shrink-0 text-muted-foreground" />}
+            <IconBuildingWarehouse className="size-4 shrink-0 text-primary" />
+            <span className="text-sm font-semibold">{branch.branchName}</span>
+            <span className="text-[10px] text-muted-foreground">
+              {branch.devices.length} NVR{branch.devices.length === 1 ? '' : 's'}
             </span>
-            <div className="ml-auto flex items-center gap-2 text-[10px]">
+            <span className="ml-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
               <span className="text-success">{branch.counts.online} online</span>
               <span className="text-error">{branch.counts.offline} offline</span>
               <span className="text-muted-foreground">{branch.counts.unknown} unknown</span>
-              <span className="font-semibold">{branch.counts.total} total</span>
-            </div>
-          </div>
+              <span className="font-semibold text-foreground">{branch.counts.total} total</span>
+            </span>
+          </button>
 
+          {!isCollapsed && (
+          <div id={`camera-branch-${branchIndex}`} className="border-t border-border/70 p-3">
           <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
             {branch.devices.map((source) => {
               const result = probes[source.deviceId];
@@ -515,8 +537,11 @@ export function CamerasView() {
               );
             })}
           </div>
+          </div>
+          )}
         </section>
-      ))}
+        );
+      })}
 
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent>

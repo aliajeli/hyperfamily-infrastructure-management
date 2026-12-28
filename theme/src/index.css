@@ -519,3 +519,34 @@ button:disabled,
     justify-content: flex-start;
   }
 }
+
+ 
+/* Dedicated tab row below the common page header. */
+.page-tabs-host {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+}
+.page-tabs-host:empty {
+  display: none;
+}
+.page-tabs-bar {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+.page-tabs-bar > * {
+  max-width: 100%;
+}
+.page-tabs-bar [role='tablist'] {
+  max-width: 100%;
+}
+@media (max-width: 760px) {
+  .page-tabs-bar {
+    align-items: flex-start;
+    overflow-x: auto;
+  }
+}
