@@ -294,6 +294,9 @@ export function TerminalView() {
         {tabs.map((tab) => {
           const session = terminal.sessions.find((entry) => entry.id === tab.sessionId);
           if (!session) return null;
+          const tabTitle = session.kind === 'ssh'
+            ? (session.deviceName || session.title)
+            : session.shell === 'powershell' ? 'PowerShell' : 'Command Prompt';
           const active = !showHome && tab.paneId === terminal.activePaneId;
           return (
             <div
@@ -311,15 +314,15 @@ export function TerminalView() {
               <button
                 type="button"
                 aria-current={active ? 'page' : undefined}
-                aria-label={`Switch to terminal session ${session.kind === 'ssh' ? (session.deviceName || session.title) : session.shell === 'powershell' ? 'PowerShell' : 'Command Prompt'}`}
+                aria-label={`Switch to terminal session ${tabTitle}`}
                 className="max-w-[180px] truncate"
                 onClick={() => revealTab(tab.paneId)}
               >
-                {session.title}
+                {tabTitle}
               </button>
               <button
                 type="button"
-                aria-label={`Close ${session.title}`}
+                aria-label={`Close ${tabTitle}`}
                 className="grid size-7 place-items-center rounded opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100"
                 onClick={() => closeTerminalSession(session.id)}
               >

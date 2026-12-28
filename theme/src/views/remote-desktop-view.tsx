@@ -136,12 +136,10 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   }, [pickerOpen]);
 
   const closeTab = (key: string) => {
-    setTabs((current) => {
-      const index = current.findIndex((tab) => tab.key === key);
-      const next = current.filter((tab) => tab.key !== key);
-      if (activeKey === key) setActiveKey(next[index - 1]?.key ?? next[0]?.key ?? 'workspace');
-      return next;
-    });
+    const index = tabs.findIndex((tab) => tab.key === key);
+    const next = tabs.filter((tab) => tab.key !== key);
+    setTabs(next);
+    if (activeKey === key) setActiveKey(next[index - 1]?.key ?? next[0]?.key ?? 'workspace');
   };
 
   const launchRdp = (tab: RemoteTab) => {
