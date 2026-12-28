@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { api, type DashboardPayload } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { cn } from '@/lib/utils';
+import { PageActions } from '@/components/layout/page-frame';
 import { CalendarWidget } from '@/views/calendar-widget';
 
 type BranchStatus = {
@@ -148,7 +149,7 @@ export function DashboardView() {
   const counts = {
     online: branchRows.filter((branch) => branch.result === 'reachable').length,
     offline: branchRows.filter((branch) => branch.result === 'unreachable').length,
-    unknown: branchRows.filter((branch) => branch.result === 'unknown' || branch.result === 'error').length,
+    error: branchRows.filter((branch) => branch.result === 'unknown' || branch.result === 'error').length,
   };
 
   const runCheck = async () => {
@@ -173,21 +174,39 @@ export function DashboardView() {
 
   return (
     <div className="dashboard-layout flex flex-col gap-3">
-      <div className="dashboard-toolbar flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-3 text-xs" role="status" aria-live="polite">
-          <span className={cn('size-2 shrink-0 rounded-full', dashboard && !error ? 'bg-success' : error ? 'bg-warning' : 'animate-pulse bg-info')} />
-          <span className="font-semibold text-foreground">{dashboard ? (error ? 'Data delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}</span>
-          <span className="text-muted-foreground">Branch connectivity · router ICMP only</span>
+      <PageActions>
+        <div className="dashboard-header-actions flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" role="status" aria-live="polite">
+            <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-background/45 px-2.5 text-[10px] font-semibold text-muted-foreground">
+              <span className={cn('size-1.5 rounded-full', dashboard && !error ? 'bg-success' : error ? 'bg-warning' : 'animate-pulse bg-info')} />
+              {dashboard ? (error ? 'Delayed' : 'Live') : loading ? 'Connecting' : 'Unavailable'}
+            </span>
+            <span title="Reachable branch routers" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-success/25 bg-success/5 px-2.5 text-[10px]">
+              <IconCircleCheck className="size-3.5 text-success" />
+              <strong className="font-semibold tabular-nums text-foreground">{counts.online}</strong>
+              <span className="text-muted-foreground">Online</span>
+            </span>
+            <span title="Unreachable branch routers" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-destructive/25 bg-destructive/5 px-2.5 text-[10px]">
+              <IconAlertTriangle className="size-3.5 text-destructive" />
+              <strong className="font-semibold tabular-nums text-foreground">{counts.offline}</strong>
+              <span className="text-muted-foreground">Offline</span>
+            </span>
+            <span title="Branches not checked yet or with a probe error" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-warning/25 bg-warning/5 px-2.5 text-[10px]">
+              <IconAlertTriangle className="size-3.5 text-warning" />
+              <strong className="font-semibold tabular-nums text-foreground">{counts.error}</strong>
+              <span className="text-muted-foreground">Error</span>
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing || loading}>
+              <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> Refresh
+            </Button>
+            <Button size="sm" onClick={() => void runCheck()} disabled={running || loading}>
+              <IconActivity className="size-4" /> {running ? 'Checking…' : 'Check branches'}
+            </Button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing || loading}>
-            <IconRefresh className={cn('size-4', refreshing && 'animate-spin')} /> Refresh
-          </Button>
-          <Button size="sm" onClick={() => void runCheck()} disabled={running || loading}>
-            <IconActivity className="size-4" /> {running ? 'Checking…' : 'Check branches'}
-          </Button>
-        </div>
-      </div>
+      </PageActions>
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning" role="alert">
@@ -195,21 +214,6 @@ export function DashboardView() {
           <button className="ml-auto font-semibold underline" onClick={() => void load()}>Retry</button>
         </div>
       )}
-
-      <div className="grid grid-cols-3 gap-2">
-        <Card><CardContent className="flex items-center gap-2 p-2.5">
-          <IconCircleCheck className="size-4 text-success" />
-          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.online}</p><p className="mt-1 text-[10px] text-muted-foreground">Online branches</p></div>
-        </CardContent></Card>
-        <Card><CardContent className="flex items-center gap-2 p-2.5">
-          <IconAlertTriangle className="size-4 text-destructive" />
-          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.offline}</p><p className="mt-1 text-[10px] text-muted-foreground">Offline branches</p></div>
-        </CardContent></Card>
-        <Card><CardContent className="flex items-center gap-2 p-2.5">
-          <IconBuildingWarehouse className="size-4 text-muted-foreground" />
-          <div><p className="text-lg font-bold leading-none tabular-nums">{counts.unknown}</p><p className="mt-1 text-[10px] text-muted-foreground">Not checked / error</p></div>
-        </CardContent></Card>
-      </div>
 
       <div className="dashboard-overview-grid grid gap-3 lg:grid-cols-[minmax(0,1.8fr)_minmax(230px,0.8fr)]">
         <CalendarWidget />

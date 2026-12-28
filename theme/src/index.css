@@ -312,52 +312,29 @@
 }
 
 
-/* Compact dashboard layout for short desktop viewports. */
+/* The dashboard uses the same workspace gutters and section rhythm as every other page. */
 @media (min-width: 1024px) and (min-height: 700px) {
   #root main.dashboard-page {
-    padding: 0.875rem 1rem !important;
+    padding: 1.5rem !important;
   }
   #root main.dashboard-page .dashboard-layout {
-    gap: 0.5rem !important;
-  }
-  #root main.dashboard-page .dashboard-toolbar {
-    gap: 0.375rem !important;
-  }
-  #root main.dashboard-page .dashboard-stats {
-    gap: 0.5rem !important;
-  }
-  #root main.dashboard-page .dashboard-stat {
-    min-height: 5.25rem !important;
-  }
-  #root main.dashboard-page .dashboard-stat-content {
-    gap: 0.375rem !important;
-    padding: 0.625rem !important;
-  }
-  #root main.dashboard-page .dashboard-stat-content .text-2xl {
-    font-size: 1.375rem !important;
-    line-height: 1 !important;
-  }
-  #root main.dashboard-page .dashboard-panels {
-    gap: 0.5rem !important;
+    gap: 0.75rem !important;
   }
   #root main.dashboard-page .dashboard-panel-header {
-    padding: 0.5rem 0.75rem 0.25rem !important;
+    padding: 0.75rem 1rem 0.5rem !important;
   }
   #root main.dashboard-page .dashboard-panel-content {
-    padding: 0.375rem 0.75rem 0.625rem !important;
+    padding: 0.5rem 1rem 0.75rem !important;
   }
   #root main.dashboard-page .dashboard-panel-content > * + * {
-    margin-top: 0.5rem !important;
+    margin-top: 0.75rem !important;
   }
   #root main.dashboard-page .dashboard-branch-grid {
-    gap: 0.375rem !important;
+    gap: 0.5rem !important;
   }
   #root main.dashboard-page .dashboard-branch-card {
-    gap: 0.375rem !important;
-    padding: 0.5rem !important;
-  }
-  #root main.dashboard-page .dashboard-branch-card .mt-auto {
-    height: 1rem !important;
+    gap: 0.5rem !important;
+    padding: 0.625rem !important;
   }
 }
 
@@ -491,5 +468,54 @@ button:disabled,
   }
   .dashboard-digital-time-value {
     font-size: clamp(2rem, 9vw, 2.65rem);
+  }
+}
+
+
+/* Shared page header and action layout. All pages use the same compact, wrapping control system. */
+.page-frame-header {
+  isolation: isolate;
+}
+.page-actions-host {
+  align-content: center;
+  column-gap: 0.5rem;
+  row-gap: 0.375rem;
+}
+.page-actions-group {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.page-actions-group > :is(div, form) {
+  min-width: 0;
+  max-width: 100%;
+}
+.page-actions-group :is(input, select, [role='combobox']) {
+  min-width: 0;
+  max-width: 100%;
+}
+.page-actions-group button {
+  max-width: 100%;
+}
+.dashboard-header-actions {
+  align-content: center;
+}
+@media (max-width: 760px) {
+  .page-frame-header {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.875rem;
+  }
+  .page-actions-host,
+  .page-actions-group {
+    justify-content: flex-start;
+  }
+  .dashboard-header-actions {
+    justify-content: flex-start;
   }
 }
