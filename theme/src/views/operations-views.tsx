@@ -294,14 +294,29 @@ export function ReportsView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageActions><div className="flex flex-wrap items-center justify-end gap-2">
-          <Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>
-            <IconRefresh className="size-4" /> {loading ? 'Refreshing…' : 'Refresh'}
-          </Button>
-          <Button size="sm" onClick={exportCsv} disabled={sortedRows.length === 0}>
-            <IconFileSpreadsheet className="size-4" /> Export CSV ({sortedRows.length})
-          </Button>
-        </div></PageActions>
+      <PageActions>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Reports inventory summary">
+          {[
+            { label: 'Devices', value: metrics.total, tone: 'text-foreground' },
+            { label: 'Online', value: metrics.online, tone: 'text-success' },
+            { label: 'Offline', value: metrics.offline, tone: 'text-error' },
+            { label: 'Attention', value: metrics.attention, tone: 'text-warning' },
+            { label: 'Unknown', value: metrics.unknown, tone: 'text-muted-foreground' },
+            { label: 'With IP', value: metrics.withIp, tone: 'text-info' },
+          ].map((item) => (
+            <span key={item.label} className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]">
+              <span className="text-muted-foreground">{item.label}</span>
+              <b className={cn('tabular-nums', item.tone)}>{item.value.toLocaleString()}</b>
+            </span>
+          ))}
+        </div>
+        <Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>
+          <IconRefresh className="size-4" /> {loading ? 'Refreshing…' : 'Refresh'}
+        </Button>
+        <Button size="sm" onClick={exportCsv} disabled={sortedRows.length === 0}>
+          <IconFileSpreadsheet className="size-4" /> Export CSV ({sortedRows.length})
+        </Button>
+      </PageActions>
 
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
@@ -314,24 +329,6 @@ export function ReportsView() {
         <Card><CardContent className="py-12 text-center text-xs text-muted-foreground">Loading inventory data…</CardContent></Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-            {[
-              { label: 'Devices', value: metrics.total, tone: 'text-foreground' },
-              { label: 'Online', value: metrics.online, tone: 'text-success' },
-              { label: 'Offline', value: metrics.offline, tone: 'text-error' },
-              { label: 'Attention', value: metrics.attention, tone: 'text-warning' },
-              { label: 'Unknown', value: metrics.unknown, tone: 'text-muted-foreground' },
-              { label: 'With IP', value: metrics.withIp, tone: 'text-info' },
-            ].map((item) => (
-              <Card key={item.label}>
-                <CardContent className="p-3">
-                  <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{item.label}</p>
-                  <p className={cn('mt-1 text-xl font-bold tabular-nums', item.tone)}>{item.value.toLocaleString()}</p>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-
           <Card>
             <CardHeader>
               <div>
@@ -341,8 +338,8 @@ export function ReportsView() {
               <Badge variant="secondary">{branchId === 'all' ? 'All branches' : selectedBranchName || 'Selected branch'}</Badge>
             </CardHeader>
             <CardContent className="space-y-3 px-3 pb-3 pt-2">
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="relative sm:col-span-2 xl:col-span-1">
+              <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+                <div className="relative min-w-[220px] flex-1">
                   <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <input
                     value={query}
@@ -352,15 +349,15 @@ export function ReportsView() {
                     className="h-9 w-full rounded-md border border-border bg-input pl-8 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-[3px] focus:ring-ring"
                   />
                 </div>
-                <select value={branchId} onChange={(event) => setBranchId(event.target.value)} aria-label="Filter by branch" className="h-9 rounded-md border border-border bg-input px-3 text-sm">
+                <select value={branchId} onChange={(event) => setBranchId(event.target.value)} aria-label="Filter by branch" className="h-9 w-[170px] shrink-0 rounded-md border border-border bg-input px-3 text-sm">
                   <option value="all">All branches</option>
                   {branches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
-                <select value={selectedType} onChange={(event) => setSelectedType(event.target.value)} aria-label="Filter by device type" className="h-9 rounded-md border border-border bg-input px-3 text-sm">
+                <select value={selectedType} onChange={(event) => setSelectedType(event.target.value)} aria-label="Filter by device type" className="h-9 w-[170px] shrink-0 rounded-md border border-border bg-input px-3 text-sm">
                   <option value="all">All device types</option>
                   {deviceTypes.map((type) => <option key={type} value={type}>{deviceTypeLabel(type)}</option>)}
                 </select>
-                <select value={selectedStatus} onChange={(event) => setSelectedStatus(event.target.value)} aria-label="Filter by status" className="h-9 rounded-md border border-border bg-input px-3 text-sm">
+                <select value={selectedStatus} onChange={(event) => setSelectedStatus(event.target.value)} aria-label="Filter by status" className="h-9 w-[150px] shrink-0 rounded-md border border-border bg-input px-3 text-sm">
                   <option value="all">All statuses</option>
                   {['Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'].map((status) => <option key={status} value={status}>{status}</option>)}
                 </select>

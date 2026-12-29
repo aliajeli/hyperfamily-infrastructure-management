@@ -77,7 +77,7 @@ export function DevicesView({ initialTab = 'devices' }: { initialTab?: 'devices'
     <div className="flex flex-col gap-3">
       <PageHeading page={activeTab === 'reports' ? 'Reports' : activeTab === 'ilo' ? 'Ilo' : 'Devices'} />
       <PageActions>
-        {activeTab !== 'ilo' && <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Device inventory summary">
+        {activeTab !== 'ilo' && activeTab !== 'reports' && <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Device inventory summary">
           <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Devices</span><b className="tabular-nums">{deviceStats.total}</b></span>
           <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Online</span><b className="tabular-nums text-success">{deviceStats.online}</b></span>
           <span className="inline-flex items-center gap-1 rounded-md border border-error/20 bg-error/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Offline</span><b className="tabular-nums text-error">{deviceStats.offline}</b></span>
