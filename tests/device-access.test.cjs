@@ -12,7 +12,7 @@ process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'device-access.sqli
 process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
-const { DeviceAccessService, remoteDeviceOrigin } = require('../backend-dist/device-access/device-access.service.js');
+const { DeviceAccessService, remoteDeviceOrigin, isAllowedRemoteDeviceUrl } = require('../backend-dist/device-access/device-access.service.js');
 const { RdpGatewayService, parseRdcRequest, buildRdcResponse, buildRdcError, authorizeRdpUpgrade } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
@@ -410,6 +410,78 @@ test('RDP tickets are single-use and bound to the signed-in user and fixed targe
     () => rdpGateway.consumeTicket(another.authToken, 'another-user', '172.18.168.20', 3389),
     /another signed-in user/i
   );
+});
+
+test('remote web proxy keeps same-device IP links inside HyperFamily and injects browser compatibility bridges', async () => {
+  const page = `<!doctype html><html><head><title>Mock NVR</title></head><body>
+    <a id="login" href="http://127.0.0.1:19080/login">Sign in</a>
+    <img src="/assets/logo.png">
+    <script>window.remoteAsset = "http://127.0.0.1:19080/assets/app.js";</script>
+  </body></html>`;
+  const server = http.createServer((request, response) => {
+    if (request.url === '/redirect') {
+      response.writeHead(302, { location: 'https://127.0.0.1/login' });
+      response.end();
+      return;
+    }
+    if (request.url === '/external-redirect') {
+      response.writeHead(302, { location: 'http://127.0.0.2/private' });
+      response.end();
+      return;
+    }
+    if (request.url === '/ui') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(page);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end('ok');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const port = server.address().port;
+    db.connection.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)')
+      .run('nvr-proxy-ui-test', branchId, 'nvr', 'NVR proxy UI test', '127.0.0.1');
+    const credential = service.createCredential({
+      name: 'NVR proxy UI test', username: 'admin', password: 'Nvr!Secret', domain: ''
+    }, actor);
+    service.saveDevice('nvr-proxy-ui-test', port, credential.id, false, actor);
+    const session = service.startRemoteSession('device', 'nvr-proxy-ui-test', false, actor);
+
+    const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
+    assert.equal(html.status, 200);
+    const htmlBody = html.body.toString('utf8');
+    assert.match(htmlBody, /remote\/content\?session=/);
+    assert.match(htmlBody, /remote\/socket\?session=/);
+    assert.match(htmlBody, /RoutedWebSocket/);
+    assert.match(htmlBody, /localStorage/);
+    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1:19080\/login"/);
+
+    const redirect = await service.proxyRemoteRequest(session.token, '/redirect', 'GET', {});
+    assert.equal(redirect.status, 302);
+    const redirectedLocation = String(redirect.headers.location);
+    assert.match(redirectedLocation, /remote\/content\?session=/);
+    assert.match(decodeURIComponent(redirectedLocation), /https:\/\/127\.0\.0\.1\/login/);
+
+    const blocked = await service.proxyRemoteRequest(session.token, '/external-redirect', 'GET', {});
+    assert.equal(blocked.status, 502);
+    assert.match(blocked.body.toString('utf8'), /another host/i);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('remote proxy URL policy permits HTTP-to-HTTPS and WebSocket upgrades only on the registered device IP', () => {
+  const ip = '172.18.168.50';
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('http://172.18.168.50:8080/ui'), ip, 8080), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50/login'), ip, 8080), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50/socket'), ip, 8080), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('http://172.18.168.51/ui'), ip, 8080), false);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50:8443/ui'), ip, 8080), false);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('javascript:alert(1)'), ip, 8080), false);
 });
 
 test('Winbox is restricted to routers and access points', () => {

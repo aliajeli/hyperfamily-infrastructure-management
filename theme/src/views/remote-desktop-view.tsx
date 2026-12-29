@@ -271,11 +271,24 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
     try {
       const type = tab.row.assignment_type === 'ilo' ? 'ilo' : 'device';
       const session = await api.deviceAccess.startRemoteSession(type, tab.row.target_id, tab.allowInvalidTls);
+      // Probe the upstream root before rendering the iframe. A self-signed TLS
+      // failure or an unreachable IP must be visible in the HyperFamily page,
+      // not hidden inside a blank cross-origin frame.
+      const probe = await fetch(session.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'follow' });
+      if (!probe.ok) {
+        const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 360);
+        await probe.body?.cancel().catch(() => {});
+        const certificateHint = /certificate|self.signed|unable to verify|issuer/i.test(detail)
+          ? ' Enable the self-signed TLS option above and reconnect.'
+          : '';
+        throw new Error((detail || ('Management device returned HTTP ' + probe.status + '.')) + certificateHint);
+      }
+      await probe.body?.cancel().catch(() => {});
       updateTab(tab.key, {
         frameUrl: session.url,
         expiresAt: session.expiresAt,
         frameLoading: true,
-        notice: 'Secure in-app management session started.',
+        notice: 'The management device responded. Opening its interface inside HyperFamily.',
       });
     } catch (cause) {
       updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal remote session.' });
@@ -467,7 +480,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
                 {tab.frameUrl && <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>}
               </CardHeader>
               <CardContent className="space-y-2 pt-2">
-                {Boolean(tab.row.secure) && <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-secondary/20 p-2 text-[10px] leading-relaxed"><input type="checkbox" className="mt-0.5" checked={tab.allowInvalidTls} onChange={(event) => updateTab(tab.key, { allowInvalidTls: event.target.checked })} /><span><b>Allow self-signed / untrusted TLS certificate</b><br />Enable only for this known LAN management device when its certificate is self-signed or expired. Reconnect after changing this option.</span></label>}
+                <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-secondary/20 p-2 text-[10px] leading-relaxed"><input type="checkbox" className="mt-0.5" checked={tab.allowInvalidTls} onChange={(event) => updateTab(tab.key, { allowInvalidTls: event.target.checked })} /><span><b>Allow self-signed / untrusted TLS certificate</b><br />Use only for this known management IP when it has a self-signed or expired certificate. This exception applies to this session only.</span></label>
                 {!tab.frameUrl ? (
                   <div className="grid min-h-[420px] place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-8 text-center">
                     <div className="max-w-md"><div className="mx-auto grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary"><IconBroadcast className="size-7" /></div><p className="mt-3 text-sm font-semibold">{tab.busy ? 'Connecting to device…' : 'Management session is ready'}</p><p className="mt-1 text-xs leading-relaxed text-muted-foreground">Start or retry the embedded session. The connection is restricted to this registered device and expires after 20 minutes.</p><Button className="mt-4" size="sm" onClick={() => void connectTab(tab)} disabled={tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconWifi className="size-3.5" />{tab.busy ? 'Connecting…' : 'Connect inside HyperFamily'}</Button></div>

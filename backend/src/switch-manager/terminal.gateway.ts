@@ -124,7 +124,7 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
       if (url.pathname !== '/api/v1/terminal/socket') {
         // The RDP gateway owns its own authenticated upgrade path. Other
         // unknown upgrade paths must be closed instead of leaving raw sockets open.
-        if (url.pathname === '/api/v1/device-access/rdp/socket') return;
+        if (url.pathname === '/api/v1/device-access/rdp/socket' || url.pathname === '/api/v1/device-access/remote/socket') return;
         socket.destroy();
         return;
       }

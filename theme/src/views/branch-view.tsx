@@ -21,6 +21,18 @@ import { PageActions } from '@/components/layout/page-frame';
 
 const LATENCY_DAYS = 1;
 
+function branchLinkHref(value: string): string {
+  const raw = value.trim();
+  if (!raw) return '';
+  const candidate = /^https?:\\/\\//i.test(raw) ? raw : 'http://' + raw.replace(/^\\/+/, '');
+  try {
+    const url = new URL(candidate);
+    return ['http:', 'https:'].includes(url.protocol) && url.hostname ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId: string; tab?: string; returnTo?: 'Branches' | 'Monitoring' | 'Dashboard' }) {
   const { branches, devices, navigate, deleteBranch } = useConsole();
   const [history, setHistory] = useState<HistorySample[]>([]);
@@ -174,7 +186,13 @@ export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId:
                   <div className="mt-1 space-y-1">
                     {branch.links.filter(Boolean).length === 0 && <p className="text-[11px] text-muted-foreground">No links recorded.</p>}
                     {branch.links.filter(Boolean).map((link) => (
-                      <p key={link} className="truncate text-[11px] text-primary underline">{link}</p>
+                      {branchLinkHref(link) ? (
+                        <a key={link} href={branchLinkHref(link)} target="_blank" rel="noopener noreferrer" className="block truncate text-[11px] text-primary underline decoration-dotted underline-offset-2 hover:decoration-solid" title={'Open ' + link}>
+                          {link}
+                        </a>
+                      ) : (
+                        <p key={link} className="truncate text-[11px] text-muted-foreground" title={link}>{link}</p>
+                      )}
                     ))}
                   </div>
                 </div>

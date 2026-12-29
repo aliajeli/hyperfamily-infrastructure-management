@@ -11,6 +11,14 @@ import { RdpGatewayService } from './rdp-gateway.service';
 
 type Input = Record<string, unknown>;
 
+export function isAllowedRemoteDeviceUrl(url: URL, ip: string, configuredPort: number) {
+  const protocolOk = ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol);
+  const port = Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80));
+  return protocolOk && url.hostname === ip && !url.username && !url.password &&
+    Number.isInteger(port) && port >= 1 && port <= 65535 &&
+    (port === configuredPort || port === 80 || port === 443);
+}
+
 export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
   const scheme = secure ? 'https' : 'http';
   const defaultPort = secure ? 443 : 80;
@@ -507,10 +515,12 @@ export class DeviceAccessService {
 
   async proxyRemoteRequest(token: string, requestedPath: string, method: string, incomingHeaders: Record<string,string|undefined>, body?: Buffer) {
     if (!token || token.length < 32) throw new NotFoundException('Remote session is missing or expired.');
-    if (typeof requestedPath !== 'string' || requestedPath.length > 4096 || requestedPath.includes('\0') || requestedPath.startsWith('//')) {
+    if (typeof requestedPath !== 'string' || requestedPath.length > 8192 || requestedPath.includes('\0') || requestedPath.startsWith('//')) {
       throw new BadRequestException('Invalid remote resource path.');
     }
-    if (!['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(method.toUpperCase())) throw new BadRequestException('Unsupported remote request method.');
+    const normalizedMethod = method.toUpperCase();
+    if (!['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(normalizedMethod)) throw new BadRequestException('Unsupported remote request method.');
+
     const tokenHash=createHash('sha256').update(token).digest('hex');
     const session=this.db.connection.prepare(`
       SELECT s.*,c.username,c.domain,c.password_ciphertext,c.password_iv,c.password_tag
@@ -518,25 +528,53 @@ export class DeviceAccessService {
       WHERE s.token_hash=? AND s.expires_at>?
     `).get(tokenHash,Math.floor(Date.now()/1000)) as any;
     if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
+
     const secure=Boolean(session.upstream_secure);
     const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
-    const upstreamUrl=new URL(requestedPath,base+'/');
-    if (upstreamUrl.origin!==base || upstreamUrl.username || upstreamUrl.password) throw new BadRequestException('Remote links may only address the selected management device.');
+    let upstreamUrl: URL;
+    try {
+      upstreamUrl = new URL(requestedPath,base+'/');
+    } catch {
+      throw new BadRequestException('The remote resource URL is invalid.');
+    }
+    if (!isAllowedRemoteDeviceUrl(upstreamUrl,String(session.upstream_ip),Number(session.upstream_port)) || !['http:','https:'].includes(upstreamUrl.protocol)) {
+      throw new BadRequestException('Remote links may only address the selected management device on its HTTP/HTTPS ports.');
+    }
+    const upstreamPort = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
     const resourcePath=upstreamUrl.pathname+upstreamUrl.search;
+    const upstreamOrigin=upstreamUrl.origin;
     const password=openSecret({ciphertext:session.password_ciphertext,iv:session.password_iv,tag:session.password_tag});
     const cookies=JSON.parse(String(session.cookies_json||'{}')) as Record<string,string>;
     const cookieHeader=Object.entries(cookies).map(([key,value])=>key+'='+value).join('; ');
-    const allowedHeaders=['accept','accept-language','content-type','user-agent','range','if-none-match','if-modified-since'];
-    const headers:Record<string,string>={host:upstreamUrl.host,origin:base,referer:base+resourcePath,'accept-encoding':'identity'};
+
+    // Keep browser-origin and device-origin security separate. The browser only
+    // sees HyperFamily URLs; the upstream device receives its own Origin/Referer.
+    const allowedHeaders=[
+      'accept','accept-language','content-type','user-agent','range','if-none-match','if-modified-since',
+      'if-match','if-unmodified-since','x-requested-with','x-csrftoken','x-csrf-token','x-xsrf-token',
+      'x-request-verification-token','x-request-id','x-auth-token'
+    ];
+    const headers:Record<string,string>={
+      host:upstreamUrl.host,
+      origin:upstreamOrigin,
+      referer:upstreamOrigin+resourcePath,
+      'accept-encoding':'identity',
+    };
     for(const key of allowedHeaders){const value=incomingHeaders[key];if(value)headers[key]=value;}
     if(cookieHeader)headers.cookie=cookieHeader;
+
     const makeRequest=(authorization?:string)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
-      const transport=secure?https:http;
+      const isHttps=upstreamUrl.protocol==='https:';
+      const transport=isHttps?https:http;
       const requestHeaders={...headers,...(authorization?{authorization}:{})};
       const requestOptions: http.RequestOptions = {
-        hostname:session.upstream_ip,port:session.upstream_port,path:resourcePath,method:method.toUpperCase(),
-        headers:requestHeaders,timeout:25_000,
-        ...(secure?{agent:new https.Agent({rejectUnauthorized:!Boolean(session.allow_invalid_tls)})}:{}),
+        hostname:upstreamUrl.hostname,
+        port:upstreamPort,
+        path:resourcePath,
+        method:normalizedMethod,
+        headers:requestHeaders,
+        timeout:25_000,
+        ...(isHttps?{agent:new https.Agent({rejectUnauthorized:!Boolean(session.allow_invalid_tls)})}:{}),
       };
       const request=transport.request(requestOptions,(response)=>{
         const chunks:Buffer[]=[];
@@ -548,6 +586,7 @@ export class DeviceAccessService {
       if(body&&body.length)request.write(body);
       request.end();
     });
+
     let upstream=await makeRequest();
     if(upstream.status===401){
       const challengeHeader=upstream.headers['www-authenticate'];
@@ -555,35 +594,46 @@ export class DeviceAccessService {
       const digest=challenges.find(value=>/^Digest\s/i.test(value));
       const basic=challenges.find(value=>/^Basic\s/i.test(value));
       let authorization='';
-      if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\s+/i,''),session.username,password,method.toUpperCase(),resourcePath);
+      if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\s+/i,''),session.username,password,normalizedMethod,resourcePath);
       else if(basic)authorization='Basic '+Buffer.from(session.username+':'+password,'utf8').toString('base64');
       if(authorization)upstream=await makeRequest(authorization);
     }
+
     const setCookies=upstream.headers['set-cookie'];
     if(setCookies){
       const cookieRows=Array.isArray(setCookies)?setCookies:[setCookies];
-      for(const row of cookieRows){const pair=String(row).split(';',1)[0];const separator=pair.indexOf('=');if(separator>0)cookies[pair.slice(0,separator)]=pair.slice(separator+1);}
+      for(const row of cookieRows){
+        const pair=String(row).split(';',1)[0];
+        const separator=pair.indexOf('=');
+        if(separator>0)cookies[pair.slice(0,separator)]=pair.slice(separator+1);
+      }
       this.db.connection.prepare('UPDATE device_remote_sessions SET cookies_json=? WHERE id=?').run(JSON.stringify(cookies),session.id);
     }
+
     const resultHeaders:Record<string,string|string[]>={};
     const contentType=String(upstream.headers['content-type']??'application/octet-stream');
-    for(const key of ['content-type','cache-control','last-modified','etag','accept-ranges','content-range']){
+    for(const key of ['content-type','cache-control','last-modified','etag','accept-ranges','content-range','content-disposition','expires','allow']){
       const value=upstream.headers[key];if(value)resultHeaders[key]=value;
     }
     resultHeaders['cache-control']='no-store';
     resultHeaders['x-content-type-options']='nosniff';
     resultHeaders['referrer-policy']='no-referrer';
-    resultHeaders['cross-origin-resource-policy']='same-site';
+    // The iframe is sandboxed and therefore has an opaque origin. Its resources
+    // are intentionally fetched cross-origin with Origin:null and explicit CORS;
+    // CORP:same-site would reject them in Chromium before CORS is considered.
+    resultHeaders['cross-origin-resource-policy']='cross-origin';
     resultHeaders['x-frame-options']='SAMEORIGIN';
-    resultHeaders['content-security-policy']="default-src 'self' data: blob:; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'self'; frame-ancestors 'self'";
+
     const location=upstream.headers.location;
     if(location){
       const next=new URL(String(location),upstreamUrl);
-      if(next.origin===base) resultHeaders.location=this.remoteProxyUrl(next.pathname+next.search+next.hash,token);
-      else {
-        return {status:502,headers:resultHeaders,body:Buffer.from('External management host navigation was blocked. Open that host as a separately registered device.','utf8')};
+      if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port))){
+        resultHeaders.location=this.remoteProxyUrl(next.href,token);
+      } else {
+        return {status:502,headers:resultHeaders,body:Buffer.from('The management device redirected to another host or a non-approved protocol. Only links on the registered device IP can be opened in this session.','utf8')};
       }
     }
+
     let responseBody=upstream.body;
     if(contentType.toLowerCase().includes('text/html')){
       let html=responseBody.toString('utf8');
@@ -593,19 +643,63 @@ export class DeviceAccessService {
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
         try{
           const resolved=new URL(raw,upstreamUrl);
-          if(resolved.origin!==base)return value;
-          return this.remoteProxyUrl(resolved.pathname+resolved.search+resolved.hash,token);
+          if(!isAllowedRemoteDeviceUrl(resolved,String(session.upstream_ip),Number(session.upstream_port)))return value;
+          return this.remoteProxyUrl(resolved.href,token);
         }catch{return value;}
       };
       html=html.replace(/(\b(?:href|src|action|poster|data-src|data-href)\s*=\s*)(["'])(.*?)\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute(value)+quote);
       const loginConfig=JSON.stringify({
-        base,origin:base,path:upstreamUrl.pathname,username:session.username,password,domain:session.domain??'',token
+        base:upstreamOrigin,
+        path:upstreamUrl.pathname,
+        ip:String(session.upstream_ip),
+        ports:[Number(session.upstream_port),80,443],
+        username:session.username,
+        password,
+        domain:session.domain??'',
+        token,
       }).replace(/</g,'\\u003c');
-      const injected=`<script>(function(){const c=${loginConfig};const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';const route=(v)=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(u.origin!==c.origin)return v;return proxy+encodeURIComponent(u.pathname+u.search+u.hash)}catch(e){return v}};try{const f=window.fetch.bind(window);window.fetch=(input,init)=>{if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'});return f(input,{...(init||{}),credentials:'include'})};const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};window.open=(u)=>{window.location.href=route(String(u));return null}}catch(e){};let attempts=0;function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);})();</script>`;
+      const injected=`<script>(function(){
+        const c=${loginConfig};
+        const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';
+        const wsProxy='/api/v1/device-access/remote/socket?session='+encodeURIComponent(c.token)+'&path=';
+        const isAllowed=u=>u.hostname===c.ip&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)));
+        const route=v=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(!isAllowed(u)||!['http:','https:'].includes(u.protocol))return v;return proxy+encodeURIComponent(u.href)}catch(e){return v}};
+        const routeSocket=v=>{try{const u=new URL(String(v),c.base+c.path);if(!isAllowed(u))return v;u.protocol=u.protocol==='https:'||u.protocol==='wss:'?'wss:':'ws:';const p=new URL(wsProxy,location.href);p.protocol=location.protocol==='https:'?'wss:':'ws:';p.searchParams.set('path',u.href);return p.href}catch(e){return v}};
+        try{
+          const f=window.fetch.bind(window);
+          window.fetch=(input,init)=>{try{if(input instanceof Request){const routed=route(input.url);return f(routed===input.url?input:new Request(routed,input),{...(init||{}),credentials:'include'})}if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'})}catch(e){}return f(input,{...(init||{}),credentials:'include'})};
+          const xo=XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};
+          const NativeWebSocket=window.WebSocket;
+          const RoutedWebSocket=function(url,protocols){return protocols===undefined?new NativeWebSocket(routeSocket(url)):new NativeWebSocket(routeSocket(url),protocols)};
+          RoutedWebSocket.prototype=NativeWebSocket.prototype;
+          Object.setPrototypeOf(RoutedWebSocket,NativeWebSocket);
+          window.WebSocket=RoutedWebSocket;
+          const nativeOpen=window.open.bind(window);
+          window.open=(u,target,features)=>{const routed=route(String(u));if(routed!==String(u)){window.location.href=routed;return null}return nativeOpen(u,target,features)};
+          const nativeSetAttribute=Element.prototype.setAttribute;
+          Element.prototype.setAttribute=function(name,value){const key=String(name).toLowerCase();if(['href','src','action','poster','data-src','data-href'].includes(key))return nativeSetAttribute.call(this,name,route(String(value)));return nativeSetAttribute.call(this,name,value)};
+          const memoryStorage=()=>{const values=new Map();return {get length(){return values.size},key:i=>Array.from(values.keys())[i]??null,getItem:k=>values.has(String(k))?values.get(String(k)):null,setItem:(k,v)=>values.set(String(k),String(v)),removeItem:k=>values.delete(String(k)),clear:()=>values.clear()}};
+          try{Object.defineProperty(window,'localStorage',{configurable:true,value:memoryStorage()})}catch(e){}
+          try{Object.defineProperty(window,'sessionStorage',{configurable:true,value:memoryStorage()})}catch(e){}
+        }catch(e){}
+        let attempts=0;
+        function setValue(el,value){const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,value);else el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}
+        function login(){if(window.__HF_LOGIN_SUBMITTED)return;const fields=[...document.querySelectorAll('input[type="password"]')].filter(el=>el.offsetParent!==null&&!el.disabled);if(!fields.length)return;const pass=fields[0];const form=pass.closest('form');if(!form)return;const inputs=[...form.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[autocomplete="username"]')].filter(el=>el.offsetParent!==null&&!el.disabled);const user=inputs.find(el=>/user|login|account|name/i.test((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')))||inputs[0];if(!user)return;setValue(user,c.domain?c.domain+'\\\\'+c.username:c.username);setValue(pass,c.password);window.__HF_LOGIN_SUBMITTED=true;const submit=form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');try{if(form.requestSubmit)form.requestSubmit(submit||undefined);else if(submit)submit.click();else form.submit()}catch(e){window.__HF_LOGIN_SUBMITTED=false}}
+        const observer=new MutationObserver(login);observer.observe(document.documentElement,{childList:true,subtree:true});let ticks=0;const timer=setInterval(()=>{login();ticks++;if(window.__HF_LOGIN_SUBMITTED||ticks>20){clearInterval(timer);observer.disconnect()}},500);document.addEventListener('DOMContentLoaded',login);
+      })();</script>`;
       if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+injected);else html=injected+html;
       responseBody=Buffer.from(html,'utf8');
     } else if(contentType.toLowerCase().includes('text/css')){
-      const css=responseBody.toString('utf8').replace(/url\((['"]?)(.*?)\1\)/gi,(_all,quote,value)=>{const u=new URL(String(value),upstreamUrl);return 'url('+quote+(String(value).startsWith('data:')?value:this.remoteProxyUrl(u.pathname+u.search,token))+quote+')'});
+      const css=responseBody.toString('utf8').replace(/url\((['"]?)(.*?)\1\)/gi,(_all,quote,value)=>{
+        try{
+          if(String(value).trim().startsWith('data:'))return 'url('+quote+value+quote+')';
+          const u=new URL(String(value),upstreamUrl);
+          return isAllowedRemoteDeviceUrl(u,String(session.upstream_ip),Number(session.upstream_port))
+            ? 'url('+quote+this.remoteProxyUrl(u.href,token)+quote+')'
+            : 'url('+quote+value+quote+')';
+        }catch{return 'url('+quote+value+quote+')'}
+      });
       responseBody=Buffer.from(css,'utf8');
     }
     resultHeaders['content-length']=String(responseBody.length);
