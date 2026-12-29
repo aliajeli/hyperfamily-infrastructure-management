@@ -121,10 +121,7 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
         socket.destroy();
         return;
       }
-      if (url.pathname !== '/api/v1/terminal/socket') {
-        socket.destroy();
-        return;
-      }
+      if (url.pathname !== '/api/v1/terminal/socket') return;
 
       const forwardsTls = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https';
       const expectedOrigin = `${forwardsTls ? 'https' : 'http'}://${request.headers.host ?? ''}`;

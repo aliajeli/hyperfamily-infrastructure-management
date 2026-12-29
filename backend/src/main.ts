@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { HostPolicyError, resolveListenHost } from './common/host-policy';
 import { SwitchManagerModule } from './switch-manager/switch-manager.module';
+import { DeviceAccessModule } from './device-access/device-access.module';
 import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
 
@@ -39,6 +40,7 @@ export async function startBackend(): Promise<NestExpressApplication> {
   // The terminal websocket shares the HTTP server and validates the session cookie
   // and Origin during the upgrade, before any terminal state is reachable.
   app.get(SwitchManagerModule).attach(app);
+  app.get(DeviceAccessModule).attach(app);
   return app;
 }
 

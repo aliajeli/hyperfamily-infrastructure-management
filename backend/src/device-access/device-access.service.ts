@@ -1,22 +1,15 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { createCipheriv, createHash, createHmac, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import { isIPv4 } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from '../cameras/camera-crypto';
+import { RdpGatewayService } from './rdp-gateway.service';
 
 type Input = Record<string, unknown>;
-
-export function encryptGuacamoleJsonPayload(payload: Record<string, unknown>, secretHex: string) {
-  if (!/^[0-9a-f]{32}$/i.test(secretHex)) throw new BadRequestException('Guacamole JSON secret must be exactly 32 hexadecimal characters.');
-  const key = Buffer.from(secretHex, 'hex');
-  const json = Buffer.from(JSON.stringify(payload), 'utf8');
-  const signature = createHmac('sha256', key).update(json).digest();
-  const cipher = createCipheriv('aes-128-cbc', key, Buffer.alloc(16, 0));
-  return Buffer.concat([cipher.update(Buffer.concat([signature, json])), cipher.final()]).toString('base64');
-}
 
 export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
   const scheme = secure ? 'https' : 'http';
@@ -26,7 +19,7 @@ export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
 
 @Injectable()
 export class DeviceAccessService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService, private readonly rdpGateway: RdpGatewayService) {}
 
   private audit(actor: string, action: string, id: string, details: Record<string, unknown> = {}) {
     this.db.connection
@@ -619,84 +612,7 @@ export class DeviceAccessService {
     return {status:upstream.status,headers:resultHeaders,body:responseBody};
   }
 
-  private guacamoleSettingsRow() {
-    return this.db.connection.prepare(
-      'SELECT base_url,secret_ciphertext,secret_iv,secret_tag FROM guacamole_settings WHERE id=1'
-    ).get() as { base_url:string; secret_ciphertext:string; secret_iv:string; secret_tag:string } | undefined;
-  }
-
-  private normalizeGuacamoleBaseUrl(value: unknown) {
-    const raw = this.req(value, 'baseUrl', 2048);
-    let parsed: URL;
-    try { parsed = new URL(raw); }
-    catch { throw new BadRequestException('Guacamole URL must be a valid absolute URL.'); }
-    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
-      throw new BadRequestException('Guacamole URL must use HTTP or HTTPS and must not contain credentials, query parameters or a fragment.');
-    }
-    const localHttp = parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-    if (parsed.protocol !== 'https:' && !localHttp) {
-      throw new BadRequestException('Use HTTPS for the Guacamole server. Plain HTTP is permitted only for a local loopback test instance.');
-    }
-    return (parsed.origin + parsed.pathname).replace(/\/+$/, '');
-  }
-
-  guacamoleSettings() {
-    const row = this.guacamoleSettingsRow();
-    const secretConfigured = Boolean(row?.secret_ciphertext);
-    return { configured: Boolean(row?.base_url && secretConfigured), baseUrl: row?.base_url ?? '', secretConfigured };
-  }
-
-  saveGuacamoleSettings(input: Input, actor: string) {
-    const baseUrl = this.normalizeGuacamoleBaseUrl(input.baseUrl);
-    const current = this.guacamoleSettingsRow();
-    const suppliedSecret = typeof input.sharedSecret === 'string' ? input.sharedSecret.trim() : '';
-    let sealed = current
-      ? { ciphertext:current.secret_ciphertext, iv:current.secret_iv, tag:current.secret_tag }
-      : { ciphertext:'', iv:'', tag:'' };
-    if (suppliedSecret) {
-      if (!/^[0-9a-f]{32}$/i.test(suppliedSecret)) {
-        throw new BadRequestException('Guacamole shared secret must be exactly 32 hexadecimal characters (128-bit key).');
-      }
-      sealed = sealSecret(suppliedSecret.toLowerCase());
-    } else if (!sealed.ciphertext) {
-      throw new BadRequestException('Enter the 32-character JSON authentication secret from Guacamole.');
-    }
-    this.db.connection.prepare(`
-      INSERT INTO guacamole_settings(id,base_url,secret_ciphertext,secret_iv,secret_tag)
-      VALUES(1,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET base_url=excluded.base_url,
-        secret_ciphertext=excluded.secret_ciphertext,secret_iv=excluded.secret_iv,secret_tag=excluded.secret_tag,
-        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-    `).run(baseUrl,sealed.ciphertext,sealed.iv,sealed.tag);
-    this.audit(actor,'guacamole.settings_updated','1',{baseUrl,secretChanged:Boolean(suppliedSecret)});
-    return this.guacamoleSettings();
-  }
-
-  async guacamoleClientScript() {
-    const row = this.guacamoleSettingsRow();
-    if (!row?.base_url || !row.secret_ciphertext) {
-      throw new BadRequestException('Configure the Guacamole server before loading its browser client.');
-    }
-    const assetUrl = new URL('guacamole-common-js/all.min.js', row.base_url.replace(/\/+$/, '') + '/');
-    let response: Response;
-    try {
-      response = await fetch(assetUrl, { method:'GET', redirect:'error', signal:AbortSignal.timeout(15000) });
-    } catch {
-      throw new BadRequestException('The Guacamole JavaScript client could not be reached. Check the Guacamole URL and reverse-proxy path.');
-    }
-    if (!response.ok) throw new BadRequestException('Guacamole did not provide its JavaScript client (HTTP ' + response.status + ').');
-    const script = await response.text();
-    if (script.length < 1000 || script.length > 8 * 1024 * 1024) {
-      throw new BadRequestException('The Guacamole JavaScript client response is empty or exceeds the supported size.');
-    }
-    return script;
-  }
-
-  async startGuacamoleRdpSession(deviceId: string, actor: string) {
-    const config = this.guacamoleSettingsRow();
-    if (!config?.base_url || !config.secret_ciphertext) {
-      throw new BadRequestException('Guacamole is not configured. Open Configure Guacamole in Remote Desktop first.');
-    }
+  startRdpSession(deviceId: string, actor: string) {
     if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 128) {
       throw new BadRequestException('A valid device ID is required.');
     }
@@ -712,57 +628,39 @@ export class DeviceAccessService {
     `).get(deviceId) as any;
     if (!device) throw new NotFoundException('Device not found.');
     if (!['checkout','client','server'].includes(device.device_type)) {
-      throw new BadRequestException('Guacamole RDP is available only for Checkout, Client and Server devices.');
+      throw new BadRequestException('Browser RDP is available only for Checkout, Client and Server devices.');
     }
     const ip = String(device.management_ip ?? '').trim();
-    const parts = ip.split('.');
-    if (parts.length !== 4 || !parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) {
-      throw new BadRequestException('The device must have a valid IPv4 management address for RDP.');
-    }
+    if (!isIPv4(ip)) throw new BadRequestException('The device must have a valid IPv4 management address for RDP.');
     const port = Number(device.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestException('The RDP port is invalid.');
     if (!device.credential_id || !device.password_ciphertext) {
       throw new BadRequestException('Assign a Windows credential to this device in Credential Manager before connecting.');
     }
+    const username = String(device.username ?? '').trim();
+    if (!username) throw new BadRequestException('The assigned Windows credential must contain a username.');
     const password = openSecret({ciphertext:device.password_ciphertext,iv:device.password_iv,tag:device.password_tag});
     if (!password) throw new BadRequestException('The assigned Windows credential has no password stored.');
-    const sharedSecret = openSecret({ciphertext:config.secret_ciphertext,iv:config.secret_iv,tag:config.secret_tag});
-    const connectionId = 'HF-RDP-' + randomBytes(10).toString('hex');
-    const expires = Date.now() + 2 * 60 * 1000;
-    const connection: Record<string,string> = {
-      hostname: ip, port: String(port), username: String(device.username ?? ''), password,
-      'ignore-cert': 'true', security: 'any', 'color-depth': '24', 'resize-method': 'display-update',
-    };
-    if (device.domain) connection.domain = String(device.domain);
-    const json = { username: actor || 'hyperfamily-operator', expires, connections: { [connectionId]: { protocol:'rdp', parameters:connection } } };
-    const data = encryptGuacamoleJsonPayload(json,sharedSecret);
-    const tokenUrl = new URL('api/tokens', config.base_url.replace(/\/+$/, '') + '/');
-    let tokenResponse: Response;
+
+    let ticket: {authToken:string;expiresAt:string};
     try {
-      tokenResponse = await fetch(tokenUrl, {
-        method:'POST', redirect:'error', signal:AbortSignal.timeout(15000),
-        headers:{'content-type':'application/x-www-form-urlencoded','accept':'application/json'},
-        body:new URLSearchParams({data}),
-      });
-    } catch {
-      throw new BadRequestException('The Guacamole authentication endpoint could not be reached. Check the server URL, TLS certificate and JSON authentication extension.');
+      ticket = this.rdpGateway.createTicket({userId:actor,deviceId,host:ip,port});
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'An RDP session ticket could not be created.');
     }
-    if (!tokenResponse.ok) {
-      throw new BadRequestException('Guacamole rejected the temporary RDP connection (HTTP ' + tokenResponse.status + '). Check JSON authentication configuration and the shared key.');
-    }
-    let token: {authToken?:unknown;dataSource?:unknown};
-    try { token = await tokenResponse.json() as {authToken?:unknown;dataSource?:unknown}; }
-    catch { throw new BadRequestException('Guacamole returned an invalid authentication response.'); }
-    if (typeof token.authToken !== 'string' || !token.authToken) {
-      throw new BadRequestException('Guacamole authentication response did not contain an access token.');
-    }
-    const tunnelUrl = new URL('websocket-tunnel', config.base_url.replace(/\/+$/, '') + '/');
-    tunnelUrl.protocol = tunnelUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-    this.audit(actor,'guacamole.rdp_session_started',deviceId,{ip,port,connectionId});
+    this.audit(actor,'rdp.session_ticket_issued',deviceId,{ip,port,expiresAt:ticket.expiresAt});
+    // Browser WASM performs CredSSP/NLA, so it needs the account material in memory.
+    // It is returned only in this no-store response and never enters a URL, audit record or local storage.
     return {
-      deviceName:String(device.name), authToken:token.authToken,
-      dataSource:typeof token.dataSource === 'string' && token.dataSource ? token.dataSource : 'json',
-      connectionId, tunnelUrl:tunnelUrl.toString(), expiresAt:new Date(expires).toISOString(),
+      deviceName:String(device.name),
+      host:ip,
+      port,
+      username,
+      domain:String(device.domain ?? ''),
+      password,
+      authToken:ticket.authToken,
+      proxyPath:'/api/v1/device-access/rdp/socket',
+      expiresAt:ticket.expiresAt,
     };
   }
 

@@ -13,9 +13,11 @@ process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', '
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
 const { DeviceAccessService, remoteDeviceOrigin } = require('../backend-dist/device-access/device-access.service.js');
+const { RdpGatewayService } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
 let service;
+let rdpGateway;
 const actor = '00000000-0000-4000-8000-000000000101';
 const branchId = '33333333-3333-4333-8333-333333333333';
 const launcherRoot = path.join(directory, 'launcher');
@@ -58,7 +60,8 @@ function verifyLaunchUri(uri) {
 test.before(() => {
   db = new DatabaseService();
   db.onModuleInit();
-  service = new DeviceAccessService(db);
+  rdpGateway = new RdpGatewayService({});
+  service = new DeviceAccessService(db, rdpGateway);
   db.connection.prepare('INSERT INTO app_users(id,username,password_hash) VALUES(?,?,?)')
     .run(actor, 'device-access-test', 'unused');
   db.connection.prepare('INSERT INTO branches(id,name) VALUES(?,?)')
@@ -302,84 +305,29 @@ test('in-app remote session proxies NVR requests through the configured device a
   }
 });
 
-test('Guacamole JSON auth creates a one-connection RDP token without returning the Windows password', async () => {
-  const secret = '0123456789abcdef0123456789abcdef';
-  const password = 'Guac!Windows Secret 789';
+test('internal RDP sessions use Credential Manager and issue a one-time device-bound websocket ticket', () => {
+  const password = 'Internal!Windows Secret 789';
   const credential = service.createCredential({
-    name: 'Guacamole RDP test', username: 'desktop-admin', password, domain: 'GIG'
+    name: 'Internal RDP test', username: 'desktop-admin', password, domain: 'GIG'
   }, actor);
   service.saveDevice('client-device-access', 3390, credential.id, false, actor);
 
-  let issuedJson;
-  let requestError;
-  const scriptBody = 'window.Guacamole = window.Guacamole || {};\n' + ' '.repeat(1200);
-  const server = http.createServer(async (request, response) => {
-    try {
-      if (request.method === 'POST' && request.url === '/guacamole/api/tokens') {
-        let body = '';
-        for await (const chunk of request) body += chunk.toString('utf8');
-        const encrypted = new URLSearchParams(body).get('data');
-        assert.ok(encrypted);
-        const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from(secret, 'hex'), Buffer.alloc(16, 0));
-        const signedJson = Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64')), decipher.final()]);
-        const signature = signedJson.subarray(0, 32);
-        const jsonBytes = signedJson.subarray(32);
-        const expected = crypto.createHmac('sha256', Buffer.from(secret, 'hex')).update(jsonBytes).digest();
-        assert.deepEqual(signature, expected);
-        issuedJson = JSON.parse(jsonBytes.toString('utf8'));
-        response.writeHead(200, {'content-type':'application/json'});
-        response.end(JSON.stringify({authToken:'guac-test-auth-token',dataSource:'json'}));
-        return;
-      }
-      if (request.method === 'GET' && request.url === '/guacamole/guacamole-common-js/all.min.js') {
-        response.writeHead(200, {'content-type':'application/javascript'});
-        response.end(scriptBody);
-        return;
-      }
-      response.writeHead(404);
-      response.end();
-    } catch (error) {
-      requestError = error;
-      response.writeHead(500);
-      response.end();
-    }
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  try {
-    const port = server.address().port;
-    const baseUrl = 'http://127.0.0.1:' + port + '/guacamole';
-    assert.deepEqual(service.saveGuacamoleSettings({baseUrl,sharedSecret:secret},actor), {
-      configured:true,baseUrl,secretConfigured:true
-    });
-    const session = await service.startGuacamoleRdpSession('client-device-access',actor);
-    if (requestError) throw requestError;
-    assert.equal(session.deviceName, 'Test Client');
-    assert.equal(session.authToken, 'guac-test-auth-token');
-    assert.equal(session.dataSource, 'json');
-    assert.equal(session.connectionId.startsWith('HF-RDP-'), true);
-    assert.equal(session.tunnelUrl, 'ws://127.0.0.1:' + port + '/guacamole/websocket-tunnel');
-    assert.equal(JSON.stringify(session).includes(password), false);
-    assert.equal(issuedJson.username, actor);
-    assert.ok(issuedJson.expires > Date.now());
-    const connection = issuedJson.connections[session.connectionId];
-    assert.equal(connection.protocol, 'rdp');
-    assert.equal(connection.parameters.hostname, '172.18.168.20');
-    assert.equal(connection.parameters.port, '3390');
-    assert.equal(connection.parameters.username, 'desktop-admin');
-    assert.equal(connection.parameters.domain, 'GIG');
-    assert.equal(connection.parameters.password, password);
+  const session = service.startRdpSession('client-device-access', actor);
+  assert.equal(session.deviceName, 'Test Client');
+  assert.equal(session.host, '172.18.168.20');
+  assert.equal(session.port, 3390);
+  assert.equal(session.username, 'desktop-admin');
+  assert.equal(session.domain, 'GIG');
+  assert.equal(session.password, password);
+  assert.equal(session.proxyPath, '/api/v1/device-access/rdp/socket');
+  assert.ok(session.authToken);
+  assert.ok(Date.parse(session.expiresAt) > Date.now());
 
-    const script = await service.guacamoleClientScript();
-    assert.equal(script, scriptBody);
-    assert.equal(service.guacamoleSettings().secretConfigured, true);
-    assert.throws(() => service.saveGuacamoleSettings({baseUrl:'http://192.168.1.10/guacamole'},actor), /Use HTTPS/i);
-    assert.throws(() => service.saveGuacamoleSettings({baseUrl,sharedSecret:'not-a-128-bit-hex-key'},actor), /32 hexadecimal characters/i);
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-  }
+  const ticket = rdpGateway.consumeTicket(session.authToken, actor, session.host, session.port);
+  assert.equal(ticket.deviceId, 'client-device-access');
+  assert.throws(() => rdpGateway.consumeTicket(session.authToken, actor, session.host, session.port), /invalid or expired/i);
+  assert.equal(db.connection.prepare("SELECT action FROM audit_events WHERE action='rdp.session_ticket_issued' ORDER BY rowid DESC LIMIT 1").get().action, 'rdp.session_ticket_issued');
+  assert.equal(db.connection.prepare('SELECT password_ciphertext FROM access_credentials WHERE id=?').get(credential.id).password_ciphertext.includes(password), false);
 });
 
 test('Winbox is restricted to routers and access points', () => {
