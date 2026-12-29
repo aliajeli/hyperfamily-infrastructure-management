@@ -100,7 +100,7 @@ function IronRdpDisplay({ session, onCredentialsConsumed }: { session: RdpConnec
         setConnectionState('Connected · ' + desktop.width + ' × ' + desktop.height);
         onCredentialsConsumed();
 
-        const sendInput = (event: unknown) => {
+        const sendInput = (event: import('ironrdp-wasm').DeviceEvent) => {
           if (!activeSession) return;
           const transaction = new wasm.InputTransaction();
           transaction.addEvent(event);
