@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBroadcast, IconDeviceDesktop, IconKey, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX, IconSettings } from '@tabler/icons-react';
+import { IconBroadcast, IconDeviceDesktop, IconKey, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type GuacamoleSettings, type GuacamoleRdpSession } from '@/lib/api';
+import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RdpConnectionSession } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { PageActions, PageTabs } from '@/components/layout/page-frame';
 
@@ -18,137 +18,195 @@ type RemoteTab = {
   error: string;
   notice: string;
   allowInvalidTls: boolean;
-  rdpSession?: GuacamoleRdpSession;
+  rdpSession?: RdpConnectionSession;
 };
 type TargetGroup = { branchName: string; rows: DeviceAccessRecord[] };
 
-type GuacClient = {
-  getDisplay: () => { getElement: () => HTMLElement };
-  connect: (data?: string) => void;
-  disconnect: () => void;
-  sendSize: (width: number, height: number) => void;
-  sendMouseState: (state: unknown, applyDisplayScale?: boolean) => void;
-  sendKeyEvent: (pressed: boolean, keysym: number) => void;
-  onstatechange?: (state: number) => void;
-  onerror?: (status: unknown) => void;
+const RDP_SCANCODES: Record<string, number> = {
+  Escape:0x01,Digit1:0x02,Digit2:0x03,Digit3:0x04,Digit4:0x05,Digit5:0x06,Digit6:0x07,Digit7:0x08,Digit8:0x09,Digit9:0x0a,Digit0:0x0b,Minus:0x0c,Equal:0x0d,Backspace:0x0e,Tab:0x0f,
+  KeyQ:0x10,KeyW:0x11,KeyE:0x12,KeyR:0x13,KeyT:0x14,KeyY:0x15,KeyU:0x16,KeyI:0x17,KeyO:0x18,KeyP:0x19,BracketLeft:0x1a,BracketRight:0x1b,Enter:0x1c,ControlLeft:0x1d,
+  KeyA:0x1e,KeyS:0x1f,KeyD:0x20,KeyF:0x21,KeyG:0x22,KeyH:0x23,KeyJ:0x24,KeyK:0x25,KeyL:0x26,Semicolon:0x27,Quote:0x28,Backquote:0x29,ShiftLeft:0x2a,Backslash:0x2b,
+  KeyZ:0x2c,KeyX:0x2d,KeyC:0x2e,KeyV:0x2f,KeyB:0x30,KeyN:0x31,KeyM:0x32,Comma:0x33,Period:0x34,Slash:0x35,ShiftRight:0x36,NumpadMultiply:0x37,AltLeft:0x38,Space:0x39,CapsLock:0x3a,
+  F1:0x3b,F2:0x3c,F3:0x3d,F4:0x3e,F5:0x3f,F6:0x40,F7:0x41,F8:0x42,F9:0x43,F10:0x44,NumLock:0x45,ScrollLock:0x46,
+  Numpad7:0x47,Numpad8:0x48,Numpad9:0x49,NumpadSubtract:0x4a,Numpad4:0x4b,Numpad5:0x4c,Numpad6:0x4d,NumpadAdd:0x4e,Numpad1:0x4f,Numpad2:0x50,Numpad3:0x51,Numpad0:0x52,NumpadDecimal:0x53,F11:0x57,F12:0x58,
+  NumpadEnter:0xe01c,ControlRight:0xe01d,NumpadDivide:0xe035,PrintScreen:0xe037,AltRight:0xe038,Home:0xe047,ArrowUp:0xe048,PageUp:0xe049,ArrowLeft:0xe04b,ArrowRight:0xe04d,End:0xe04f,ArrowDown:0xe050,PageDown:0xe051,Insert:0xe052,Delete:0xe053,MetaLeft:0xe05b,MetaRight:0xe05c,ContextMenu:0xe05d,Pause:0xe11d45,
 };
-type GuacLibrary = {
-  Client: (new (tunnel: unknown) => GuacClient) & { State?: { CONNECTED?: number } };
-  WebSocketTunnel: new (url: string) => unknown;
-  Mouse: new (element: HTMLElement) => { onEach?: (events: string[], callback: (event: { state: unknown }) => void) => void };
-  Keyboard: new (element: HTMLElement) => { onkeydown?: (keysym: number) => void; onkeyup?: (keysym: number) => void };
-};
-declare global {
-  interface Window { Guacamole?: GuacLibrary }
-}
 
-let guacamoleScriptPromise: Promise<GuacLibrary> | null = null;
-function loadGuacamoleLibrary(): Promise<GuacLibrary> {
-  if (window.Guacamole) return Promise.resolve(window.Guacamole);
-  if (!guacamoleScriptPromise) {
-    guacamoleScriptPromise = new Promise((resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>('script[data-hyperfamily-guacamole]');
-      const script = existing ?? document.createElement('script');
-      script.dataset.hyperfamilyGuacamole = 'true';
-      script.src = '/api/v1/device-access/guacamole/client.js';
-      script.async = true;
-      script.onload = () => window.Guacamole ? resolve(window.Guacamole) : reject(new Error('Guacamole client library did not initialize.'));
-      script.onerror = () => {
-        script.remove();
-        guacamoleScriptPromise = null;
-        reject(new Error('Unable to load the Guacamole browser client. Check the configured Guacamole server.'));
-      };
-      if (!existing) document.head.appendChild(script);
+let ironRdpPromise: Promise<typeof import('ironrdp-wasm')> | null = null;
+function loadIronRdp(): Promise<typeof import('ironrdp-wasm')> {
+  if (!ironRdpPromise) {
+    ironRdpPromise = import('ironrdp-wasm').then(async runtime => {
+      await runtime.default();
+      runtime.setup('info');
+      return runtime;
+    }).catch(error => {
+      ironRdpPromise = null;
+      throw error;
     });
   }
-  return guacamoleScriptPromise;
+  return ironRdpPromise;
 }
 
-function GuacamoleRdpDisplay({ session }: { session: GuacamoleRdpSession }) {
-  const displayRef = useRef<HTMLDivElement | null>(null);
-  const [connectionState, setConnectionState] = useState('Starting Guacamole client…');
+/** Browser RDP desktop backed by the in-process HyperFamily RDCleanPath gateway. */
+function IronRdpDisplay({ session, onCredentialsConsumed }: { session: RdpConnectionSession; onCredentialsConsumed: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const [connectionState, setConnectionState] = useState('Loading IronRDP WebAssembly…');
   const [failure, setFailure] = useState('');
 
   useEffect(() => {
     let disposed = false;
-    let client: GuacClient | null = null;
-    let connected = false;
-    let resizeObserver: ResizeObserver | null = null;
+    let activeSession: import('ironrdp-wasm').Session | null = null;
+    let password = '';
+    let removeInputHandlers = () => {};
 
-    void loadGuacamoleLibrary().then(Guacamole => {
-      if (disposed || !displayRef.current) return;
-      const tunnel = new Guacamole.WebSocketTunnel(session.tunnelUrl);
-      client = new Guacamole.Client(tunnel);
-      const display = client.getDisplay().getElement();
-      display.style.width = '100%';
-      display.style.height = '100%';
-      display.style.minHeight = '560px';
-      display.tabIndex = 0;
-      displayRef.current.replaceChildren(display);
+    const start = async () => {
+      try {
+        const wasm = await loadIronRdp();
+        if (disposed || !canvasRef.current) return;
+        const canvas = canvasRef.current;
+        const config = sessionRef.current;
+        setConnectionState('Preparing secure RDP session…');
 
-      const mouse = new Guacamole.Mouse(display);
-      mouse.onEach?.(['mousedown', 'mouseup', 'mousemove'], event => client?.sendMouseState(event.state, true));
-      const keyboard = new Guacamole.Keyboard(display);
-      keyboard.onkeydown = keysym => client?.sendKeyEvent(true, keysym);
-      keyboard.onkeyup = keysym => client?.sendKeyEvent(false, keysym);
+        const proxyUrl = new URL(config.proxyPath, window.location.origin);
+        proxyUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const destination = config.host + ':' + config.port;
+        const builder = new wasm.SessionBuilder();
+        builder.username(config.domain ? config.domain + '\\' + config.username : config.username);
+        password = config.password;
+        builder.password(password);
+        password = '';
+        builder.destination(destination);
+        builder.proxyAddress(proxyUrl.toString());
+        builder.authToken(config.authToken);
+        builder.desktopSize(new wasm.DesktopSize(1280, 720));
+        builder.renderCanvas(canvas);
+        builder.extension(new wasm.Extension('enable_credssp', true));
+        builder.setCursorStyleCallbackContext(canvas);
+        builder.setCursorStyleCallback((style: string) => { canvas.style.cursor = style || 'default'; });
 
-      client.onstatechange = state => {
-        if (disposed || !client) return;
-        connected = state === (Guacamole.Client.State?.CONNECTED ?? 3);
-        setConnectionState(connected ? 'Connected' : state === 0 || state === 1 ? 'Connecting…' : 'Session state ' + state);
-      };
-      client.onerror = status => {
-        if (disposed) return;
-        const message = status && typeof status === 'object' && 'message' in status
-          ? String((status as {message: unknown}).message)
-          : 'Guacamole could not establish the RDP connection.';
-        setFailure(message);
-        setConnectionState('Connection error');
-      };
+        setConnectionState('Connecting to ' + destination + '…');
+        const connectedSession = await builder.connect();
+        if (disposed) {
+          connectedSession.shutdown();
+          return;
+        }
+        activeSession = connectedSession;
+        const desktop = connectedSession.desktopSize();
+        canvas.width = desktop.width;
+        canvas.height = desktop.height;
+        canvas.focus();
+        setConnectionState('Connected · ' + desktop.width + ' × ' + desktop.height);
+        onCredentialsConsumed();
 
-      resizeObserver = new ResizeObserver(entries => {
-        const rect = entries[0]?.contentRect;
-        if (!rect || rect.width < 160 || rect.height < 160 || !connected || !client) return;
-        client.sendSize(Math.max(800, Math.floor(rect.width)), Math.max(560, Math.floor(rect.height)));
-      });
-      resizeObserver.observe(displayRef.current);
+        const sendInput = (event: unknown) => {
+          if (!activeSession) return;
+          const transaction = new wasm.InputTransaction();
+          transaction.addEvent(event);
+          activeSession.applyInputs(transaction);
+        };
+        const keyDown = (event: KeyboardEvent) => {
+          const code = RDP_SCANCODES[event.code];
+          if (code === undefined) return;
+          event.preventDefault();
+          event.stopPropagation();
+          sendInput(wasm.DeviceEvent.keyPressed(code));
+        };
+        const keyUp = (event: KeyboardEvent) => {
+          const code = RDP_SCANCODES[event.code];
+          if (code === undefined) return;
+          event.preventDefault();
+          event.stopPropagation();
+          sendInput(wasm.DeviceEvent.keyReleased(code));
+        };
+        const mouseMove = (event: MouseEvent) => {
+          const rect = canvas.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const x = Math.max(0, Math.min(canvas.width - 1, Math.round((event.clientX - rect.left) * canvas.width / rect.width)));
+          const y = Math.max(0, Math.min(canvas.height - 1, Math.round((event.clientY - rect.top) * canvas.height / rect.height)));
+          sendInput(wasm.DeviceEvent.mouseMove(x, y));
+        };
+        const mouseDown = (event: MouseEvent) => {
+          event.preventDefault();
+          canvas.focus();
+          sendInput(wasm.DeviceEvent.mouseButtonPressed(event.button));
+        };
+        const mouseUp = (event: MouseEvent) => {
+          event.preventDefault();
+          sendInput(wasm.DeviceEvent.mouseButtonReleased(event.button));
+        };
+        const wheel = (event: WheelEvent) => {
+          event.preventDefault();
+          if (event.deltaY !== 0) sendInput(wasm.DeviceEvent.wheelRotations(true, event.deltaY > 0 ? -1 : 1, 1));
+          if (event.deltaX !== 0) sendInput(wasm.DeviceEvent.wheelRotations(false, event.deltaX > 0 ? -1 : 1, 1));
+        };
+        const contextMenu = (event: MouseEvent) => event.preventDefault();
+        canvas.addEventListener('keydown', keyDown);
+        canvas.addEventListener('keyup', keyUp);
+        canvas.addEventListener('mousemove', mouseMove);
+        canvas.addEventListener('mousedown', mouseDown);
+        canvas.addEventListener('mouseup', mouseUp);
+        canvas.addEventListener('wheel', wheel, { passive: false });
+        canvas.addEventListener('contextmenu', contextMenu);
+        removeInputHandlers = () => {
+          canvas.removeEventListener('keydown', keyDown);
+          canvas.removeEventListener('keyup', keyUp);
+          canvas.removeEventListener('mousemove', mouseMove);
+          canvas.removeEventListener('mousedown', mouseDown);
+          canvas.removeEventListener('mouseup', mouseUp);
+          canvas.removeEventListener('wheel', wheel);
+          canvas.removeEventListener('contextmenu', contextMenu);
+        };
 
-      const query = new URLSearchParams({
-        GUAC_DATA_SOURCE: session.dataSource,
-        GUAC_ID: session.connectionId,
-        GUAC_TYPE: 'rdp',
-        GUAC_WIDTH: String(Math.max(1024, Math.floor(displayRef.current.clientWidth))),
-        GUAC_HEIGHT: '700',
-        GUAC_DPI: '96',
-        GUAC_TOKEN: session.authToken,
-      });
-      client.connect(query.toString());
-    }).catch(cause => {
-      if (disposed) return;
-      setFailure(cause instanceof Error ? cause.message : 'Guacamole client could not be loaded.');
-      setConnectionState('Client unavailable');
-    });
+        void connectedSession.run().then(info => {
+          if (!disposed) setConnectionState('Disconnected · ' + info.reason());
+        }).catch(error => {
+          if (!disposed) {
+            setFailure(error instanceof Error ? error.message : 'The RDP session ended unexpectedly.');
+            setConnectionState('Connection error');
+          }
+        });
+      } catch (error) {
+        if (!disposed) {
+          setFailure(error instanceof Error ? error.message : 'IronRDP could not establish the connection.');
+          setConnectionState('Connection failed');
+        }
+      } finally {
+        password = '';
+      }
+    };
+    void start();
 
     return () => {
       disposed = true;
-      resizeObserver?.disconnect();
-      client?.disconnect();
-      if (displayRef.current) displayRef.current.replaceChildren();
+      password = '';
+      removeInputHandlers();
+      activeSession?.shutdown();
+      activeSession = null;
     };
-  }, [session.authToken, session.connectionId, session.dataSource, session.tunnelUrl]);
+    // Password is intentionally excluded: the parent clears it after the WASM
+    // session is established. Changing that value must not reconnect the tab.
+  }, [session.authToken, session.host, session.port, session.proxyPath]);
 
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-[#111827]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/60 px-3 py-2">
         <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-          <span className={'size-2 rounded-full ' + (connectionState === 'Connected' ? 'bg-success' : failure ? 'bg-error' : 'bg-warning')} />
+          <span className={'size-2 rounded-full ' + (connectionState.startsWith('Connected') ? 'bg-success' : failure ? 'bg-error' : 'bg-warning')} />
           <span>{connectionState}</span>
-          <span>· Guacamole RDP</span>
+          <span>· IronRDP WebAssembly</span>
         </div>
-        <span className="text-[10px] text-muted-foreground">Temporary access token · expires {new Date(session.expiresAt).toLocaleTimeString()}</span>
+        <span className="text-[10px] text-muted-foreground">One-time access ticket · expires {new Date(session.expiresAt).toLocaleTimeString()}</span>
       </div>
       {failure && <div role="alert" className="border-b border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{failure}</div>}
-      <div ref={displayRef} className="min-h-[560px] w-full overflow-auto bg-[#111827]" aria-label="Remote Windows desktop" />
+      <div className="bg-[#111827] p-2">
+        <canvas ref={canvasRef} tabIndex={0} aria-label="Remote Windows desktop" className="block h-auto min-h-[420px] w-full outline-none" />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-secondary/20 px-3 py-2">
+        <p className="text-[10px] text-muted-foreground">Click the desktop to send keyboard and mouse input.</p>
+        <Button size="sm" variant="outline" onClick={() => { const canvas = canvasRef.current; if (canvas?.requestFullscreen) void canvas.requestFullscreen(); }}>Fullscreen</Button>
+      </div>
     </div>
   );
 }
@@ -162,11 +220,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const { navigate } = useConsole();
   const [rows, setRows] = useState<DeviceAccessRecord[]>([]);
   const [settings, setSettings] = useState({ launcherReady: false, teamviewerConfigured: false });
-  const [guacamoleSettings, setGuacamoleSettings] = useState<GuacamoleSettings>({configured:false,baseUrl:'',secretConfigured:false});
-  const [guacSettingsOpen, setGuacSettingsOpen] = useState(false);
-  const [guacDraft, setGuacDraft] = useState({baseUrl:'',sharedSecret:''});
-  const [guacSaving, setGuacSaving] = useState(false);
-  const [guacError, setGuacError] = useState('');
   const [tabs, setTabs] = useState<RemoteTab[]>([]);
   const [activeKey, setActiveKey] = useState('workspace');
   const [loading, setLoading] = useState(true);
@@ -177,11 +230,9 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [deviceRows, accessSettings, guacSettings] = await Promise.all([api.deviceAccess.devices(), api.deviceAccess.settings(), api.deviceAccess.guacamoleSettings()]);
+      const [deviceRows, accessSettings] = await Promise.all([api.deviceAccess.devices(), api.deviceAccess.settings()]);
       setRows(deviceRows);
       setSettings({ launcherReady: accessSettings.launcherReady, teamviewerConfigured: accessSettings.teamviewerConfigured });
-      setGuacamoleSettings(guacSettings);
-      setGuacDraft(current => ({...current,baseUrl:guacSettings.baseUrl || current.baseUrl}));
       setError('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Remote access targets could not be loaded.');
@@ -286,36 +337,16 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       updateTab(tab.key, { error: !tab.row.management_ip ? 'Add a management IP in Devices first.' : 'Assign a Windows credential in Credential Manager first.' });
       return;
     }
-    if (!guacamoleSettings.configured) {
-      setGuacSettingsOpen(true);
-      updateTab(tab.key, { error: 'Configure the Guacamole server and JSON authentication key before connecting.' });
-      return;
-    }
     updateTab(tab.key, { busy: true, error: '', notice: '', rdpSession: undefined });
     try {
-      const session = await api.deviceAccess.startGuacamoleRdpSession(tab.row.id);
-      updateTab(tab.key, { rdpSession: session, notice: 'Guacamole RDP session created. The desktop is opening inside this tab.' });
+      const session = await api.deviceAccess.startRdpSession(tab.row.id);
+      updateTab(tab.key, { rdpSession: session, notice: 'Internal RDP session issued. The desktop is opening inside this tab.' });
     } catch (cause) {
-      updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not create the Guacamole RDP session.' });
+      updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal RDP session.' });
     } finally {
       updateTab(tab.key, { busy: false });
     }
-  }, [guacamoleSettings.configured, updateTab]);
-
-  const saveGuacamoleSettings = async () => {
-    setGuacSaving(true);
-    setGuacError('');
-    try {
-      const saved = await api.deviceAccess.saveGuacamoleSettings(guacDraft);
-      setGuacamoleSettings(saved);
-      setGuacDraft({baseUrl:saved.baseUrl,sharedSecret:''});
-      setGuacSettingsOpen(false);
-    } catch (cause) {
-      setGuacError(cause instanceof Error ? cause.message : 'Guacamole settings could not be saved.');
-    } finally {
-      setGuacSaving(false);
-    }
-  };
+  }, [updateTab]);
 
   const launchTeamViewer = (tab: RemoteTab) => {
     launchTeamViewerDevice(tab.row.id);
@@ -335,7 +366,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
           <span className="inline-flex items-center gap-1 rounded-md border border-success/20 bg-success/5 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Ready</span><b className="tabular-nums text-success">{onlineCredentialCount}</b></span>
         </div>
         <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}><IconRefresh className={'size-3.5 ' + (loading ? 'animate-spin' : '')} /> Refresh devices</Button>
-        <Button size="sm" variant="outline" onClick={() => setGuacSettingsOpen(true)}><IconSettings className="size-3.5" /> Configure Guacamole</Button>
         <Button size="sm" variant="outline" onClick={() => navigate({ page: 'Credentials' })}><IconKey className="size-3.5" /> Credential Manager</Button>
       </PageActions>
 
@@ -388,37 +418,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
               ))}
             </div>
             <footer className="flex justify-end border-t border-border px-4 py-2.5"><Button size="sm" variant="outline" onClick={() => setPickerOpen(false)}>Cancel</Button></footer>
-          </section>
-        </div>
-      )}
-
-      {guacSettingsOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="presentation" onMouseDown={() => setGuacSettingsOpen(false)}>
-          <section role="dialog" aria-modal="true" aria-labelledby="guac-settings-title" className="w-[min(94vw,560px)] overflow-hidden rounded-xl border border-border bg-card shadow-2xl" onMouseDown={event => event.stopPropagation()}>
-            <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-              <div className="flex items-center gap-2"><div className="grid size-8 place-items-center rounded-lg bg-primary/10 text-primary"><IconDeviceDesktop className="size-4"/></div><div><h2 id="guac-settings-title" className="text-sm font-semibold">Configure Apache Guacamole</h2><p className="text-[10px] text-muted-foreground">Connect the browser workspace to your Guacamole server.</p></div></div>
-              <button type="button" aria-label="Close Guacamole settings" onClick={() => setGuacSettingsOpen(false)} className="grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-accent"><IconX className="size-4"/></button>
-            </header>
-            <form className="space-y-3 p-4" onSubmit={event => {event.preventDefault();void saveGuacamoleSettings();}}>
-              {guacError && <div role="alert" className="rounded-md border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{guacError}</div>}
-              <div>
-                <label className="mb-1 block text-xs font-medium" htmlFor="guac-base-url">Guacamole base URL</label>
-                <input id="guac-base-url" value={guacDraft.baseUrl} onChange={event => setGuacDraft(current => ({...current,baseUrl:event.target.value}))} placeholder="https://guac.example.local/guacamole" className="h-9 w-full rounded-md border border-border bg-input px-3 text-xs outline-none focus:border-primary/60" required />
-                <p className="mt-1 text-[10px] text-muted-foreground">Use the base application URL, including /guacamole when that is the configured context path.</p>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium" htmlFor="guac-shared-secret">JSON authentication shared key (128-bit)</label>
-                <input id="guac-shared-secret" type="password" autoComplete="new-password" value={guacDraft.sharedSecret} onChange={event => setGuacDraft(current => ({...current,sharedSecret:event.target.value}))} placeholder={guacamoleSettings.secretConfigured ? 'Saved securely — leave empty to keep it' : '32 hexadecimal characters'} className="h-9 w-full rounded-md border border-border bg-input px-3 text-xs outline-none focus:border-primary/60" />
-                <p className="mt-1 text-[10px] text-muted-foreground">{guacamoleSettings.secretConfigured ? 'A shared key is already stored encrypted. Enter a new value only to rotate it.' : 'Paste the same 32-character hexadecimal key configured as json-secret-key in Guacamole.'}</p>
-              </div>
-              <div className="rounded-md border border-border/70 bg-secondary/30 p-2.5 text-[10px] leading-relaxed text-muted-foreground">
-                Guacamole must have the JSON authentication extension enabled, use HTTPS, and allow this HyperFamily origin for WebSocket connections. The RDP account password stays on the backend and is never sent to the browser.
-              </div>
-              <div className="flex justify-end gap-2 border-t border-border pt-3">
-                <Button type="button" size="sm" variant="outline" onClick={() => setGuacSettingsOpen(false)}>Cancel</Button>
-                <Button type="submit" size="sm" disabled={guacSaving || !guacDraft.baseUrl.trim() || (!guacamoleSettings.secretConfigured && !guacDraft.sharedSecret.trim())}>{guacSaving ? 'Saving…' : 'Save Guacamole settings'}</Button>
-              </div>
-            </form>
           </section>
         </div>
       )}
@@ -484,18 +483,17 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
             </Card>
           ) : (
             <Card className="min-w-0 overflow-hidden">
-              <CardHeader><div><CardTitle className="flex items-center gap-2"><IconDeviceDesktop className="size-4 text-primary" /> Windows remote endpoint</CardTitle><CardDescription>Connect through Apache Guacamole. The remote desktop is rendered inside HyperFamily and remains isolated to this device tab.</CardDescription></div></CardHeader>
+              <CardHeader><div><CardTitle className="flex items-center gap-2"><IconDeviceDesktop className="size-4 text-primary" /> Windows remote endpoint</CardTitle><CardDescription>Connect through the built-in HyperFamily RDP gateway. The remote desktop is rendered inside this tab.</CardDescription></div></CardHeader>
               <CardContent className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-secondary/10 p-3"><div className="min-w-0 flex-1"><p className="text-xs font-semibold">{tab.row.name}</p><p className="text-[10px] text-muted-foreground">{deviceTypeLabel(tab.row.device_type)} · {tab.row.branch_name} · {tab.row.management_ip || 'No IP address'}</p></div><Badge variant={tab.row.credential_id ? 'success' : 'warning'}>{tab.row.credential_name || 'No credential assigned'}</Badge></div>
-                {!guacamoleSettings.configured && <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-[10px] text-warning">Guacamole is not configured. Use Configure Guacamole in the page header.</p>}
                 {tab.rdpSession ? (
                   <div className="space-y-2">
-                    <GuacamoleRdpDisplay session={tab.rdpSession} />
+                    <IronRdpDisplay session={tab.rdpSession} onCredentialsConsumed={() => updateTab(tab.key, { rdpSession: tab.rdpSession ? { ...tab.rdpSession, password: '' } : undefined })} />
                     <div className="flex justify-end"><Button size="sm" variant="outline" onClick={() => updateTab(tab.key,{rdpSession:undefined,notice:'RDP session closed.'})}>Close RDP session</Button></div>
                   </div>
                 ) : (
                   <div className="grid min-h-[220px] place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-6 text-center">
-                    <div className="max-w-md"><div className="mx-auto grid size-12 place-items-center rounded-xl bg-primary/10 text-primary"><IconDeviceDesktop className="size-6"/></div><p className="mt-3 text-sm font-semibold">Remote desktop is ready</p><p className="mt-1 text-xs text-muted-foreground">Start a secure, temporary Guacamole RDP connection. Credentials are retrieved from Credential Manager and are not exposed to the browser.</p><Button className="mt-4" size="sm" onClick={() => void connectRdp(tab)} disabled={!guacamoleSettings.configured || tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconDeviceDesktop className="size-3.5"/>{tab.busy ? 'Connecting…' : 'Connect with Guacamole'}</Button></div>
+                    <div className="max-w-md"><div className="mx-auto grid size-12 place-items-center rounded-xl bg-primary/10 text-primary"><IconDeviceDesktop className="size-6"/></div><p className="mt-3 text-sm font-semibold">Remote desktop is ready</p><p className="mt-1 text-xs text-muted-foreground">Start an in-app RDP connection using the credential assigned in Credential Manager. The connection ticket is short-lived and restricted to this device.</p><Button className="mt-4" size="sm" onClick={() => void connectRdp(tab)} disabled={tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconDeviceDesktop className="size-3.5"/>{tab.busy ? 'Connecting…' : 'Connect with HyperFamily'}</Button></div>
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2">
