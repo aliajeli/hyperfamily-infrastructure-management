@@ -1048,6 +1048,8 @@ export type DeviceAccessRecord = {
 };
 export type CredentialTypeAssignment = {device_type:string;credential_id:string;credential_name:string|null};
 export type RemoteSession = {url:string;deviceName:string;expiresAt:string};
+export type GuacamoleSettings = {configured:boolean;baseUrl:string;secretConfigured:boolean};
+export type GuacamoleRdpSession = {deviceName:string;authToken:string;dataSource:string;connectionId:string;tunnelUrl:string;expiresAt:string};
 
 /** What a read taken from an open terminal session collected. */
 export type TerminalRead = {
@@ -1202,6 +1204,9 @@ export const api = {
     credentialTypes: () => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types'),
     saveCredentialType: (type:string,credentialId:string|null) => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types/'+encodeURIComponent(type),json('PUT',{credentialId})),
     startRemoteSession: (targetType:'ilo'|'device',targetId:string,allowInvalidTls:boolean) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId,allowInvalidTls})),
+    guacamoleSettings: () => request<GuacamoleSettings>('/api/v1/device-access/guacamole/settings'),
+    saveGuacamoleSettings: (input:{baseUrl:string;sharedSecret?:string}) => request<GuacamoleSettings>('/api/v1/device-access/guacamole/settings',json('PUT',input)),
+    startGuacamoleRdpSession: (deviceId:string) => request<GuacamoleRdpSession>('/api/v1/device-access/guacamole/rdp/session',json('POST',{deviceId})),
 
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
     launchTeamViewer: (id:string) => request<{uri:string;deviceName:string;teamviewerIp:string}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/teamviewer/launch'),
