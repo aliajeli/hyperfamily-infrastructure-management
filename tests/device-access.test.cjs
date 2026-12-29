@@ -13,7 +13,7 @@ process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', '
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
 const { DeviceAccessService, remoteDeviceOrigin } = require('../backend-dist/device-access/device-access.service.js');
-const { RdpGatewayService } = require('../backend-dist/device-access/rdp-gateway.service.js');
+const { RdpGatewayService, parseRdcRequest, buildRdcResponse, buildRdcError, authorizeRdpUpgrade } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
 let service;
@@ -328,6 +328,88 @@ test('internal RDP sessions use Credential Manager and issue a one-time device-b
   assert.throws(() => rdpGateway.consumeTicket(session.authToken, actor, session.host, session.port), /invalid or expired/i);
   assert.equal(db.connection.prepare("SELECT action FROM audit_events WHERE action='rdp.session_ticket_issued' ORDER BY rowid DESC LIMIT 1").get().action, 'rdp.session_ticket_issued');
   assert.equal(db.connection.prepare('SELECT password_ciphertext FROM access_credentials WHERE id=?').get(credential.id).password_ciphertext.includes(password), false);
+});
+
+test('RDCleanPath request decoding validates version and parses the one-time proxy ticket', () => {
+  const wrap = (tag, value) => {
+    const length = value.length < 128 ? Buffer.from([value.length]) : Buffer.from([0x81, value.length]);
+    return Buffer.concat([Buffer.from([tag]), length, value]);
+  };
+  const ctx = (index, value) => wrap(0xa0 + index, value);
+  const seq = value => wrap(0x30, value);
+  const integer = value => wrap(0x02, Buffer.from([value >> 8, value & 0xff]));
+  const utf8 = value => wrap(0x0c, Buffer.from(value, 'utf8'));
+  const octets = value => wrap(0x04, value);
+  const x224 = Buffer.from([0x03,0x00,0x00,0x13,0x0e,0xe0,0x00,0x00,0x00,0x00,0x00,0x01,0x00,0x08,0x00,0x03,0x00,0x00,0x00]);
+  const request = seq(Buffer.concat([
+    ctx(0, integer(3390)),
+    ctx(2, utf8('172.18.168.20:3389')),
+    ctx(3, utf8('opaque-one-time-ticket')),
+    ctx(6, octets(x224)),
+  ]));
+  const parsed = parseRdcRequest(request);
+  assert.equal(parsed.host, '172.18.168.20');
+  assert.equal(parsed.port, 3389);
+  assert.equal(parsed.proxyAuth, 'opaque-one-time-ticket');
+  assert.deepEqual(parsed.x224ConnectionRequest, x224);
+  assert.equal(buildRdcResponse(parsed.host, parsed.port, x224, [Buffer.from('certificate')])[0], 0x30);
+  assert.equal(buildRdcError(1, 502)[0], 0x30);
+
+  const invalidVersion = seq(Buffer.concat([
+    ctx(0, integer(1)),
+    ctx(2, utf8('127.0.0.1:3389')),
+    ctx(3, utf8('ticket')),
+    ctx(6, octets(x224)),
+  ]));
+  assert.throws(() => parseRdcRequest(invalidVersion), /Unsupported RDCleanPath protocol version/i);
+});
+
+test('RDP websocket upgrade requires a same-origin signed-in session cookie', () => {
+  const request = {
+    headers: {
+      origin: 'http://127.0.0.1:4317',
+      host: '127.0.0.1:4317',
+      cookie: 'other=value; hf_session=session-token'
+    }
+  };
+  const accepted = authorizeRdpUpgrade(request, token => {
+    assert.equal(token, 'session-token');
+    return { id: actor, username: 'operator' };
+  });
+  assert.deepEqual(accepted, { ok: true, userId: actor });
+
+  const crossOrigin = authorizeRdpUpgrade({
+    headers: { ...request.headers, origin: 'http://attacker.example' }
+  }, () => ({ id: actor, username: 'operator' }));
+  assert.equal(crossOrigin.ok, false);
+  assert.equal(crossOrigin.status, 403);
+
+  const noCookie = authorizeRdpUpgrade({
+    headers: { origin: 'http://127.0.0.1:4317', host: '127.0.0.1:4317' }
+  }, () => ({ id: actor, username: 'operator' }));
+  assert.equal(noCookie.ok, false);
+  assert.equal(noCookie.status, 401);
+});
+
+test('RDP tickets are single-use and bound to the signed-in user and fixed target', () => {
+  const ticket = rdpGateway.createTicket({
+    userId: actor, deviceId: 'client-device-access', host: '172.18.168.20', port: 3389
+  });
+  assert.throws(
+    () => rdpGateway.consumeTicket(ticket.authToken, actor, '172.18.168.21', 3389),
+    /does not match the registered device/i
+  );
+  assert.throws(
+    () => rdpGateway.consumeTicket(ticket.authToken, actor, '172.18.168.20', 3389),
+    /invalid or expired/i
+  );
+  const another = rdpGateway.createTicket({
+    userId: actor, deviceId: 'client-device-access', host: '172.18.168.20', port: 3389
+  });
+  assert.throws(
+    () => rdpGateway.consumeTicket(another.authToken, 'another-user', '172.18.168.20', 3389),
+    /another signed-in user/i
+  );
 });
 
 test('Winbox is restricted to routers and access points', () => {

@@ -275,16 +275,18 @@ function tpktFrameLength(data: Buffer): number | null {
   return length;
 }
 
+type PeerCertificateWithIssuer = PeerCertificate & { issuerCertificate?: PeerCertificateWithIssuer };
+
 function extractCertificateChain(peer: PeerCertificate): Buffer[] {
   const chain: Buffer[] = [];
   const seen = new Set<string>();
-  let current: PeerCertificate | undefined = peer;
+  let current: PeerCertificateWithIssuer | undefined = peer as PeerCertificateWithIssuer;
   while (current?.raw) {
     const fingerprint = current.fingerprint256 || current.raw.toString('hex');
     if (seen.has(fingerprint)) break;
     seen.add(fingerprint);
     chain.push(Buffer.from(current.raw));
-    const issuer = current.issuerCertificate as PeerCertificate | undefined;
+    const issuer = current.issuerCertificate;
     if (!issuer || issuer === current) break;
     current = issuer;
   }
