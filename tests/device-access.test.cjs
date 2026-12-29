@@ -414,7 +414,7 @@ test('RDP tickets are single-use and bound to the signed-in user and fixed targe
 
 test('remote web proxy keeps same-device IP links inside HyperFamily and injects browser compatibility bridges', async () => {
   const page = `<!doctype html><html><head><title>Mock NVR</title></head><body>
-    <a id="login" target="_blank" href="http://127.0.0.1:19080/login">Sign in</a>
+    <a id="login" target="_blank" href="http://127.0.0.1/login">Sign in</a>
     <img src="/assets/logo.png">
     <script>window.remoteAsset = "http://127.0.0.1:19080/assets/app.js";</script>
   </body></html>`;
@@ -458,7 +458,7 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);
     assert.match(htmlBody, /localStorage/);
-    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1:19080\/login"/);
+    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1\/login"/);
 
     const redirect = await service.proxyRemoteRequest(session.token, '/redirect', 'GET', {});
     assert.equal(redirect.status, 302);
