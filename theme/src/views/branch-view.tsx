@@ -190,13 +190,13 @@ export function BranchView({ branchId, tab, returnTo = 'Branches' }: { branchId:
                   <div className="mt-1 space-y-1">
                     {branch.links.filter(Boolean).length === 0 && <p className="text-[11px] text-muted-foreground">No links recorded.</p>}
                     {branch.links.filter(Boolean).map((link) => (
-                      {branchLinkHref(link) ? (
+                      branchLinkHref(link) ? (
                         <a key={link} href={branchLinkHref(link)} target="_blank" rel="noopener noreferrer" className="block truncate text-[11px] text-primary underline decoration-dotted underline-offset-2 hover:decoration-solid" title={'Open ' + link}>
                           {link}
                         </a>
                       ) : (
                         <p key={link} className="truncate text-[11px] text-muted-foreground" title={link}>{link}</p>
-                      )}
+                      )
                     ))}
                   </div>
                 </div>
