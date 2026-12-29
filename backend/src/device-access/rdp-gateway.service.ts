@@ -286,7 +286,7 @@ function extractCertificateChain(peer: PeerCertificate): Buffer[] {
     if (seen.has(fingerprint)) break;
     seen.add(fingerprint);
     chain.push(Buffer.from(current.raw));
-    const issuer = current.issuerCertificate;
+    const issuer: PeerCertificateWithIssuer | undefined = current.issuerCertificate;
     if (!issuer || issuer === current) break;
     current = issuer;
   }
