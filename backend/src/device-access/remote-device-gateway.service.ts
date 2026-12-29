@@ -128,6 +128,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
         maxPayload:MAX_REMOTE_WS_MESSAGE,
       });
       let client:WebSocket|null=null;
+      socket.once('close',()=>{if(upstream.readyState===WebSocket.OPEN||upstream.readyState===WebSocket.CONNECTING)upstream.terminate()});
       let cleaned=false;
       let pendingBytes=0;
       const pending:Array<{data:Buffer|string;binary:boolean}>=[];
@@ -146,7 +147,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
         wss.handleUpgrade(request,socket,head,(browser)=>{
           client=browser;
           browser.on('message',(data,isBinary)=>{
-            const chunk=Buffer.isBuffer(data)?data:Buffer.from(data as ArrayBuffer);
+            const chunk=Buffer.isBuffer(data)?data:Array.isArray(data)?Buffer.concat(data):Buffer.from(data as ArrayBuffer);
             if(upstream.readyState===WebSocket.OPEN){
               if(upstream.bufferedAmount>MAX_PENDING_BYTES){cleanup(1013,'Remote device is not accepting data fast enough');return;}
               upstream.send(chunk,{binary:isBinary},error=>{if(error)cleanup(1011,'Upstream WebSocket write failed')});

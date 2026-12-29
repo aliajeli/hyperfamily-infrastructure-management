@@ -648,6 +648,8 @@ export class DeviceAccessService {
         }catch{return value;}
       };
       html=html.replace(/(\b(?:href|src|action|poster|data-src|data-href)\s*=\s*)(["'])(.*?)\2/gi,(_all,prefix,quote,value)=>prefix+quote+proxyAttribute(value)+quote);
+      // Sandboxed frames cannot open popups. Keep device navigation inside this proxy iframe.
+      html=html.replace(/(\btarget\s*=\s*)(["'])_blank\2/gi,(_all,prefix)=>prefix+'"_self"');
       const loginConfig=JSON.stringify({
         base:upstreamOrigin,
         path:upstreamUrl.pathname,
