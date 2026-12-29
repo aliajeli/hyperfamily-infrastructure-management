@@ -296,6 +296,8 @@ test('in-app remote session proxies NVR requests through the configured device a
     }, actor);
     service.saveDevice('nvr-device-access', port, credential.id, false, actor);
     const session = service.startRemoteSession('device', 'nvr-device-access', false, actor);
+    const tlsRedirectSession = service.startRemoteSession('device', 'nvr-device-access', true, actor);
+    assert.ok(tlsRedirectSession.token);
     const result = await service.proxyRemoteRequest(session.token, '/remote-check', 'GET', {});
     assert.equal(result.status, 200);
     assert.equal(result.body.toString('utf8'), 'remote-ok');

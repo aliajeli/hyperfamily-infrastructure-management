@@ -467,9 +467,8 @@ export class DeviceAccessService {
     if (!target.credential_id) throw new BadRequestException('Assign a credential in Credential Manager before opening this device.');
     const credentialExists = this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(target.credential_id);
     if (!credentialExists) throw new BadRequestException('The assigned credential no longer exists.');
-    if (allowInvalidTls && !target.secure) {
-      throw new BadRequestException('Allowing an untrusted TLS certificate is available only for HTTPS targets.');
-    }
+    // This exception is applied only to HTTPS requests by the proxy. Permit it
+    // for HTTP-configured devices too, because their UI may redirect to HTTPS.
     const token = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const sessionId = randomUUID();

@@ -276,7 +276,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       // not hidden inside a blank cross-origin frame.
       const probe = await fetch(session.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'follow' });
       if (!probe.ok) {
-        const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 360);
+        const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 360);
         await probe.body?.cancel().catch(() => {});
         const certificateHint = /certificate|self.signed|unable to verify|issuer/i.test(detail)
           ? ' Enable the self-signed TLS option above and reconnect.'
@@ -291,7 +291,11 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
         notice: 'The management device responded. Opening its interface inside HyperFamily.',
       });
     } catch (cause) {
-      updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal remote session.' });
+      const message = cause instanceof Error ? cause.message : 'Could not start the internal remote session.';
+      const certificateHint = !tab.allowInvalidTls
+        ? ' When the device uses HTTPS with a self-signed certificate (or redirects from HTTP to HTTPS), enable the self-signed TLS option above and reconnect.'
+        : '';
+      updateTab(tab.key, { error: message + certificateHint });
     } finally {
       updateTab(tab.key, { busy: false });
     }
