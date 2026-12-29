@@ -24,7 +24,11 @@ const LATENCY_DAYS = 1;
 function branchLinkHref(value: string): string {
   const raw = value.trim();
   if (!raw) return '';
-  const candidate = /^https?:\\/\\//i.test(raw) ? raw : 'http://' + raw.replace(/^\\/+/, '');
+  let candidate = raw;
+  if (!candidate.startsWith('http://') && !candidate.startsWith('https://')) {
+    while (candidate.startsWith('/')) candidate = candidate.slice(1);
+    candidate = 'http://' + candidate;
+  }
   try {
     const url = new URL(candidate);
     return ['http:', 'https:'].includes(url.protocol) && url.hostname ? url.href : '';
