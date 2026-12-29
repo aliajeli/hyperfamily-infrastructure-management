@@ -19,6 +19,18 @@ export class DeviceAccessController {
  @Get('branches/:branchId/ilo/credentials')
  @Header('Cache-Control','no-store, no-cache, must-revalidate')
  iloCredentials(@Param('branchId') branchId:string,@Req() req:Request){return this.service.iloCredentials(branchId,actor(req));}
+ @Get('guacamole/settings') guacamoleSettings(){return this.service.guacamoleSettings();}
+ @Put('guacamole/settings') saveGuacamoleSettings(@Body() body:unknown,@Req() req:Request){
+  return this.service.saveGuacamoleSettings(parseInputObject(body,['baseUrl','sharedSecret']),actor(req));
+ }
+ @Post('guacamole/rdp/session') startGuacamoleRdpSession(@Body() body:unknown,@Req() req:Request){
+  const i=parseInputObject(body,['deviceId']);
+  return this.service.startGuacamoleRdpSession(String(i.deviceId??''),actor(req));
+ }
+ @Get('guacamole/client.js')
+ @Header('Content-Type','application/javascript; charset=utf-8')
+ @Header('Cache-Control','private, max-age=3600')
+ guacamoleClientScript(){return this.service.guacamoleClientScript();}
  @Get('devices/:id/remote/launch') launchRemoteDesktop(@Param('id') id:string,@Req() req:Request){return this.service.launchRemoteDesktop(id,actor(req));}
 
  @Get('devices/:id/teamviewer/launch') launchTeamViewer(@Param('id') id:string,@Req() req:Request){return this.service.launchTeamViewer(id,actor(req));}
