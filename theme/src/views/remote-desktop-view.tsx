@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBroadcast, IconDeviceDesktop, IconKey, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX, IconSettings, IconMonitor } from '@tabler/icons-react';
+import { IconBroadcast, IconDeviceDesktop, IconKey, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX, IconSettings } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -26,7 +26,7 @@ type GuacClient = {
   getDisplay: () => { getElement: () => HTMLElement };
   connect: (data?: string) => void;
   disconnect: () => void;
-  sendSize: (width: number, height: number, dpi: number) => void;
+  sendSize: (width: number, height: number) => void;
   sendMouseState: (state: unknown, applyDisplayScale?: boolean) => void;
   sendKeyEvent: (pressed: boolean, keysym: number) => void;
   onstatechange?: (state: number) => void;
@@ -396,7 +396,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="presentation" onMouseDown={() => setGuacSettingsOpen(false)}>
           <section role="dialog" aria-modal="true" aria-labelledby="guac-settings-title" className="w-[min(94vw,560px)] overflow-hidden rounded-xl border border-border bg-card shadow-2xl" onMouseDown={event => event.stopPropagation()}>
             <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-              <div className="flex items-center gap-2"><div className="grid size-8 place-items-center rounded-lg bg-primary/10 text-primary"><IconMonitor className="size-4"/></div><div><h2 id="guac-settings-title" className="text-sm font-semibold">Configure Apache Guacamole</h2><p className="text-[10px] text-muted-foreground">Connect the browser workspace to your Guacamole server.</p></div></div>
+              <div className="flex items-center gap-2"><div className="grid size-8 place-items-center rounded-lg bg-primary/10 text-primary"><IconDeviceDesktop className="size-4"/></div><div><h2 id="guac-settings-title" className="text-sm font-semibold">Configure Apache Guacamole</h2><p className="text-[10px] text-muted-foreground">Connect the browser workspace to your Guacamole server.</p></div></div>
               <button type="button" aria-label="Close Guacamole settings" onClick={() => setGuacSettingsOpen(false)} className="grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-accent"><IconX className="size-4"/></button>
             </header>
             <form className="space-y-3 p-4" onSubmit={event => {event.preventDefault();void saveGuacamoleSettings();}}>
@@ -495,7 +495,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
                   </div>
                 ) : (
                   <div className="grid min-h-[220px] place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-6 text-center">
-                    <div className="max-w-md"><div className="mx-auto grid size-12 place-items-center rounded-xl bg-primary/10 text-primary"><IconMonitor className="size-6"/></div><p className="mt-3 text-sm font-semibold">Remote desktop is ready</p><p className="mt-1 text-xs text-muted-foreground">Start a secure, temporary Guacamole RDP connection. Credentials are retrieved from Credential Manager and are not exposed to the browser.</p><Button className="mt-4" size="sm" onClick={() => void connectRdp(tab)} disabled={!guacamoleSettings.configured || tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconDeviceDesktop className="size-3.5"/>{tab.busy ? 'Connecting…' : 'Connect with Guacamole'}</Button></div>
+                    <div className="max-w-md"><div className="mx-auto grid size-12 place-items-center rounded-xl bg-primary/10 text-primary"><IconDeviceDesktop className="size-6"/></div><p className="mt-3 text-sm font-semibold">Remote desktop is ready</p><p className="mt-1 text-xs text-muted-foreground">Start a secure, temporary Guacamole RDP connection. Credentials are retrieved from Credential Manager and are not exposed to the browser.</p><Button className="mt-4" size="sm" onClick={() => void connectRdp(tab)} disabled={!guacamoleSettings.configured || tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconDeviceDesktop className="size-3.5"/>{tab.busy ? 'Connecting…' : 'Connect with Guacamole'}</Button></div>
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2">
