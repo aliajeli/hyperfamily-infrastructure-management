@@ -9,8 +9,8 @@ import { api, configureNativeApplication, launchTeamViewerDevice } from '@/lib/a
 
 type Credential = { id:string; name:string; username:string; domain:string; assigned_count:number };
 type AccessDevice = {
-  id:string; name:string; device_type:string; management_ip:string; port:number;
-  credential_id:string|null; credential_name:string|null;
+  id:string; target_id:string; assignment_type:'device'|'ilo'; name:string; device_type:string; management_ip:string; port:number;
+  secure:number|boolean; credential_id:string|null; credential_name:string|null;
 };
 type NativeSettings = {
   launcherReady:boolean; winboxPath:string; configured:boolean;
@@ -79,9 +79,9 @@ export function DeviceAccessSettings() {
     finally{setBusy(false);}
   };
 
-  const saveDevice=async(d:AccessDevice,port:number,credentialId:string|null)=>{
+  const saveDevice=async(d:AccessDevice,port:number,credentialId:string|null,secure=Boolean(d.secure))=>{
     try{
-      await api.deviceAccess.saveDevice(d.id,{port,credentialId});
+      await api.deviceAccess.saveDevice(d.id,{port,credentialId,secure});
       await load();setNotice('Device access settings saved.');
     }catch(e){setError(e instanceof Error?e.message:'Could not save device access.');}
   };
@@ -93,7 +93,11 @@ export function DeviceAccessSettings() {
   };
 
   const networkDevices=useMemo(
-    ()=>devices.filter(d=>['router','access_point'].includes(d.device_type)),
+    ()=>devices.filter(d=>d.assignment_type==='device'&&['router','access_point'].includes(d.device_type)),
+    [devices]
+  );
+  const browserManagementDevices=useMemo(
+    ()=>devices.filter(d=>d.assignment_type==='ilo'||d.device_type==='nvr'),
     [devices]
   );
 
@@ -199,6 +203,20 @@ export function DeviceAccessSettings() {
     <Card>
       <CardHeader>
         <div>
+          <CardTitle className="flex items-center gap-1.5"><IconDeviceDesktop className="size-4 text-primary"/> Browser management access</CardTitle>
+          <CardDescription>Configure the HTTP/HTTPS protocol, TCP port and Credential Manager assignment for NVRs and branch iLO controllers.</CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2 pt-3">
+        <p className="text-[11px] text-muted-foreground">Defaults are HTTP/80 for NVR and HTTPS/443 for iLO. Use the actual Web UI port configured on the device. Redirects to the same IP on ports 80 or 443 are supported.</p>
+        {browserManagementDevices.length===0&&<p className="text-xs text-muted-foreground">No NVR or iLO management endpoints are registered.</p>}
+        {browserManagementDevices.map(d=><BrowserDeviceRow key={d.id} device={d} credentials={credentials} onSave={saveDevice}/>)}
+      </CardContent>
+    </Card>
+
+    <Card>
+      <CardHeader>
+        <div>
           <CardTitle>TeamViewer device access</CardTitle>
           <CardDescription>Connect to Client computers over the local network using their management IP addresses.</CardDescription>
         </div>
@@ -220,6 +238,19 @@ function DeviceRow({device,credentials,onSave}:{device:AccessDevice;credentials:
     <div><Label className="text-[10px]">Port</Label><Input type="number" min="1" max="65535" value={port} onChange={e=>setPort(e.target.value)} className="h-8"/></div>
     <div><Label className="text-[10px]">Credential</Label><Select value={credential} onValueChange={setCredential}><SelectTrigger className="h-8"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">No credential</SelectItem>{credentials.map(c=><SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent></Select></div>
     <Button size="sm" onClick={()=>void onSave(device,Number(port),credential==='none'?null:credential)}>Save</Button>
+  </div>;
+}
+
+function BrowserDeviceRow({device,credentials,onSave}:{device:AccessDevice;credentials:Credential[];onSave:(d:AccessDevice,p:number,c:string|null,secure:boolean)=>Promise<void>}){
+  const [port,setPort]=useState(String(device.port||(device.assignment_type==='ilo'?443:80)));
+  const [secure,setSecure]=useState(Boolean(device.secure));
+  const [credential,setCredential]=useState(device.credential_id||'none');
+  return <div className="grid gap-2 rounded border border-border p-2 lg:grid-cols-[1fr_100px_110px_1fr_auto] lg:items-end">
+    <div className="min-w-0"><b className="text-xs">{device.name}</b><p className="text-[10px] text-muted-foreground">{device.assignment_type==='ilo'?'iLO':'NVR'} · {device.management_ip||'No IP'}</p></div>
+    <div><Label className="text-[10px]">Protocol</Label><Select value={secure?'https':'http'} onValueChange={value=>setSecure(value==='https')}><SelectTrigger className="h-8"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="http">HTTP</SelectItem><SelectItem value="https">HTTPS</SelectItem></SelectContent></Select></div>
+    <div><Label className="text-[10px]">TCP port</Label><Input type="number" min="1" max="65535" value={port} onChange={event=>setPort(event.target.value)} className="h-8"/></div>
+    <div><Label className="text-[10px]">Credential</Label><Select value={credential} onValueChange={setCredential}><SelectTrigger className="h-8"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">No credential</SelectItem>{credentials.map(item=><SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></div>
+    <Button size="sm" onClick={()=>void onSave(device,Number(port),credential==='none'?null:credential,secure)} disabled={!port||!Number.isInteger(Number(port))||Number(port)<1||Number(port)>65535}>Save</Button>
   </div>;
 }
 

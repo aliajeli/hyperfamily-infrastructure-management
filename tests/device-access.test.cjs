@@ -486,6 +486,26 @@ test('remote proxy URL policy permits HTTP-to-HTTPS and WebSocket upgrades only 
   assert.equal(isAllowedRemoteDeviceUrl(new URL('javascript:alert(1)'), ip, 8080), false);
 });
 
+test('browser management endpoints persist custom HTTP or HTTPS ports and credentials for NVR and iLO', () => {
+  const credential = service.createCredential({
+    name: 'Browser management endpoint test', username: 'admin', password: 'Endpoint!Secret', domain: ''
+  }, actor);
+  db.connection.prepare('INSERT INTO devices(id,branch_id,device_type,name,management_ip) VALUES(?,?,?,?,?)')
+    .run('nvr-port-config-test', branchId, 'nvr', 'NVR port configuration test', '172.18.168.80');
+
+  service.saveDevice('nvr-port-config-test', 8443, credential.id, true, actor);
+  const nvr = service.devices().find(row => row.id === 'nvr-port-config-test');
+  assert.equal(nvr.port, 8443);
+  assert.equal(Boolean(nvr.secure), true);
+  assert.equal(nvr.credential_id, credential.id);
+
+  service.saveDevice('ilo:' + branchId, 9443, credential.id, true, actor);
+  const ilo = service.devices().find(row => row.assignment_type === 'ilo' && row.target_id === branchId);
+  assert.equal(ilo.port, 9443);
+  assert.equal(Boolean(ilo.secure), true);
+  assert.equal(ilo.credential_id, credential.id);
+});
+
 test('Winbox is restricted to routers and access points', () => {
   assert.throws(
     () => service.launch('client-device-access', actor),
