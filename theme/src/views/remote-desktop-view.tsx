@@ -519,7 +519,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
           )}
         </div>
 
-            </div>
           ))}
         </div>
       )}
