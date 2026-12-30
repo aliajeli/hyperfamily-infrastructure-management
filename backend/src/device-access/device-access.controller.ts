@@ -33,8 +33,8 @@ export class DeviceAccessController {
  @Get('credential-types') credentialTypes(){return this.service.credentialTypes();}
  @Put('credential-types/:type') saveCredentialType(@Param('type') type:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['credentialId']);return this.service.saveCredentialType(type,i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),actor(req));}
  @Post('remote/session') startRemoteSession(@Body() body:unknown,@Req() req:Request,@Res({passthrough:true}) res:Response){
-  const i=parseInputObject(body,['targetType','targetId','allowInvalidTls']);
-  const result=this.service.startRemoteSession(String(i.targetType??'') as 'ilo'|'device',String(i.targetId??''),i.allowInvalidTls===true,actor(req));
+  const i=parseInputObject(body,['targetType','targetId']);
+  const result=this.service.startRemoteSession(String(i.targetType??'') as 'ilo'|'device',String(i.targetId??''),actor(req));
   const isHttps=req.secure||req.get('x-forwarded-proto')==='https';
   res.cookie('hf_remote_session',result.token,{httpOnly:true,sameSite:'strict',secure:isHttps,path:'/api/v1/device-access/remote/content',maxAge:20*60*1000});
   return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt};
@@ -89,10 +89,11 @@ export class DeviceAccessRemoteProxyController {
       const appOrigin=`${req.protocol}://${appHost}`;
       const alternateAppOrigin=`${req.protocol==='https'?'http':'https'}://${appHost}`;
       const appOrigins=`${appOrigin} ${alternateAppOrigin}`;
+      const wsOrigins=`${secure?'wss':'ws'}://${appHost} ${secure?'ws':'wss'}://${appHost}`;
       res.setHeader('X-Frame-Options','SAMEORIGIN');
       // Sandboxed iframe content has an opaque origin. Explicitly allow only
       // resources and form actions routed back through this HyperFamily host.
-      res.setHeader('Content-Security-Policy',`default-src 'none'; base-uri 'none'; object-src 'none'; script-src ${appOrigins} 'unsafe-inline' 'unsafe-eval' data: blob:; style-src ${appOrigins} 'unsafe-inline' data: blob:; img-src ${appOrigin} data: blob:; font-src ${appOrigin} data: blob:; connect-src ${appOrigin} data: blob:; frame-src ${appOrigin} data: blob:; media-src ${appOrigin} data: blob:; worker-src ${appOrigin} blob: data:; form-action ${appOrigins}; frame-ancestors ${appOrigins}`);
+      res.setHeader('Content-Security-Policy',`default-src 'none'; base-uri 'none'; object-src 'none'; script-src ${appOrigins} 'unsafe-inline' 'unsafe-eval' data: blob:; style-src ${appOrigins} 'unsafe-inline' data: blob:; img-src ${appOrigins} data: blob:; font-src ${appOrigins} data: blob:; connect-src ${appOrigins} ${wsOrigins} data: blob:; frame-src ${appOrigins} data: blob:; media-src ${appOrigins} data: blob:; worker-src ${appOrigin} blob: data:; form-action ${appOrigins}; frame-ancestors ${appOrigins}`);
       res.status(result.status);
       res.send(result.body);
     } catch(error) {

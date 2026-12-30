@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBroadcast, IconDeviceDesktop, IconKey, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX } from '@tabler/icons-react';
+import { IconBroadcast, IconCircleDot, IconDeviceDesktop, IconKey, IconLayoutDashboard, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RdpConnectionSession } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { PageActions, PageTabs } from '@/components/layout/page-frame';
+import { cn } from '@/lib/utils';
 
 type TargetType = 'ilo' | 'device';
 type RemoteTab = {
@@ -17,7 +18,6 @@ type RemoteTab = {
   busy: boolean;
   error: string;
   notice: string;
-  allowInvalidTls: boolean;
   rdpSession?: RdpConnectionSession;
 };
 type TargetGroup = { branchName: string; rows: DeviceAccessRecord[] };
@@ -190,8 +190,8 @@ function IronRdpDisplay({ session, onCredentialsConsumed }: { session: RdpConnec
   }, [session.authToken, session.host, session.port, session.proxyPath]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-[#111827]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/60 px-3 py-2">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-[#111827]">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/60 px-3 py-2">
         <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
           <span className={'size-2 rounded-full ' + (connectionState.startsWith('Connected') ? 'bg-success' : failure ? 'bg-error' : 'bg-warning')} />
           <span>{connectionState}</span>
@@ -200,10 +200,10 @@ function IronRdpDisplay({ session, onCredentialsConsumed }: { session: RdpConnec
         <span className="text-[10px] text-muted-foreground">One-time access ticket · expires {new Date(session.expiresAt).toLocaleTimeString()}</span>
       </div>
       {failure && <div role="alert" className="border-b border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{failure}</div>}
-      <div className="bg-[#111827] p-2">
-        <canvas ref={canvasRef} tabIndex={0} aria-label="Remote Windows desktop" className="block h-auto min-h-[420px] w-full outline-none" />
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#111827] p-2">
+        <canvas ref={canvasRef} tabIndex={0} aria-label="Remote Windows desktop" className="block h-full max-h-full w-full max-w-full object-contain outline-none" />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-secondary/20 px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-secondary/20 px-3 py-2">
         <p className="text-[10px] text-muted-foreground">Click the desktop to send keyboard and mouse input.</p>
         <Button size="sm" variant="outline" onClick={() => { const canvas = canvasRef.current; if (canvas?.requestFullscreen) void canvas.requestFullscreen(); }}>Fullscreen</Button>
       </div>
@@ -270,7 +270,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
     updateTab(tab.key, { busy: true, error: '', notice: '', frameUrl: '', frameLoading: false, expiresAt: '' });
     try {
       const type = tab.row.assignment_type === 'ilo' ? 'ilo' : 'device';
-      const session = await api.deviceAccess.startRemoteSession(type, tab.row.target_id, tab.allowInvalidTls);
+      const session = await api.deviceAccess.startRemoteSession(type, tab.row.target_id);
       // Probe the upstream root before rendering the iframe. A self-signed TLS
       // failure or an unreachable IP must be visible in the HyperFamily page,
       // not hidden inside a blank cross-origin frame.
@@ -278,24 +278,17 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       if (!probe.ok) {
         const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 360);
         await probe.body?.cancel().catch(() => {});
-        const certificateHint = /certificate|self.signed|unable to verify|issuer/i.test(detail)
-          ? ' Enable the self-signed TLS option above and reconnect.'
-          : '';
-        throw new Error((detail || ('Management device returned HTTP ' + probe.status + '.')) + certificateHint);
+        throw new Error(detail || ('Management device returned HTTP ' + probe.status + '.'));
       }
       await probe.body?.cancel().catch(() => {});
       updateTab(tab.key, {
         frameUrl: session.url,
         expiresAt: session.expiresAt,
         frameLoading: true,
-        notice: 'The management device responded. Opening its interface inside HyperFamily.',
+        notice: '',
       });
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'Could not start the internal remote session.';
-      const certificateHint = !tab.allowInvalidTls
-        ? ' When the device uses HTTPS with a self-signed certificate (or redirects from HTTP to HTTPS), enable the self-signed TLS option above and reconnect.'
-        : '';
-      updateTab(tab.key, { error: message + certificateHint });
+      updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal remote session.' });
     } finally {
       updateTab(tab.key, { busy: false });
     }
@@ -317,7 +310,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       busy: false,
       error: '',
       notice: '',
-      allowInvalidTls: false,
     };
     setTabs((current) => [...current, tab]);
     setActiveKey(key);
@@ -374,7 +366,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const onlineCredentialCount = targets.filter((row) => Boolean(row.management_ip && row.credential_id)).length;
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
       <PageActions>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-label="Remote desktop summary">
           <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[10px]"><span className="text-muted-foreground">Remote targets</span><b className="tabular-nums">{targets.length}</b></span>
@@ -390,17 +382,28 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
 
       <PageTabs>
         <div className="flex w-full min-w-0 items-center gap-2">
-          <div role="tablist" aria-label="Remote desktop workspace tabs" className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap rounded-lg border border-border bg-secondary/50 p-1">
-            <button type="button" role="tab" aria-selected={activeKey === 'workspace'} onClick={() => setActiveKey('workspace')} className={'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-colors ' + (activeKey === 'workspace' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}>
-              <IconBroadcast className="size-3.5" /> Workspace
+          <div role="tablist" aria-label="Remote workspace tabs" className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap rounded-lg border border-border bg-secondary/50 p-1">
+            <button type="button" onClick={() => setActiveKey('workspace')} aria-current={activeKey === 'workspace' ? 'page' : undefined} className={cn(
+              'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-colors',
+              activeKey === 'workspace' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+            )}>
+              <IconLayoutDashboard className="size-3.5 shrink-0" />
+              Workspace
             </button>
             {tabs.map((tab) => {
               const active = activeKey === tab.key;
               return (
-                <div key={tab.key} className={'group inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ' + (active ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}>
-                  <IconWifi className={'size-3 shrink-0 ' + (tab.frameUrl || tab.rdpSession ? 'text-success' : tab.busy ? 'text-warning' : 'text-muted-foreground')} />
-                  <button type="button" role="tab" aria-selected={active} aria-label={'Switch to ' + tab.row.name} className="max-w-[180px] truncate" onClick={() => setActiveKey(tab.key)}>{tab.row.name}</button>
-                  <button type="button" aria-label={'Close ' + tab.row.name} className="grid size-7 place-items-center rounded opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100" onClick={() => closeTab(tab.key)}><IconX className="size-3" /></button>
+                <div key={tab.key} className={cn(
+                  'group inline-flex shrink-0 items-center gap-0 whitespace-nowrap rounded-md text-xs font-medium transition-colors',
+                  active ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                )}>
+                  <button type="button" role="tab" aria-selected={active} aria-label={'Switch to remote session ' + tab.row.name} className="inline-flex min-w-0 items-center gap-1.5 rounded-l-md px-2.5 py-1.5 text-left" onClick={() => setActiveKey(tab.key)}>
+                    <IconCircleDot className={cn('size-3 shrink-0', tab.frameUrl || tab.rdpSession ? 'text-success' : tab.busy ? 'text-warning' : 'text-muted-foreground')} />
+                    <span className="max-w-[180px] truncate">{tab.row.name}</span>
+                  </button>
+                  <button type="button" aria-label={'Close ' + tab.row.name} className="grid size-7 place-items-center rounded-r-md px-1.5 opacity-60 hover:bg-error/20 hover:text-error hover:opacity-100" onClick={() => closeTab(tab.key)}>
+                    <IconX className="size-3" />
+                  </button>
                 </div>
               );
             })}
@@ -440,7 +443,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       )}
 
       {activeKey === 'workspace' || !activeTab ? (
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto">
           <section className="overflow-hidden rounded-xl border border-border bg-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5"><div><h2 className="text-xs font-semibold">Available devices</h2><p className="text-[10px] text-muted-foreground">Select a device to open a dedicated tab. Each tab keeps its own remote session.</p></div><Badge variant="secondary">{targets.length} available</Badge></div>
             <div className="space-y-3 p-3">
@@ -464,52 +467,44 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
           </section>
         </div>
       ) : (
-        <div className="flex min-w-0 flex-col gap-2">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {tabs.map((tab) => (
-            <div key={tab.key} style={{display:activeKey===tab.key?'block':'none'}} className="min-w-0 space-y-2">
-
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
-            <div className="min-w-0"><p className="truncate text-xs font-semibold">{tab.row.name}</p><p className="truncate text-[10px] text-muted-foreground">{targetLabel(tab.row)} · {tab.row.branch_name} · {tab.row.management_ip || 'No IP address'}</p></div>
-            <div className="flex items-center gap-1.5"><Badge variant={tab.frameUrl || tab.rdpSession ? 'success' : tab.busy ? 'warning' : 'secondary'}>{tab.frameUrl || tab.rdpSession ? 'Connected' : tab.busy ? 'Connecting' : 'Not connected'}</Badge><Button size="sm" variant="outline" onClick={() => closeTab(tab.key)}>Close tab</Button></div>
-          </div>
+            <div key={tab.key} style={{display:activeKey===tab.key?'flex':'none'}} className="min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden">
 
           {tab.error && <div role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">{tab.error}</div>}
           {tab.notice && <div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{tab.notice}</div>}
 
           {isBrowserTarget(tab.row) ? (
-            <Card className="min-w-0 overflow-hidden">
-              <CardHeader>
-                <div><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle><CardDescription>HyperFamily opens this iLO or NVR management page inside the current tab and uses the credential assigned in Credential Manager.</CardDescription></div>
+            <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <CardHeader className="shrink-0">
+                <div><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle></div>
                 {tab.frameUrl && <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>}
               </CardHeader>
-              <CardContent className="space-y-2 pt-2">
-                <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-secondary/20 p-2 text-[10px] leading-relaxed"><input type="checkbox" className="mt-0.5" checked={tab.allowInvalidTls} onChange={(event) => updateTab(tab.key, { allowInvalidTls: event.target.checked })} /><span><b>Allow self-signed / untrusted TLS certificate</b><br />Use only for this known management IP when it has a self-signed or expired certificate. This exception applies to this session only.</span></label>
+              <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2">
+
                 {!tab.frameUrl ? (
-                  <div className="grid min-h-[420px] place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-8 text-center">
+                  <div className="grid min-h-0 flex-1 place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-8 text-center">
                     <div className="max-w-md"><div className="mx-auto grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary"><IconBroadcast className="size-7" /></div><p className="mt-3 text-sm font-semibold">{tab.busy ? 'Connecting to device…' : 'Management session is ready'}</p><p className="mt-1 text-xs leading-relaxed text-muted-foreground">Start or retry the embedded session. The connection is restricted to this registered device and expires after 20 minutes.</p><Button className="mt-4" size="sm" onClick={() => void connectTab(tab)} disabled={tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconWifi className="size-3.5" />{tab.busy ? 'Connecting…' : 'Connect inside HyperFamily'}</Button></div>
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-lg border border-border bg-background">
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-background">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 py-2"><div className="flex items-center gap-2 text-[10px] text-muted-foreground"><span className="size-2 rounded-full bg-success" /><span>Embedded management session</span>{tab.expiresAt && <span>· Expires {new Date(tab.expiresAt).toLocaleTimeString()}</span>}</div><Badge variant="success">Inside app</Badge></div>
-                    {tab.frameLoading && <p className="px-3 py-1 text-[10px] text-muted-foreground">Loading device interface…</p>}
-                    <iframe key={tab.frameUrl} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => updateTab(tab.key, { frameLoading: false })} className="h-[72vh] min-h-[520px] w-full border-0 bg-white" />
+                    <iframe key={tab.frameUrl} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => updateTab(tab.key, { frameLoading: false })} className="min-h-0 w-full flex-1 border-0 bg-white" />
                   </div>
                 )}
               </CardContent>
             </Card>
           ) : (
-            <Card className="min-w-0 overflow-hidden">
-              <CardHeader><div><CardTitle className="flex items-center gap-2"><IconDeviceDesktop className="size-4 text-primary" /> Windows remote endpoint</CardTitle><CardDescription>Connect through the built-in HyperFamily RDP gateway. The remote desktop is rendered inside this tab.</CardDescription></div></CardHeader>
-              <CardContent className="space-y-3 pt-2">
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-secondary/10 p-3"><div className="min-w-0 flex-1"><p className="text-xs font-semibold">{tab.row.name}</p><p className="text-[10px] text-muted-foreground">{deviceTypeLabel(tab.row.device_type)} · {tab.row.branch_name} · {tab.row.management_ip || 'No IP address'}</p></div><Badge variant={tab.row.credential_id ? 'success' : 'warning'}>{tab.row.credential_name || 'No credential assigned'}</Badge></div>
+            <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <CardHeader className="shrink-0"><div><CardTitle className="flex items-center gap-2"><IconDeviceDesktop className="size-4 text-primary" /> Windows remote endpoint</CardTitle><CardDescription>Connect through the built-in HyperFamily RDP gateway. The remote desktop is rendered inside this tab.</CardDescription></div></CardHeader>
+              <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden pt-2">
                 {tab.rdpSession ? (
-                  <div className="space-y-2">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
                     <IronRdpDisplay session={tab.rdpSession} onCredentialsConsumed={() => updateTab(tab.key, { rdpSession: tab.rdpSession ? { ...tab.rdpSession, password: '' } : undefined })} />
                     <div className="flex justify-end"><Button size="sm" variant="outline" onClick={() => updateTab(tab.key,{rdpSession:undefined,notice:'RDP session closed.'})}>Close RDP session</Button></div>
                   </div>
                 ) : (
-                  <div className="grid min-h-[220px] place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-6 text-center">
+                  <div className="grid min-h-0 flex-1 place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-6 text-center">
                     <div className="max-w-md"><div className="mx-auto grid size-12 place-items-center rounded-xl bg-primary/10 text-primary"><IconDeviceDesktop className="size-6"/></div><p className="mt-3 text-sm font-semibold">Remote desktop is ready</p><p className="mt-1 text-xs text-muted-foreground">Start an in-app RDP connection using the credential assigned in Credential Manager. The connection ticket is short-lived and restricted to this device.</p><Button className="mt-4" size="sm" onClick={() => void connectRdp(tab)} disabled={tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconDeviceDesktop className="size-3.5"/>{tab.busy ? 'Connecting…' : 'Connect with HyperFamily'}</Button></div>
                   </div>
                 )}
@@ -522,7 +517,6 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
               </CardContent>
             </Card>
           )}
-          <p className="text-[10px] text-muted-foreground">Note: devices using ActiveX, native browser plugins, WebSockets on nonstandard ports, or multi-host redirection may not be fully compatible with the embedded HTTP session.</p>
         </div>
 
             </div>

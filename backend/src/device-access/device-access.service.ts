@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -17,6 +17,29 @@ export function isAllowedRemoteDeviceUrl(url: URL, ip: string, configuredPort: n
   return protocolOk && url.hostname === ip && !url.username && !url.password &&
     Number.isInteger(port) && port >= 1 && port <= 65535 &&
     (port === configuredPort || port === 80 || port === 443);
+}
+
+function remoteErrorCode(error: unknown): string {
+  return String((error as NodeJS.ErrnoException | undefined)?.code ?? '');
+}
+
+export function isRemoteCertificateError(error: unknown): boolean {
+  const code = remoteErrorCode(error);
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return [
+    'DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY','ERR_TLS_CERT_ALTNAME_INVALID','CERT_HAS_EXPIRED',
+    'ERR_CERT_AUTHORITY_INVALID','ERR_TLS_CERT_ALTNAME_CHECK_FAILED'
+  ].includes(code) || /self.signed certificate|unable to verify|certificate has expired|certificate is not trusted|altname/i.test(message);
+}
+
+export function isRemoteProtocolError(error: unknown): boolean {
+  const code = remoteErrorCode(error);
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return [
+    'ECONNRESET','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH','ETIMEDOUT','EPROTO',
+    'ERR_SSL_WRONG_VERSION_NUMBER','ERR_SSL_PACKET_LENGTH_TOO_LONG','ERR_SSL_UNSUPPORTED_PROTOCOL'
+  ].includes(code) || /socket hang up|wrong version number|unexpected eof|ssl routines/i.test(message);
 }
 
 export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
@@ -431,8 +454,7 @@ export class DeviceAccessService {
   }
 
 
-  startRemoteSession(targetType: 'ilo' | 'device', targetId: string, allowInvalidTls: boolean, actor: string) {
-    if (typeof allowInvalidTls !== 'boolean') throw new BadRequestException('allowInvalidTls must be a boolean.');
+  startRemoteSession(targetType: 'ilo' | 'device', targetId: string, actor: string) {
     let target: { name:string; management_ip:string; port:number; secure:number; credential_id:string|null };
     if (targetType === 'ilo') {
       if (!/^[0-9a-f-]{36}$/i.test(targetId)) throw new BadRequestException('Invalid iLO branch id.');
@@ -467,8 +489,6 @@ export class DeviceAccessService {
     if (!target.credential_id) throw new BadRequestException('Assign a credential in Credential Manager before opening this device.');
     const credentialExists = this.db.connection.prepare('SELECT 1 FROM access_credentials WHERE id=?').get(target.credential_id);
     if (!credentialExists) throw new BadRequestException('The assigned credential no longer exists.');
-    // This exception is applied only to HTTPS requests by the proxy. Permit it
-    // for HTTP-configured devices too, because their UI may redirect to HTTPS.
     const token = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const sessionId = randomUUID();
@@ -477,8 +497,8 @@ export class DeviceAccessService {
       INSERT INTO device_remote_sessions(id,token_hash,actor_user_id,target_type,target_id,upstream_ip,upstream_port,upstream_secure,
         allow_invalid_tls,credential_id,cookies_json,expires_at)
       VALUES(?,?,?,?,?,?,?,?,?,?, '{}',?)
-    `).run(sessionId,tokenHash,actor,targetType,targetId,ip,target.port,target.secure?1:0,allowInvalidTls?1:0,target.credential_id,expiresAt);
-    this.audit(actor,'remote.session_started',targetId,{targetType,ip,port:target.port,secure:Boolean(target.secure),allowInvalidTls});
+    `).run(sessionId,tokenHash,actor,targetType,targetId,ip,target.port,target.secure?1:0,0,target.credential_id,expiresAt);
+    this.audit(actor,'remote.session_started',targetId,{targetType,ip,port:target.port,preferredProtocol:target.secure?'https':'http',protocolDetection:'automatic'});
     return {
       token,
       url:'/api/v1/device-access/remote/content?session='+encodeURIComponent(token)+'&path=%2F',
@@ -539,9 +559,9 @@ export class DeviceAccessService {
     if (!isAllowedRemoteDeviceUrl(upstreamUrl,String(session.upstream_ip),Number(session.upstream_port)) || !['http:','https:'].includes(upstreamUrl.protocol)) {
       throw new BadRequestException('Remote links may only address the selected management device on its HTTP/HTTPS ports.');
     }
-    const upstreamPort = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
+    let upstreamPort = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
     const resourcePath=upstreamUrl.pathname+upstreamUrl.search;
-    const upstreamOrigin=upstreamUrl.origin;
+    let upstreamOrigin=upstreamUrl.origin;
     const password=openSecret({ciphertext:session.password_ciphertext,iv:session.password_iv,tag:session.password_tag});
     const cookies=JSON.parse(String(session.cookies_json||'{}')) as Record<string,string>;
     const cookieHeader=Object.entries(cookies).map(([key,value])=>key+'='+value).join('; ');
@@ -553,40 +573,102 @@ export class DeviceAccessService {
       'if-match','if-unmodified-since','x-requested-with','x-csrftoken','x-csrf-token','x-xsrf-token',
       'x-request-verification-token','x-request-id','x-auth-token'
     ];
-    const headers:Record<string,string>={
-      host:upstreamUrl.host,
-      origin:upstreamOrigin,
-      referer:upstreamOrigin+resourcePath,
-      'accept-encoding':'identity',
-    };
+    const headers:Record<string,string>={'accept-encoding':'identity'};
     for(const key of allowedHeaders){const value=incomingHeaders[key];if(value)headers[key]=value;}
     if(cookieHeader)headers.cookie=cookieHeader;
 
-    const makeRequest=(authorization?:string)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
-      const isHttps=upstreamUrl.protocol==='https:';
+    const persistDetectedTransport=(url:URL,allowInvalidTls:boolean)=>{
+      upstreamUrl=url;
+      upstreamPort=Number(url.port||(url.protocol==='https:'?443:80));
+      upstreamOrigin=url.origin;
+      session.upstream_secure=url.protocol==='https:'?1:0;
+      session.upstream_port=upstreamPort;
+      session.allow_invalid_tls=allowInvalidTls?1:0;
+      this.db.connection.prepare('UPDATE device_remote_sessions SET upstream_port=?,upstream_secure=?,allow_invalid_tls=? WHERE id=?')
+        .run(upstreamPort,session.upstream_secure,session.allow_invalid_tls,session.id);
+    };
+
+    const makeRequest=(authorization?:string,requestUrl:URL=upstreamUrl,allowUntrustedCertificate=false)=>new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:Buffer}>((resolve,reject)=>{
+      const isHttps=requestUrl.protocol==='https:';
       const transport=isHttps?https:http;
-      const requestHeaders={...headers,...(authorization?{authorization}:{})};
+      const requestHeaders={
+        ...headers,
+        host:requestUrl.host,
+        origin:requestUrl.origin,
+        referer:requestUrl.origin+resourcePath,
+        ...(authorization?{authorization}:{}),
+      };
       const requestOptions: http.RequestOptions = {
-        hostname:upstreamUrl.hostname,
-        port:upstreamPort,
+        hostname:requestUrl.hostname,
+        port:Number(requestUrl.port||(isHttps?443:80)),
         path:resourcePath,
         method:normalizedMethod,
         headers:requestHeaders,
-        timeout:25_000,
-        ...(isHttps?{agent:new https.Agent({rejectUnauthorized:!Boolean(session.allow_invalid_tls)})}:{}),
+        timeout:8_000,
+        ...(isHttps?{agent:new https.Agent({rejectUnauthorized:!(Boolean(session.allow_invalid_tls)||allowUntrustedCertificate)})}:{}),
       };
       const request=transport.request(requestOptions,(response)=>{
         const chunks:Buffer[]=[];
         response.on('data',(chunk:Buffer|string)=>chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)));
         response.on('end',()=>resolve({status:response.statusCode??502,headers:response.headers as Record<string,string|string[]|undefined>,body:Buffer.concat(chunks)}));
       });
-      request.on('timeout',()=>request.destroy(new Error('The management device did not respond within 25 seconds.')));
+      request.on('timeout',()=>{
+        const timeoutError=new Error('The management device did not respond within 8 seconds.') as NodeJS.ErrnoException;
+        timeoutError.code='ETIMEDOUT';
+        request.destroy(timeoutError);
+      });
       request.on('error',reject);
       if(body&&body.length)request.write(body);
       request.end();
     });
 
-    let upstream=await makeRequest();
+    const requestCandidate=async(authorization?:string,url:URL=upstreamUrl)=>{
+      try {
+        return await makeRequest(authorization,url);
+      } catch(error) {
+        if(url.protocol==='https:'&&!Boolean(session.allow_invalid_tls)&&isRemoteCertificateError(error)){
+          // Automatically retry only a certificate-validation failure. The
+          // exception is session-scoped, recorded in SQLite, and never enables
+          // arbitrary destinations because the target IP remains fixed.
+          const response=await makeRequest(authorization,url,true);
+          persistDetectedTransport(url,true);
+          return response;
+        }
+        throw error;
+      }
+    };
+
+    const makeAutomaticRequest=async(authorization?:string)=>{
+      try {
+        return await requestCandidate(authorization,upstreamUrl);
+      } catch(firstError) {
+        if(!['GET','HEAD'].includes(normalizedMethod)||!isRemoteProtocolError(firstError))throw firstError;
+        const candidates:URL[]=[];
+        const addCandidate=(protocol:'http:'|'https:',port:number)=>{
+          const candidate=new URL(upstreamUrl.href);
+          candidate.protocol=protocol;
+          candidate.port=String(port);
+          if(candidate.href!==upstreamUrl.href&&!candidates.some(item=>item.href===candidate.href))candidates.push(candidate);
+        };
+        addCandidate(upstreamUrl.protocol==='https:'?'http:':'https:',upstreamPort);
+        if(upstreamPort!==443)addCandidate('https:',443);
+        if(upstreamPort!==80)addCandidate('http:',80);
+        let lastError:unknown=firstError;
+        for(const candidate of candidates){
+          try {
+            const response=await requestCandidate(authorization,candidate);
+            persistDetectedTransport(candidate,Boolean(session.allow_invalid_tls));
+            return response;
+          } catch(error) {
+            lastError=error;
+          }
+        }
+        const detail=lastError instanceof Error?lastError.message:'No HTTP/HTTPS endpoint responded.';
+        throw new BadGatewayException('Automatic HTTP/HTTPS detection failed for '+session.upstream_ip+'. '+detail);
+      }
+    };
+
+    let upstream=await makeAutomaticRequest();
     if(upstream.status===401){
       const challengeHeader=upstream.headers['www-authenticate'];
       const challenges=Array.isArray(challengeHeader)?challengeHeader:[String(challengeHeader??'')];
@@ -595,7 +677,7 @@ export class DeviceAccessService {
       let authorization='';
       if(digest)authorization=this.digestAuthorization(digest.replace(/^Digest\s+/i,''),session.username,password,normalizedMethod,resourcePath);
       else if(basic)authorization='Basic '+Buffer.from(session.username+':'+password,'utf8').toString('base64');
-      if(authorization)upstream=await makeRequest(authorization);
+      if(authorization)upstream=await makeAutomaticRequest(authorization);
     }
 
     const setCookies=upstream.headers['set-cookie'];

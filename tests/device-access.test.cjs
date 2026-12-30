@@ -12,7 +12,7 @@ process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'device-access.sqli
 process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
-const { DeviceAccessService, remoteDeviceOrigin, isAllowedRemoteDeviceUrl } = require('../backend-dist/device-access/device-access.service.js');
+const { DeviceAccessService, remoteDeviceOrigin, isAllowedRemoteDeviceUrl, isRemoteCertificateError, isRemoteProtocolError } = require('../backend-dist/device-access/device-access.service.js');
 const { RdpGatewayService, parseRdcRequest, buildRdcResponse, buildRdcError, authorizeRdpUpgrade } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
@@ -272,6 +272,13 @@ test('each branch has one iLO record and credentials are returned only on explic
 });
 
 
+test('remote connection auto-detection distinguishes certificate trust errors from protocol mismatches', () => {
+  assert.equal(isRemoteCertificateError(Object.assign(new Error('self signed certificate'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' })), true);
+  assert.equal(isRemoteCertificateError(Object.assign(new Error('wrong version number'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' })), false);
+  assert.equal(isRemoteProtocolError(Object.assign(new Error('wrong version number'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' })), true);
+  assert.equal(isRemoteProtocolError(Object.assign(new Error('self signed certificate'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' })), false);
+});
+
 test('remote origin normalization omits standard HTTP and HTTPS ports', () => {
   assert.equal(remoteDeviceOrigin(false, '172.18.168.50', 80), 'http://172.18.168.50');
   assert.equal(remoteDeviceOrigin(true, '172.18.168.30', 443), 'https://172.18.168.30');
@@ -294,14 +301,16 @@ test('in-app remote session proxies NVR requests through the configured device a
     const credential = service.createCredential({
       name: 'NVR remote proxy test', username: 'admin', password: 'Nvr!Secret', domain: ''
     }, actor);
-    service.saveDevice('nvr-device-access', port, credential.id, false, actor);
-    const session = service.startRemoteSession('device', 'nvr-device-access', false, actor);
-    const tlsRedirectSession = service.startRemoteSession('device', 'nvr-device-access', true, actor);
-    assert.ok(tlsRedirectSession.token);
+    service.saveDevice('nvr-device-access', port, credential.id, true, actor);
+    const session = service.startRemoteSession('device', 'nvr-device-access', actor);
     const result = await service.proxyRemoteRequest(session.token, '/remote-check', 'GET', {});
     assert.equal(result.status, 200);
     assert.equal(result.body.toString('utf8'), 'remote-ok');
     assert.match(session.url, /remote\/content\?session=/);
+    const tokenHash = crypto.createHash('sha256').update(session.token).digest('hex');
+    const detected = db.connection.prepare('SELECT upstream_secure,upstream_port,allow_invalid_tls FROM device_remote_sessions WHERE token_hash=?').get(tokenHash);
+    assert.equal(detected.upstream_secure, 0, 'HTTP endpoint is detected even when HTTPS is configured as the preference');
+    assert.equal(detected.upstream_port, port);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -451,7 +460,7 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
       name: 'NVR proxy UI test', username: 'admin', password: 'Nvr!Secret', domain: ''
     }, actor);
     service.saveDevice('nvr-proxy-ui-test', port, credential.id, false, actor);
-    const session = service.startRemoteSession('device', 'nvr-proxy-ui-test', false, actor);
+    const session = service.startRemoteSession('device', 'nvr-proxy-ui-test', actor);
 
     const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
     assert.equal(html.status, 200);

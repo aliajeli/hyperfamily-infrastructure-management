@@ -365,8 +365,34 @@ button:disabled,
 [aria-disabled='true'] {
   cursor: not-allowed;
 }
+:where(
+  button:not(:disabled):not([aria-disabled='true']),
+  a[href]:not([aria-disabled='true']),
+  [role='button']:not([aria-disabled='true']):not(:disabled),
+  [role='tab']:not([aria-disabled='true']):not(:disabled),
+  [role='option']:not([aria-disabled='true']),
+  [role='menuitem']:not([aria-disabled='true']),
+  [data-clickable='true']:not([aria-disabled='true']),
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  label:has(input:not(:disabled)),
+  summary,
+  select:not(:disabled)
+) {
+  cursor: pointer;
+}
 :where(input, select, textarea) {
   accent-color: var(--primary);
+}
+
+/* Remote is a viewport-fitted workspace: page controls stay fixed while
+   the device surface consumes only the remaining available height. */
+main.remote-desktop-main {
+  display: flex;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  flex-direction: column;
 }
 :where(table) {
   font-variant-numeric: tabular-nums;

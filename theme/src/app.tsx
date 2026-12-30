@@ -172,7 +172,7 @@ function Shell() {
         >
           <IconMenu2 className="size-5" />
         </button>
-        <main data-page={route.page} className={cn('min-w-0 min-h-screen overflow-x-clip p-4 pt-14 lg:p-6', route.page === 'Dashboard' && 'dashboard-page')}>
+        <main data-page={route.page} className={cn('min-w-0 min-h-screen overflow-x-clip p-4 pt-14 lg:p-6', route.page === 'Dashboard' && 'dashboard-page', route.page === 'RemoteDesktop' && 'remote-desktop-main')}>
           {console.error && (
             <div className="mb-3 flex items-center gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
               <IconAlertTriangle className="size-4 shrink-0" /> {console.error}

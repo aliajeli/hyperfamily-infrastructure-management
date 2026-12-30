@@ -77,8 +77,8 @@ export function PageFrame({ page, children }: { page: string; children: ReactNod
     <HeadingContext.Provider value={setHeadingOverride}>
     <ActionsContext.Provider value={host}>
       <TabsContext.Provider value={tabsHost}>
-      <div className="flex min-w-0 flex-col gap-3">
-        <section className="page-frame-header relative grid min-h-[116px] w-full grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-center gap-4 overflow-hidden rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
+      <div className={page === 'RemoteDesktop' ? "remote-page-frame flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden" : "flex min-w-0 flex-col gap-3"}>
+        <section className="page-frame-header relative grid min-h-[116px] w-full shrink-0 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-center gap-4 overflow-hidden rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0 opacity-80"
@@ -99,8 +99,8 @@ export function PageFrame({ page, children }: { page: string; children: ReactNod
           </div>
           <div ref={setHost} className="page-actions-host relative flex min-w-0 flex-wrap items-center justify-end gap-2" />
         </section>
-        <div ref={setTabsHost} className="page-tabs-host" />
-        {children}
+        <div ref={setTabsHost} className={page === 'RemoteDesktop' ? "page-tabs-host shrink-0" : "page-tabs-host"} />
+        <div className={page === 'RemoteDesktop' ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : ""}>{children}</div>
       </div>
       </TabsContext.Provider>
     </ActionsContext.Provider>

@@ -1202,7 +1202,7 @@ export const api = {
     saveDevice: (id:string,input:{port:number;credentialId:string|null;secure?:boolean}) => request('/api/v1/device-access/devices/'+encodeURIComponent(id),json('PUT',input)),
     credentialTypes: () => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types'),
     saveCredentialType: (type:string,credentialId:string|null) => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types/'+encodeURIComponent(type),json('PUT',{credentialId})),
-    startRemoteSession: (targetType:'ilo'|'device',targetId:string,allowInvalidTls:boolean) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId,allowInvalidTls})),
+    startRemoteSession: (targetType:'ilo'|'device',targetId:string) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId})),
     startRdpSession: (deviceId:string) => request<RdpConnectionSession>('/api/v1/device-access/rdp/session',json('POST',{deviceId})),
 
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
