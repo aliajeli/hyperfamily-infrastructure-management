@@ -87,6 +87,7 @@ export class DeviceAccessRemoteProxyController {
       for(const [key,value] of Object.entries(result.headers))if(value!==undefined)res.setHeader(key,value);
       const appHost=req.get('host')||'localhost';
       const appOrigin=`${req.protocol}://${appHost}`;
+      const secure=req.secure||req.get('x-forwarded-proto')==='https';
       const alternateAppOrigin=`${req.protocol==='https'?'http':'https'}://${appHost}`;
       const appOrigins=`${appOrigin} ${alternateAppOrigin}`;
       const wsOrigins=`${secure?'wss':'ws'}://${appHost} ${secure?'ws':'wss'}://${appHost}`;
