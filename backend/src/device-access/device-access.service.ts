@@ -874,6 +874,11 @@ export class DeviceAccessService {
       }).replace(/</g,'\\u003c');
       const injected=`<script>(function(){
         const c=${loginConfig};
+        const report=(event,severity,fields={})=>{try{window.parent.postMessage({type:'HF_REMOTE_DIAGNOSTIC',diagnosticId:c.diagnosticId,event:{source:'browser',event,severity,...fields}},'*')}catch(e){}};
+        const describeUrl=value=>{try{return new URL(String(value),c.base+c.path).href}catch(e){return String(value).slice(0,800)}};
+        window.addEventListener('error',event=>report('javascript.error','error',{url:event.filename||'',message:event.message||'Script error',details:{line:event.lineno||0,column:event.colno||0}}));
+        window.addEventListener('unhandledrejection',event=>report('javascript.unhandled_rejection','error',{message:String(event.reason&&event.reason.message||event.reason||'Unhandled promise rejection')}));
+        report('browser.document_script_started','info',{targetUrl:c.base});
         const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';
         const wsProxy='/api/v1/device-access/remote/socket?session='+encodeURIComponent(c.token)+'&path=';
         const isLoopbackHost=hostname=>{const h=String(hostname).toLowerCase().replace(/^\[/,'').replace(/\]$/,'').replace(/\.$/,'');return h==='localhost'||h.endsWith('.localhost')||h==='::1'||/^127(?:\.\d{1,3}){3}$/.test(h)};
@@ -882,11 +887,40 @@ export class DeviceAccessService {
         const routeSocket=v=>{try{const u=new URL(String(v),c.base+c.path);if(!isAllowed(u))return v;u.protocol=u.protocol==='https:'||u.protocol==='wss:'?'wss:':'ws:';const p=new URL(wsProxy,location.href);p.protocol=location.protocol==='https:'?'wss:':'ws:';p.searchParams.set('path',u.href);return p.href}catch(e){return v}};
         try{
           const f=window.fetch.bind(window);
-          window.fetch=(input,init)=>{try{if(input instanceof Request){const routed=route(input.url);return f(routed===input.url?input:new Request(routed,input),{...(init||{}),credentials:'include'})}if(typeof input==='string'||input instanceof URL)return f(route(String(input)),{...(init||{}),credentials:'include'})}catch(e){}return f(input,{...(init||{}),credentials:'include'})};
+          window.fetch=(input,init)=>{
+            const raw=input instanceof Request?input.url:String(input);
+            const routed=route(raw);
+            const actual=input instanceof Request?(routed===raw?input:new Request(routed,input)):routed;
+            const started=Date.now();
+            return f(actual,{...(init||{}),credentials:'include'}).then(response=>{
+              if(!response.ok)report('fetch.http_error','error',{method:(init&&init.method)||'GET',url:raw,targetUrl:routed,statusCode:response.status,details:{elapsedMs:Date.now()-started}});
+              return response;
+            },error=>{
+              report('fetch.network_error','error',{method:(init&&init.method)||'GET',url:raw,targetUrl:routed,code:String(error&&error.name||'FETCH_ERROR'),message:String(error&&error.message||error)});
+              throw error;
+            });
+          };
           const xo=XMLHttpRequest.prototype.open;
-          XMLHttpRequest.prototype.open=function(m,u,...rest){return xo.call(this,m,route(String(u)),...rest)};
+          XMLHttpRequest.prototype.open=function(m,u,...rest){
+            const raw=String(u),routed=route(raw),xhr=this,started=Date.now();
+            this.addEventListener('loadend',()=>{
+              if(xhr.status===0||xhr.status>=400)report('xhr.http_or_network_error','error',{method:String(m),url:raw,targetUrl:routed,statusCode:xhr.status,details:{elapsedMs:Date.now()-started}});
+            },{once:true});
+            return xo.call(this,m,routed,...rest);
+          };
           const NativeWebSocket=window.WebSocket;
-          const RoutedWebSocket=function(url,protocols){return protocols===undefined?new NativeWebSocket(routeSocket(url)):new NativeWebSocket(routeSocket(url),protocols)};
+          const RoutedWebSocket=function(url,protocols){
+            const raw=String(url),routed=routeSocket(raw);
+            const socket=protocols===undefined?new NativeWebSocket(routed):new NativeWebSocket(routed,protocols);
+            const fields={method:'WEBSOCKET',url:raw,targetUrl:routed};
+            report('websocket.connecting','info',fields);
+            socket.addEventListener('open',()=>report('websocket.open','info',fields),{once:true});
+            socket.addEventListener('error',()=>report('websocket.error','error',fields));
+            socket.addEventListener('close',event=>{
+              if(event.code!==1000)report('websocket.closed_abnormally','warning',{...fields,details:{closeCode:event.code,closeReason:String(event.reason||'').slice(0,150)}});
+            },{once:true});
+            return socket;
+          };
           RoutedWebSocket.prototype=NativeWebSocket.prototype;
           Object.setPrototypeOf(RoutedWebSocket,NativeWebSocket);
           window.WebSocket=RoutedWebSocket;

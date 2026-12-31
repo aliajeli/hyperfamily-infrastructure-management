@@ -3,7 +3,7 @@ import { IconBroadcast, IconCircleDot, IconDeviceDesktop, IconKey, IconLayoutDas
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RdpConnectionSession } from '@/lib/api';
+import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RemoteDiagnosticEventInput, type RdpConnectionSession } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { PageActions, PageTabs } from '@/components/layout/page-frame';
 import { cn } from '@/lib/utils';
@@ -15,6 +15,7 @@ type RemoteTab = {
   frameUrl: string;
   frameLoading: boolean;
   expiresAt: string;
+  diagnosticId: string;
   busy: boolean;
   error: string;
   notice: string;
@@ -223,6 +224,9 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const [tabs, setTabs] = useState<RemoteTab[]>([]);
   const [activeKey, setActiveKey] = useState('workspace');
   const [loading, setLoading] = useState(true);
+  const tabsRef = useRef<RemoteTab[]>([]);
+  const localDiagnosticEventsRef = useRef<Map<string, RemoteDiagnosticEventInput[]>>(new Map());
+  tabsRef.current = tabs;
   const [error, setError] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const initialTargetOpened = useRef(false);
@@ -248,6 +252,38 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
     [rows],
   );
 
+
+  useEffect(() => {
+    const onRemoteDiagnostic = (event: MessageEvent) => {
+      const data = event.data as {type?:string;diagnosticId?:string;event?:RemoteDiagnosticEventInput}|null;
+      if (!data || data.type !== 'HF_REMOTE_DIAGNOSTIC' || typeof data.diagnosticId !== 'string' || !data.event) return;
+      const frame = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[data-hf-remote-diagnostic]'))
+        .find(item => item.dataset.hfRemoteDiagnostic === data.diagnosticId);
+      if (!frame || event.source !== frame.contentWindow) return;
+      const tab = tabsRef.current.find(item => item.diagnosticId === data.diagnosticId);
+      if (!tab) return;
+      const entry:RemoteDiagnosticEventInput = {
+        source:'browser',
+        event:String(data.event.event||'browser.event').slice(0,80),
+        severity:data.event.severity||'info',
+        method:data.event.method,
+        url:data.event.url,
+        targetUrl:data.event.targetUrl,
+        statusCode:data.event.statusCode,
+        code:data.event.code,
+        message:data.event.message,
+        details:data.event.details,
+      };
+      const current=localDiagnosticEventsRef.current.get(data.diagnosticId)||[];
+      current.push(entry);
+      if(current.length>200)current.splice(0,current.length-200);
+      localDiagnosticEventsRef.current.set(data.diagnosticId,current);
+      void api.deviceAccess.recordRemoteDiagnostic(data.diagnosticId,entry).catch(()=>{});
+    };
+    window.addEventListener('message',onRemoteDiagnostic);
+    return ()=>window.removeEventListener('message',onRemoteDiagnostic);
+  }, []);
+
   const groups = useMemo<TargetGroup[]>(() => {
     const grouped = new Map<string, DeviceAccessRecord[]>();
     for (const row of targets) {
@@ -261,6 +297,45 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
     setTabs((current) => current.map((tab) => tab.key === key ? { ...tab, ...patch } : tab));
   }, []);
 
+
+  const exportDiagnostics = useCallback(async (tab:RemoteTab) => {
+    if(!tab.diagnosticId)return;
+    try{
+      const report=await api.deviceAccess.remoteDiagnosticReport(tab.diagnosticId);
+      const localEvents=localDiagnosticEventsRef.current.get(tab.diagnosticId)||[];
+      const merged={
+        ...report,
+        events:[
+          ...report.events,
+          ...localEvents.map(event=>({
+            timestamp:new Date().toISOString(),
+            source:event.source||'browser',
+            event:event.event,
+            severity:event.severity||'info',
+            method:event.method||null,
+            requestedUrl:event.url||null,
+            targetUrl:event.targetUrl||null,
+            protocol:null,hostname:null,port:null,
+            statusCode:event.statusCode??null,errorCode:event.code||null,
+            errorMessage:event.message||null,details:event.details||{}
+          }))
+        ].sort((a,b)=>a.timestamp.localeCompare(b.timestamp))
+      };
+      const blob=new Blob([JSON.stringify(merged,null,2)],{type:'application/json'});
+      const href=URL.createObjectURL(blob);
+      const anchor=document.createElement('a');
+      anchor.href=href;
+      anchor.download='HyperFamily-Remote-Diagnostics-'+tab.row.name.replace(/[^a-z0-9_-]/gi,'_')+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(href),30000);
+      updateTab(tab.key,{notice:'Diagnostic report downloaded. Send this JSON file for analysis.',error:''});
+    }catch(cause){
+      updateTab(tab.key,{error:cause instanceof Error?cause.message:'Could not export the remote diagnostic report.'});
+    }
+  },[updateTab]);
+
   const connectTab = useCallback(async (tab: RemoteTab) => {
     if (!isBrowserTarget(tab.row)) return;
     if (!tab.row.management_ip || !tab.row.credential_id) {
@@ -268,13 +343,21 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       return;
     }
     updateTab(tab.key, { busy: true, error: '', notice: '', frameUrl: '', frameLoading: false, expiresAt: '' });
+    let diagnosticId = '';
     try {
       const type = tab.row.assignment_type === 'ilo' ? 'ilo' : 'device';
       const session = await api.deviceAccess.startRemoteSession(type, tab.row.target_id);
+      diagnosticId = session.diagnosticId;
+      updateTab(tab.key,{diagnosticId});
       // Probe the upstream root before rendering the iframe. A self-signed TLS
       // failure or an unreachable IP must be visible in the HyperFamily page,
       // not hidden inside a blank cross-origin frame.
       const probe = await fetch(session.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'follow' });
+      await api.deviceAccess.recordRemoteDiagnostic(diagnosticId,{
+        source:'ui',event:'initial_probe.response',severity:probe.ok?'info':'error',
+        method:'GET',url:session.url,targetUrl:probe.url,statusCode:probe.status,
+        details:{redirected:probe.redirected,contentType:probe.headers.get('content-type')||''}
+      }).catch(()=>{});
       if (!probe.ok) {
         const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 360);
         await probe.body?.cancel().catch(() => {});
@@ -284,10 +367,17 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       updateTab(tab.key, {
         frameUrl: session.url,
         expiresAt: session.expiresAt,
+        diagnosticId:session.diagnosticId,
         frameLoading: true,
         notice: '',
       });
     } catch (cause) {
+      if(diagnosticId){
+        void api.deviceAccess.recordRemoteDiagnostic(diagnosticId,{
+          source:'ui',event:'initial_probe.failed',severity:'error',method:'GET',
+          message:cause instanceof Error?cause.message:String(cause)
+        }).catch(()=>{});
+      }
       updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal remote session.' });
     } finally {
       updateTab(tab.key, { busy: false });
@@ -307,6 +397,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       frameUrl: '',
       frameLoading: false,
       expiresAt: '',
+      diagnosticId:'',
       busy: false,
       error: '',
       notice: '',
@@ -479,8 +570,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
             {tab.row.device_type === 'nvr' && <div className="rounded-lg border border-info/20 bg-info/5 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">Hikvision live view uses device WebSocket ports 7681/7682 when plug-in-free streaming is supported. The optional LocalServiceComponents helper runs on the browser workstation and uses its own 127.0.0.1 ports; HyperFamily keeps those local addresses unchanged.</div>}
             <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <CardHeader className="shrink-0">
-                <div><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle></div>
-                {tab.frameUrl && <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>}
+                <div className="flex min-w-0 items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle><div className="flex shrink-0 items-center gap-1">{tab.diagnosticId && <Button size="sm" variant="outline" onClick={() => void exportDiagnostics(tab)}>Export diagnostics</Button>}{tab.frameUrl && <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>}</div></div>
               </CardHeader>
               <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2">
 
@@ -491,7 +581,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-background">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 py-2"><div className="flex items-center gap-2 text-[10px] text-muted-foreground"><span className="size-2 rounded-full bg-success" /><span>Embedded management session</span>{tab.expiresAt && <span>· Expires {new Date(tab.expiresAt).toLocaleTimeString()}</span>}</div><Badge variant="success">Inside app</Badge></div>
-                    <iframe key={tab.frameUrl} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => updateTab(tab.key, { frameLoading: false })} className="min-h-0 w-full flex-1 border-0 bg-white" />
+                    <iframe key={tab.frameUrl} data-hf-remote-diagnostic={tab.diagnosticId} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => { updateTab(tab.key, { frameLoading: false }); if(tab.diagnosticId) void api.deviceAccess.recordRemoteDiagnostic(tab.diagnosticId,{source:'ui',event:'iframe.loaded',severity:'info',method:'GET',url:tab.frameUrl,details:{frameLoaded:true}}).catch(()=>{}); }} className="min-h-0 w-full flex-1 border-0 bg-white" />
                   </div>
                 )}
               </CardContent>

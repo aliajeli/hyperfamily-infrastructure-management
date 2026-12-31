@@ -554,6 +554,23 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     }, actor);
     service.saveDevice('nvr-proxy-ui-test', port, credential.id, false, actor);
     const session = service.startRemoteSession('device', 'nvr-proxy-ui-test', actor);
+    assert.ok(session.diagnosticId);
+    service.recordRemoteDiagnostic(session.diagnosticId,actor,{
+      source:'browser',event:'websocket.error',severity:'error',method:'WEBSOCKET',
+      url:'ws://127.0.0.1:33686/system.webconnect?session=SensitiveSessionValue',
+      targetUrl:'wss://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket',
+      code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue',
+      details:{readyState:3,closeCode:1006,secret:'must-not-be-stored'}
+    });
+    const diagnosticReport=service.remoteDiagnosticReport(session.diagnosticId,actor);
+    const diagnosticText=JSON.stringify(diagnosticReport);
+    assert.ok(diagnosticReport.events.some(event=>event.event==='session.started'));
+    assert.ok(diagnosticReport.events.some(event=>event.event==='upstream.html_response'));
+    assert.ok(diagnosticReport.events.some(event=>event.event==='websocket.error'&&event.port===17990&&event.errorCode==='ECONNREFUSED'));
+    assert.ok(!diagnosticText.includes('SensitiveSessionValue'));
+    assert.ok(!diagnosticText.includes('SensitiveConsoleTicket'));
+    assert.ok(!diagnosticText.includes('SensitiveValue'));
+    assert.throws(()=>service.remoteDiagnosticReport(session.diagnosticId,'another-user'),/not found/i);
 
     const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
     assert.equal(html.status, 200);
@@ -561,6 +578,9 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /remote\/content\?session=/);
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);
+    assert.match(htmlBody, /HF_REMOTE_DIAGNOSTIC/);
+    assert.match(htmlBody, /diagnosticId/);
+    assert.match(htmlBody, /websocket.connecting/);
     assert.match(htmlBody, /localStorage/);
     assert.ok(htmlBody.includes('"ports":[' + port + ',80,443,7681,7682]'));
     assert.ok(htmlBody.includes('"rewriteLoopback":false'));
@@ -575,6 +595,8 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
 
     const redirect = await service.proxyRemoteRequest(session.token, '/redirect', 'GET', {});
     assert.equal(redirect.status, 302);
+    const afterRedirectReport=service.remoteDiagnosticReport(session.diagnosticId,actor);
+    assert.ok(afterRedirectReport.events.some(event=>event.event==='redirect.followed'));
     const redirectedLocation = String(redirect.headers.location);
     assert.match(redirectedLocation, /remote\/content\?session=/);
     assert.match(decodeURIComponent(redirectedLocation), /https:\/\/127\.0\.0\.1\/login/);

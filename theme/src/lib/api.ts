@@ -1047,7 +1047,23 @@ export type DeviceAccessRecord = {
   override_credential_id:string|null; credential_id:string|null; default_credential_id:string|null; credential_name:string|null;
 };
 export type CredentialTypeAssignment = {device_type:string;credential_id:string;credential_name:string|null};
-export type RemoteSession = {url:string;deviceName:string;expiresAt:string};
+export type RemoteSession = {url:string;deviceName:string;expiresAt:string;diagnosticId:string};
+export type RemoteDiagnosticEventInput = {
+  source?: 'browser'|'ui'; event: string; severity?: 'info'|'warning'|'error';
+  method?: string; url?: string; targetUrl?: string; statusCode?: number;
+  code?: string; message?: string; details?: Record<string,string|number|boolean|null>;
+};
+export type RemoteDiagnosticReport = {
+  reportVersion:number; generatedAt:string; diagnosticId:string;
+  target:{type:string;id:string;ip:string;configuredPort:number;preferredProtocol:string};
+  sessionCreatedAt:string;
+  events:Array<{
+    timestamp:string;source:string;event:string;severity:string;method:string|null;
+    requestedUrl:string|null;targetUrl:string|null;protocol:string|null;hostname:string|null;
+    port:number|null;statusCode:number|null;errorCode:string|null;errorMessage:string|null;
+    details:Record<string,string|number|boolean|null>;
+  }>;
+};
 export type RdpConnectionSession = {deviceName:string;host:string;port:number;username:string;domain:string;password:string;authToken:string;proxyPath:string;expiresAt:string};
 
 /** What a read taken from an open terminal session collected. */
@@ -1203,6 +1219,8 @@ export const api = {
     credentialTypes: () => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types'),
     saveCredentialType: (type:string,credentialId:string|null) => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types/'+encodeURIComponent(type),json('PUT',{credentialId})),
     startRemoteSession: (targetType:'ilo'|'device',targetId:string) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId})),
+    recordRemoteDiagnostic: (id:string,event:RemoteDiagnosticEventInput) => request<{recorded:boolean}>('/api/v1/device-access/remote/diagnostics/'+encodeURIComponent(id),json('POST',event)),
+    remoteDiagnosticReport: (id:string) => request<RemoteDiagnosticReport>('/api/v1/device-access/remote/diagnostics/'+encodeURIComponent(id)),
     startRdpSession: (deviceId:string) => request<RdpConnectionSession>('/api/v1/device-access/rdp/session',json('POST',{deviceId})),
 
     launch: (id:string) => request<{uri:string;deviceName:string;ip:string;port:number}>('/api/v1/device-access/devices/'+encodeURIComponent(id)+'/launch'),
