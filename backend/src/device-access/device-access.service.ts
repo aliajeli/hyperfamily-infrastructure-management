@@ -885,7 +885,7 @@ export class DeviceAccessService {
       const injected=`<script>(function(){
         const c=${loginConfig};
         const report=(event,severity,fields={})=>{try{window.parent.postMessage({type:'HF_REMOTE_DIAGNOSTIC',diagnosticId:c.diagnosticId,event:{source:'browser',event,severity,...fields}},'*')}catch(e){}};
-        const describeUrl=value=>{try{const u=new URL(String(value),c.base+c.path);const nested=u.searchParams.get('path');return nested&&/^https?:\/\//i.test(nested)?nested:u.href}catch(e){return String(value).slice(0,800)}};
+        const describeUrl=value=>{try{const u=new URL(String(value),c.base+c.path);const nested=u.searchParams.get('path');return nested&&/^https?:\\/\\//i.test(nested)?nested:u.href}catch(e){return String(value).slice(0,800)}};
         const reportDocumentState=phase=>{try{const root=document.documentElement;const body=document.body;const metas=[...document.querySelectorAll('meta[http-equiv]')].filter(node=>String(node.httpEquiv).toLowerCase()==='refresh').length;report('document.lifecycle','info',{url:location.href,targetUrl:describeUrl(c.base+c.path),details:{phase,documentTitle:String(document.title||'').slice(0,160),readyState:document.readyState,domElementCount:root?root.getElementsByTagName('*').length:0,bodyTextLength:body?String(body.textContent||'').length:0,bodyHtmlLength:body?String(body.innerHTML||'').length:0,scriptCount:document.scripts.length,linkCount:document.querySelectorAll('link').length,formCount:document.forms.length,imageCount:document.images.length,frameCount:document.querySelectorAll('iframe,frame').length,metaRefreshCount:metas}})}catch(e){report('document.lifecycle.error','warning',{message:String(e&&e.message||e)})}};
         window.addEventListener('error',event=>report('javascript.error','error',{url:event.filename||'',targetUrl:event.filename||'',message:event.message||'Script error',details:{line:event.lineno||0,column:event.colno||0,sourceFile:event.filename||'',errorName:String(event.error&&event.error.name||'')}}));
         const resourceElementUrl=element=>element&&(element.currentSrc||element.src||element.href||element.data||element.action||'');
@@ -986,7 +986,7 @@ export class DeviceAccessService {
             if(!meta||String(meta.httpEquiv||'').toLowerCase()!=='refresh'||meta.dataset.hfDiagnosticSeen==='1')return;
             meta.dataset.hfDiagnosticSeen='1';
             const content=String(meta.content||'');
-            const match=content.match(/^\s*(\d+(?:\.\d+)?)\s*;\s*url\s*=\s*(.*?)\s*$/i);
+            const match=content.match(/^\\s*(\\d+(?:\\.\\d+)?)\\s*;\\s*url\\s*=\\s*(.*?)\\s*$/i);
             if(!match)return;
             const delay=Number(match[1]);
             const raw=match[2].replace(/^['"]|['"]$/g,'').trim();
