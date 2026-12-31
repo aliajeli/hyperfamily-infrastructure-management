@@ -570,6 +570,8 @@ export class DeviceAccessService {
     if (!session || session.actor_user_id!==actor || Number(session.expires_at)<Math.floor(Date.now()/1000)-3600) {
       throw new NotFoundException('Remote diagnostic session not found or expired.');
     }
+    const recent=this.db.connection.prepare('SELECT COUNT(*) AS total FROM device_remote_diagnostics WHERE session_id=? AND created_at>=?').get(diagnosticId,Date.now()-60_000) as {total:number};
+    if(Number(recent.total)>=180)return {recorded:false,rateLimited:true};
     writeRemoteDiagnostic(this.db.connection,diagnosticId,{...input,source:input.source==='ui'?'ui':'browser'});
     return {recorded:true};
   }
@@ -911,9 +913,9 @@ export class DeviceAccessService {
           const NativeWebSocket=window.WebSocket;
           const RoutedWebSocket=function(url,protocols){
             const raw=String(url),routed=routeSocket(raw);
-            const socket=protocols===undefined?new NativeWebSocket(routed):new NativeWebSocket(routed,protocols);
             const fields={method:'WEBSOCKET',url:raw,targetUrl:routed};
             report('websocket.connecting','info',fields);
+            const socket=protocols===undefined?new NativeWebSocket(routed):new NativeWebSocket(routed,protocols);
             socket.addEventListener('open',()=>report('websocket.open','info',fields),{once:true});
             socket.addEventListener('error',()=>report('websocket.error','error',fields));
             socket.addEventListener('close',event=>{

@@ -562,6 +562,7 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
       code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue',
       details:{readyState:3,closeCode:1006,secret:'must-not-be-stored'}
     });
+    const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
     const diagnosticReport=service.remoteDiagnosticReport(session.diagnosticId,actor);
     const diagnosticText=JSON.stringify(diagnosticReport);
     assert.ok(diagnosticReport.events.some(event=>event.event==='session.started'));
@@ -571,8 +572,6 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.ok(!diagnosticText.includes('SensitiveConsoleTicket'));
     assert.ok(!diagnosticText.includes('SensitiveValue'));
     assert.throws(()=>service.remoteDiagnosticReport(session.diagnosticId,'another-user'),/not found/i);
-
-    const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
     assert.equal(html.status, 200);
     const htmlBody = html.body.toString('utf8');
     assert.match(htmlBody, /remote\/content\?session=/);

@@ -46,7 +46,7 @@ export class DeviceAccessController {
   const result=this.service.startRemoteSession(String(i.targetType??'') as 'ilo'|'device',String(i.targetId??''),actor(req));
   const isHttps=req.secure||req.get('x-forwarded-proto')==='https';
   res.cookie('hf_remote_session',result.token,{httpOnly:true,sameSite:'strict',secure:isHttps,path:'/api/v1/device-access/remote/content',maxAge:20*60*1000});
-  return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt};
+  return {url:result.url,deviceName:result.deviceName,expiresAt:result.expiresAt,diagnosticId:result.diagnosticId};
  }
  @Get('devices/:id/launch') launch(@Param('id') id:string,@Req() req:Request){return this.service.launch(id,actor(req));}
  @Get('credentials') credentials(){return this.service.credentials();}

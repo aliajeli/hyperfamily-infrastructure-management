@@ -18,7 +18,7 @@ function shortText(value: unknown, max = 300): string {
   if (typeof value !== 'string') return '';
   return value
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\b(password|passwd|token|secret|authorization|cookie)\b\s*([=:])\s*[^&\s;,]+/gi, '$1$2[REDACTED]')
+    .replace(/\b(password|passwd|token|session|ticket|sid|jwt|secret|authorization|cookie|api[_-]?key)\b\s*([=:])\s*[^&\s;,]+/gi, '$1$2[REDACTED]')
     .slice(0, max);
 }
 
