@@ -562,6 +562,8 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);
     assert.match(htmlBody, /localStorage/);
+    assert.ok(htmlBody.includes('"ports":[' + port + ',80,443,7681,7682]'));
+    assert.ok(htmlBody.includes('"rewriteLoopback":false'));
     assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1\/login"/);
     assert.ok(htmlBody.includes('http://127.0.0.1:33686/assets/app.js'));
 
