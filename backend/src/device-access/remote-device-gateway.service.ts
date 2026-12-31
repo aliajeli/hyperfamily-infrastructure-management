@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { DatabaseService } from '../database/database.service';
 import { isAllowedRemoteDeviceUrl, normalizeRemoteDeviceUrl, remoteDeviceAllowedPorts, remoteDeviceOrigin } from './device-access.service';
+import { writeRemoteDiagnostic } from './remote-diagnostics';
 
 const REMOTE_SOCKET_PATH = '/api/v1/device-access/remote/socket';
 const MAX_REMOTE_WS_MESSAGE = 8 * 1024 * 1024;
@@ -68,6 +69,11 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
     `).get(tokenHash,Math.floor(Date.now()/1000)) as RemoteSessionRow|undefined;
   }
 
+  private diagnose(sessionId:string,event:string,severity:'info'|'warning'|'error',data:Record<string,unknown>={}):void{
+    try{writeRemoteDiagnostic(this.db.connection,sessionId,{source:'websocket',event,severity,...data})}
+    catch(error){this.logger.warn('Could not write remote diagnostic event: '+(error instanceof Error?error.message:'unknown error'))}
+  }
+
   attach(app:INestApplication):void{
     if(this.server)return;
     const httpServer=app.getHttpServer() as import('node:http').Server;
@@ -115,6 +121,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       }
 
       target.protocol=target.protocol==='https:'||target.protocol==='wss:'?'wss:':'ws:';
+      this.diagnose(session.id,'upstream.connecting','info',{method:'WEBSOCKET',url:rawPath,targetUrl:target.href,details:{configuredPort:Number(session.upstream_port),protocol:target.protocol}});
       const cookies=parseCookies(session.cookies_json);
       const cookieHeader=Object.entries(cookies).map(([key,value])=>key+'='+value).join('; ');
       const origin=target.protocol==='wss:'?'https:':'http:';
@@ -145,6 +152,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       };
 
       upstream.once('open',()=>{
+        this.diagnose(session.id,'upstream.open','info',{method:'WEBSOCKET',url:rawPath,targetUrl:target.href});
         if(cleaned){upstream.close();return;}
         wss.handleUpgrade(request,socket,head,(browser)=>{
           client=browser;
@@ -160,7 +168,11 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
             pending.push({data:chunk,binary:isBinary});
           });
           browser.on('close',(code,reason)=>cleanup(code||1000,reason.toString()||'Browser disconnected'));
-          browser.on('error',error=>{this.logger.warn('Browser remote WebSocket error: '+error.message);cleanup(1011,'Browser WebSocket error')});
+          browser.on('error',error=>{
+            this.logger.warn('Browser remote WebSocket error: '+error.message);
+            this.diagnose(session.id,'browser.socket_error','error',{method:'WEBSOCKET',url:rawPath,targetUrl:target.href,code:String((error as NodeJS.ErrnoException).code??''),message:error.message});
+            cleanup(1011,'Browser WebSocket error');
+          });
           browser.on('ping',data=>{if(upstream.readyState===WebSocket.OPEN)upstream.ping(data)});
           browser.on('pong',data=>{if(upstream.readyState===WebSocket.OPEN)upstream.pong(data)});
           expiryTimer=setTimeout(()=>cleanup(1008,'Remote session expired'),Math.max(1000,session.expires_at*1000-Date.now()));
@@ -190,6 +202,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       });
       upstream.once('unexpected-response',(_outgoing,response)=>{
         this.logger.warn('Remote device WebSocket returned HTTP '+response.statusCode);
+        this.diagnose(session.id,'upstream.handshake_rejected','error',{method:'WEBSOCKET',url:rawPath,targetUrl:target.href,statusCode:Number(response.statusCode??0),message:'Upstream device rejected the WebSocket handshake.'});
         if(!socket.destroyed){
           const status=Number(response.statusCode??502);
           const reason=status===401?'Unauthorized':status===403?'Forbidden':'Bad Gateway';
@@ -200,6 +213,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       });
       upstream.on('error',error=>{
         this.logger.warn('Remote device WebSocket failed: '+error.message);
+        this.diagnose(session.id,'upstream.socket_error','error',{method:'WEBSOCKET',url:rawPath,targetUrl:target.href,code:String((error as NodeJS.ErrnoException).code??''),message:error.message});
         if(client)cleanup(1011,'Remote device WebSocket failed');
         else if(!socket.destroyed){socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');socket.destroy();}
       });
@@ -211,7 +225,13 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
         pending.length=0;
         pendingBytes=0;
       });
-      upstream.once('close',(code,reason)=>cleanup(code||1000,reason.toString()||'Remote device disconnected'));
+      upstream.once('close',(code,reason)=>{
+        this.diagnose(session.id,'upstream.closed',code===1000?'info':'warning',{
+          method:'WEBSOCKET',url:rawPath,targetUrl:target.href,
+          details:{closeCode:code,closeReason:reason.toString().slice(0,160)}
+        });
+        cleanup(code||1000,reason.toString()||'Remote device disconnected');
+      });
     });
 
   }

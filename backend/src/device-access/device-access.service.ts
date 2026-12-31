@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseService } from '../database/database.service';
 import { openSecret, sealSecret } from '../cameras/camera-crypto';
 import { RdpGatewayService } from './rdp-gateway.service';
+import { writeRemoteDiagnostic, type RemoteDiagnosticInput } from './remote-diagnostics';
 
 type Input = Record<string, unknown>;
 
@@ -548,11 +549,56 @@ export class DeviceAccessService {
       VALUES(?,?,?,?,?,?,?,?,?,?, '{}',?)
     `).run(sessionId,tokenHash,actor,targetType,targetId,ip,target.port,target.secure?1:0,0,target.credential_id,expiresAt);
     this.audit(actor,'remote.session_started',targetId,{targetType,ip,port:target.port,preferredProtocol:target.secure?'https':'http',protocolDetection:'automatic'});
+    writeRemoteDiagnostic(this.db.connection,sessionId,{
+      source:'system',event:'session.started',severity:'info',method:'GET',
+      targetUrl:remoteDeviceOrigin(Boolean(target.secure),ip,Number(target.port)),
+      details:{configuredPort:Number(target.port),protocol:target.secure?'https':'http'}
+    });
     return {
       token,
+      diagnosticId:sessionId,
       url:'/api/v1/device-access/remote/content?session='+encodeURIComponent(token)+'&path=%2F',
       deviceName:target.name,
       expiresAt:new Date(expiresAt*1000).toISOString(),
+    };
+  }
+
+
+  recordRemoteDiagnostic(diagnosticId: string, actor: string, input: RemoteDiagnosticInput) {
+    if (!/^[0-9a-f-]{36}$/i.test(diagnosticId)) throw new NotFoundException('Remote diagnostic session not found.');
+    const session=this.db.connection.prepare('SELECT id,actor_user_id,expires_at FROM device_remote_sessions WHERE id=?').get(diagnosticId) as any;
+    if (!session || session.actor_user_id!==actor || Number(session.expires_at)<Math.floor(Date.now()/1000)-3600) {
+      throw new NotFoundException('Remote diagnostic session not found or expired.');
+    }
+    writeRemoteDiagnostic(this.db.connection,diagnosticId,{...input,source:input.source==='ui'?'ui':'browser'});
+    return {recorded:true};
+  }
+
+  remoteDiagnosticReport(diagnosticId: string, actor: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(diagnosticId)) throw new NotFoundException('Remote diagnostic session not found.');
+    const session=this.db.connection.prepare('SELECT id,target_type,target_id,upstream_ip,upstream_port,upstream_secure,created_at,actor_user_id FROM device_remote_sessions WHERE id=?').get(diagnosticId) as any;
+    if (!session || session.actor_user_id!==actor) throw new NotFoundException('Remote diagnostic session not found.');
+    const rows=this.db.connection.prepare('SELECT created_at,source,event_type,severity,method,requested_url,target_url,protocol,hostname,port,status_code,error_code,error_message,details_json FROM device_remote_diagnostics WHERE session_id=? ORDER BY created_at ASC LIMIT 500').all(diagnosticId) as any[];
+    return {
+      reportVersion:1,
+      generatedAt:new Date().toISOString(),
+      diagnosticId,
+      target:{
+        type:session.target_type,
+        id:session.target_id,
+        ip:session.upstream_ip,
+        configuredPort:Number(session.upstream_port),
+        preferredProtocol:Number(session.upstream_secure)?'https':'http',
+      },
+      sessionCreatedAt:session.created_at,
+      events:rows.map(row=>({
+        timestamp:new Date(Number(row.created_at)).toISOString(),
+        source:row.source,event:row.event_type,severity:row.severity,
+        method:row.method,requestedUrl:row.requested_url,targetUrl:row.target_url,
+        protocol:row.protocol,hostname:row.hostname,port:row.port,
+        statusCode:row.status_code,errorCode:row.error_code,errorMessage:row.error_message,
+        details:JSON.parse(String(row.details_json||'{}')),
+      })),
     };
   }
 
@@ -597,6 +643,9 @@ export class DeviceAccessService {
     `).get(tokenHash,Math.floor(Date.now()/1000)) as any;
     if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
 
+    const diagnose=(event:string,severity:'info'|'warning'|'error',data:RemoteDiagnosticInput={})=>{
+      try{writeRemoteDiagnostic(this.db.connection,session.id,{source:'proxy',event,severity,...data})}catch{/* diagnostics must never break device access */}
+    };
     const secure=Boolean(session.upstream_secure);
     const additionalPorts=remoteDeviceAllowedPorts(session.target_type,Number(session.upstream_port)).filter(port=>![80,443,Number(session.upstream_port)].includes(port));
     const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
@@ -607,8 +656,10 @@ export class DeviceAccessService {
       throw new BadRequestException('The remote resource URL is invalid.');
     }
     if (!isAllowedRemoteDeviceUrl(upstreamUrl,String(session.upstream_ip),Number(session.upstream_port),additionalPorts) || !['http:','https:'].includes(upstreamUrl.protocol)) {
+      diagnose('destination.blocked','error',{method:normalizedMethod,url:requestedPath,targetUrl:upstreamUrl.href,message:'Destination rejected by the remote proxy allowlist.'});
       throw new BadRequestException('Remote links may only address the selected management device on its HTTP/HTTPS ports.');
     }
+    diagnose('request.started','info',{method:normalizedMethod,url:requestedPath,targetUrl:upstreamUrl.href,details:{configuredPort:Number(session.upstream_port),protocol:upstreamUrl.protocol}});
     let upstreamPort = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
     const resourcePath=upstreamUrl.pathname+upstreamUrl.search;
     let upstreamOrigin=upstreamUrl.origin;
@@ -657,17 +708,38 @@ export class DeviceAccessService {
         timeout:8_000,
         ...(isHttps?{agent:new https.Agent({rejectUnauthorized:!(Boolean(session.allow_invalid_tls)||allowUntrustedCertificate)})}:{}),
       };
+      const startedAt=Date.now();
       const request=transport.request(requestOptions,(response)=>{
         const chunks:Buffer[]=[];
         response.on('data',(chunk:Buffer|string)=>chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)));
-        response.on('end',()=>resolve({status:response.statusCode??502,headers:response.headers as Record<string,string|string[]|undefined>,body:Buffer.concat(chunks)}));
+        response.on('end',()=>{
+          const status=response.statusCode??502;
+          const contentType=String(response.headers['content-type']??'');
+          const location=String(response.headers.location??'');
+          if(status>=300||contentType.toLowerCase().includes('text/html')){
+            const responseBody=Buffer.concat(chunks);
+            diagnose(status>=400?'upstream.http_error':status>=300?'upstream.redirect':'upstream.html_response',status>=400?'error':status>=300?'warning':'info',{
+              method:normalizedMethod,url:requestUrl.href,targetUrl:location?new URL(location,requestUrl).href:requestUrl.href,
+              statusCode:status,details:{contentType,contentLength:responseBody.length,elapsedMs:Date.now()-startedAt}
+            });
+          }
+          resolve({status,headers:response.headers as Record<string,string|string[]|undefined>,body:Buffer.concat(chunks)});
+        });
       });
       request.on('timeout',()=>{
         const timeoutError=new Error('The management device did not respond within 8 seconds.') as NodeJS.ErrnoException;
         timeoutError.code='ETIMEDOUT';
         request.destroy(timeoutError);
       });
-      request.on('error',reject);
+      request.on('error',error=>{
+        const err=error as NodeJS.ErrnoException;
+        diagnose('upstream.connection_error','error',{
+          method:normalizedMethod,url:requestUrl.href,targetUrl:requestUrl.href,
+          code:String(err.code??''),message:err.message,
+          details:{elapsedMs:Date.now()-startedAt,protocol:requestUrl.protocol}
+        });
+        reject(error);
+      });
       if(body&&body.length)request.write(body);
       request.end();
     });
@@ -714,6 +786,7 @@ export class DeviceAccessService {
           }
         }
         const detail=lastError instanceof Error?lastError.message:'No HTTP/HTTPS endpoint responded.';
+        diagnose('protocol_detection.failed','error',{method:normalizedMethod,url:upstreamUrl.href,targetUrl:upstreamUrl.href,message:detail,details:{configuredPort:Number(session.upstream_port)}});
         throw new BadGatewayException('Automatic HTTP/HTTPS detection failed for '+session.upstream_ip+'. '+detail);
       }
     };
@@ -759,8 +832,10 @@ export class DeviceAccessService {
     if(location){
       const next=normalizeRemoteDeviceUrl(new URL(String(location),upstreamUrl),String(session.upstream_ip),session.target_type==='ilo');
       if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port),additionalPorts)){
+        diagnose('redirect.followed','info',{method:normalizedMethod,url:upstreamUrl.href,targetUrl:next.href,statusCode:upstream.status});
         resultHeaders.location=this.remoteProxyUrl(next.href,token);
       } else {
+        diagnose('redirect.blocked','error',{method:normalizedMethod,url:upstreamUrl.href,targetUrl:next.href,statusCode:upstream.status,message:'Redirect target is outside the registered device allowlist.'});
         return {status:502,headers:resultHeaders,body:Buffer.from('The management device redirected to another host or a non-approved protocol. Only links on the registered device IP can be opened in this session.','utf8')};
       }
     }
@@ -794,6 +869,7 @@ export class DeviceAccessService {
         password,
         domain:session.domain??'',
         token,
+        diagnosticId:session.id,
         rewriteLoopback:session.target_type==='ilo',
       }).replace(/</g,'\\u003c');
       const injected=`<script>(function(){

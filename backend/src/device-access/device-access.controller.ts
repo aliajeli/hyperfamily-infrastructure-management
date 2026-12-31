@@ -32,6 +32,15 @@ export class DeviceAccessController {
  @Put('devices/:id') saveDevice(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['port','credentialId','secure']);return this.service.saveDevice(id,Number(i.port??80),i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),i.secure===true,actor(req));}
  @Get('credential-types') credentialTypes(){return this.service.credentialTypes();}
  @Put('credential-types/:type') saveCredentialType(@Param('type') type:string,@Body() body:unknown,@Req() req:Request){const i=parseInputObject(body,['credentialId']);return this.service.saveCredentialType(type,i.credentialId===null||i.credentialId===''?null:String(i.credentialId??''),actor(req));}
+ @Get('remote/diagnostics/:id')
+ @Header('Cache-Control','no-store, no-cache, must-revalidate')
+ remoteDiagnosticReport(@Param('id') id:string,@Req() req:Request){return this.service.remoteDiagnosticReport(id,actor(req));}
+ @Post('remote/diagnostics/:id')
+ @Header('Cache-Control','no-store, no-cache, must-revalidate')
+ recordRemoteDiagnostic(@Param('id') id:string,@Body() body:unknown,@Req() req:Request){
+  const input=parseInputObject(body,['source','event','severity','method','url','targetUrl','statusCode','code','message','details']);
+  return this.service.recordRemoteDiagnostic(id,actor(req),input);
+ }
  @Post('remote/session') startRemoteSession(@Body() body:unknown,@Req() req:Request,@Res({passthrough:true}) res:Response){
   const i=parseInputObject(body,['targetType','targetId']);
   const result=this.service.startRemoteSession(String(i.targetType??'') as 'ilo'|'device',String(i.targetId??''),actor(req));
