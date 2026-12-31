@@ -1219,7 +1219,7 @@ export const api = {
     credentialTypes: () => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types'),
     saveCredentialType: (type:string,credentialId:string|null) => request<CredentialTypeAssignment[]>('/api/v1/device-access/credential-types/'+encodeURIComponent(type),json('PUT',{credentialId})),
     startRemoteSession: (targetType:'ilo'|'device',targetId:string) => request<RemoteSession>('/api/v1/device-access/remote/session',json('POST',{targetType,targetId})),
-    recordRemoteDiagnostic: (id:string,event:RemoteDiagnosticEventInput) => request<{recorded:boolean}>('/api/v1/device-access/remote/diagnostics/'+encodeURIComponent(id),json('POST',event)),
+    recordRemoteDiagnostic: (id:string,event:RemoteDiagnosticEventInput) => request<{recorded:boolean;rateLimited?:boolean}>('/api/v1/device-access/remote/diagnostics/'+encodeURIComponent(id),json('POST',event)),
     remoteDiagnosticReport: (id:string) => request<RemoteDiagnosticReport>('/api/v1/device-access/remote/diagnostics/'+encodeURIComponent(id)),
     startRdpSession: (deviceId:string) => request<RdpConnectionSession>('/api/v1/device-access/rdp/session',json('POST',{deviceId})),
 

@@ -22,6 +22,7 @@ type RemoteTab = {
   rdpSession?: RdpConnectionSession;
 };
 type TargetGroup = { branchName: string; rows: DeviceAccessRecord[] };
+type BufferedRemoteDiagnostic = { timestamp: string; event: RemoteDiagnosticEventInput };
 
 const RDP_SCANCODES: Record<string, number> = {
   Escape:0x01,Digit1:0x02,Digit2:0x03,Digit3:0x04,Digit4:0x05,Digit5:0x06,Digit6:0x07,Digit7:0x08,Digit8:0x09,Digit9:0x0a,Digit0:0x0b,Minus:0x0c,Equal:0x0d,Backspace:0x0e,Tab:0x0f,
@@ -225,7 +226,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const [activeKey, setActiveKey] = useState('workspace');
   const [loading, setLoading] = useState(true);
   const tabsRef = useRef<RemoteTab[]>([]);
-  const localDiagnosticEventsRef = useRef<Map<string, RemoteDiagnosticEventInput[]>>(new Map());
+  const localDiagnosticEventsRef = useRef<Map<string, BufferedRemoteDiagnostic[]>>(new Map());
   tabsRef.current = tabs;
   const [error, setError] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -253,6 +254,23 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   );
 
 
+  const rememberLocalDiagnostic = useCallback((diagnosticId:string,event:RemoteDiagnosticEventInput) => {
+    const current=localDiagnosticEventsRef.current.get(diagnosticId)||[];
+    current.push({timestamp:new Date().toISOString(),event});
+    if(current.length>200)current.splice(0,current.length-200);
+    localDiagnosticEventsRef.current.set(diagnosticId,current);
+  }, []);
+
+  const recordRemoteDiagnostic = useCallback(async (diagnosticId:string,event:RemoteDiagnosticEventInput) => {
+    try {
+      const result=await api.deviceAccess.recordRemoteDiagnostic(diagnosticId,event);
+      if(!result.recorded)rememberLocalDiagnostic(diagnosticId,event);
+    } catch {
+      // Keep a local copy when the service is unreachable or the report endpoint fails.
+      rememberLocalDiagnostic(diagnosticId,event);
+    }
+  },[rememberLocalDiagnostic]);
+
   useEffect(() => {
     const onRemoteDiagnostic = (event: MessageEvent) => {
       const data = event.data as {type?:string;diagnosticId?:string;event?:RemoteDiagnosticEventInput}|null;
@@ -274,15 +292,11 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
         message:data.event.message,
         details:data.event.details,
       };
-      const current=localDiagnosticEventsRef.current.get(data.diagnosticId)||[];
-      current.push(entry);
-      if(current.length>200)current.splice(0,current.length-200);
-      localDiagnosticEventsRef.current.set(data.diagnosticId,current);
-      void api.deviceAccess.recordRemoteDiagnostic(data.diagnosticId,entry).catch(()=>{});
+      void recordRemoteDiagnostic(data.diagnosticId,entry);
     };
     window.addEventListener('message',onRemoteDiagnostic);
     return ()=>window.removeEventListener('message',onRemoteDiagnostic);
-  }, []);
+  }, [recordRemoteDiagnostic]);
 
   const groups = useMemo<TargetGroup[]>(() => {
     const grouped = new Map<string, DeviceAccessRecord[]>();
@@ -301,14 +315,33 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const exportDiagnostics = useCallback(async (tab:RemoteTab) => {
     if(!tab.diagnosticId)return;
     try{
-      const report=await api.deviceAccess.remoteDiagnosticReport(tab.diagnosticId);
+      let report:RemoteDiagnosticReport;
+      try {
+        report=await api.deviceAccess.remoteDiagnosticReport(tab.diagnosticId);
+      } catch {
+        // Keep the browser-only trace exportable even when the backend report endpoint is unavailable.
+        report={
+          reportVersion:1,
+          generatedAt:new Date().toISOString(),
+          diagnosticId:tab.diagnosticId,
+          target:{
+            type:tab.row.assignment_type,
+            id:tab.row.target_id,
+            ip:tab.row.management_ip,
+            configuredPort:Number(tab.row.port),
+            preferredProtocol:Boolean(tab.row.secure)?'https':'http',
+          },
+          sessionCreatedAt:new Date().toISOString(),
+          events:[],
+        };
+      }
       const localEvents=localDiagnosticEventsRef.current.get(tab.diagnosticId)||[];
       const merged={
         ...report,
         events:[
           ...report.events,
-          ...localEvents.map(event=>({
-            timestamp:new Date().toISOString(),
+          ...localEvents.map(({timestamp,event})=>({
+            timestamp,
             source:event.source||'browser',
             event:event.event,
             severity:event.severity||'info',
@@ -353,11 +386,11 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       // failure or an unreachable IP must be visible in the HyperFamily page,
       // not hidden inside a blank cross-origin frame.
       const probe = await fetch(session.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'follow' });
-      await api.deviceAccess.recordRemoteDiagnostic(diagnosticId,{
+      await recordRemoteDiagnostic(diagnosticId,{
         source:'ui',event:'initial_probe.response',severity:probe.ok?'info':'error',
         method:'GET',url:session.url,targetUrl:probe.url,statusCode:probe.status,
         details:{redirected:probe.redirected,contentType:probe.headers.get('content-type')||''}
-      }).catch(()=>{});
+      });
       if (!probe.ok) {
         const detail = (await probe.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 360);
         await probe.body?.cancel().catch(() => {});
@@ -373,16 +406,16 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
       });
     } catch (cause) {
       if(diagnosticId){
-        void api.deviceAccess.recordRemoteDiagnostic(diagnosticId,{
+        void recordRemoteDiagnostic(diagnosticId,{
           source:'ui',event:'initial_probe.failed',severity:'error',method:'GET',
           message:cause instanceof Error?cause.message:String(cause)
-        }).catch(()=>{});
+        });
       }
       updateTab(tab.key, { error: cause instanceof Error ? cause.message : 'Could not start the internal remote session.' });
     } finally {
       updateTab(tab.key, { busy: false });
     }
-  }, [updateTab]);
+  }, [recordRemoteDiagnostic,updateTab]);
 
   const openTarget = useCallback(async (row: DeviceAccessRecord) => {
     const key = targetKey(row);
@@ -581,7 +614,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-background">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 py-2"><div className="flex items-center gap-2 text-[10px] text-muted-foreground"><span className="size-2 rounded-full bg-success" /><span>Embedded management session</span>{tab.expiresAt && <span>· Expires {new Date(tab.expiresAt).toLocaleTimeString()}</span>}</div><Badge variant="success">Inside app</Badge></div>
-                    <iframe key={tab.frameUrl} data-hf-remote-diagnostic={tab.diagnosticId} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => { updateTab(tab.key, { frameLoading: false }); if(tab.diagnosticId) void api.deviceAccess.recordRemoteDiagnostic(tab.diagnosticId,{source:'ui',event:'iframe.loaded',severity:'info',method:'GET',url:tab.frameUrl,details:{frameLoaded:true}}).catch(()=>{}); }} className="min-h-0 w-full flex-1 border-0 bg-white" />
+                    <iframe key={tab.frameUrl} data-hf-remote-diagnostic={tab.diagnosticId} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => { updateTab(tab.key, { frameLoading: false }); if(tab.diagnosticId) void recordRemoteDiagnostic(tab.diagnosticId,{source:'ui',event:'iframe.loaded',severity:'info',method:'GET',url:tab.frameUrl,details:{frameLoaded:true}}); }} className="min-h-0 w-full flex-1 border-0 bg-white" />
                   </div>
                 )}
               </CardContent>
