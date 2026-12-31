@@ -879,6 +879,20 @@ export class DeviceAccessService {
         const report=(event,severity,fields={})=>{try{window.parent.postMessage({type:'HF_REMOTE_DIAGNOSTIC',diagnosticId:c.diagnosticId,event:{source:'browser',event,severity,...fields}},'*')}catch(e){}};
         const describeUrl=value=>{try{return new URL(String(value),c.base+c.path).href}catch(e){return String(value).slice(0,800)}};
         window.addEventListener('error',event=>report('javascript.error','error',{url:event.filename||'',message:event.message||'Script error',details:{line:event.lineno||0,column:event.colno||0}}));
+        document.addEventListener('error',event=>{
+          const element=event.target;
+          if(!element||element===window)return;
+          const raw=element.src||element.href||element.data||'';
+          if(raw)report('resource.load_error','error',{url:raw,targetUrl:describeUrl(raw),code:'RESOURCE_LOAD_ERROR',message:'Failed to load '+String(element.tagName||'resource')});
+        },true);
+        window.addEventListener('securitypolicyviolation',event=>{
+          const blocked=String(event.blockedURI||'');
+          report('csp.violation','error',{
+            url:blocked,targetUrl:describeUrl(blocked),code:'CSP_VIOLATION',
+            message:String(event.violatedDirective||'Content Security Policy blocked a resource'),
+            details:{line:event.lineNumber||0,column:event.columnNumber||0,sourceFile:event.sourceFile||''}
+          });
+        });
         window.addEventListener('unhandledrejection',event=>report('javascript.unhandled_rejection','error',{message:String(event.reason&&event.reason.message||event.reason||'Unhandled promise rejection')}));
         report('browser.document_script_started','info',{targetUrl:c.base});
         const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';

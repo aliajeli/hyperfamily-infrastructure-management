@@ -580,6 +580,8 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /HF_REMOTE_DIAGNOSTIC/);
     assert.match(htmlBody, /diagnosticId/);
     assert.match(htmlBody, /websocket.connecting/);
+    assert.match(htmlBody, /resource.load_error/);
+    assert.match(htmlBody, /csp.violation/);
     assert.match(htmlBody, /localStorage/);
     assert.ok(htmlBody.includes('"ports":[' + port + ',80,443,7681,7682]'));
     assert.ok(htmlBody.includes('"rewriteLoopback":false'));
