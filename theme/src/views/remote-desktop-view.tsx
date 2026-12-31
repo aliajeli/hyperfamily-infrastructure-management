@@ -3,7 +3,7 @@ import { IconBroadcast, IconCircleDot, IconDeviceDesktop, IconKey, IconLayoutDas
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RemoteDiagnosticEventInput, type RdpConnectionSession } from '@/lib/api';
+import { api, deviceTypeLabel, launchTeamViewerDevice, type DeviceAccessRecord, type RemoteDiagnosticEventInput, type RemoteDiagnosticReport, type RdpConnectionSession } from '@/lib/api';
 import { useConsole } from '@/state/use-console';
 import { PageActions, PageTabs } from '@/components/layout/page-frame';
 import { cn } from '@/lib/utils';
