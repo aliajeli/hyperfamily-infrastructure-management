@@ -336,10 +336,10 @@ test('iLO HTML console URLs stay inside the authenticated proxy on ports 17990 a
     const response = await service.proxyRemoteRequest(session.token, '/', 'GET', {});
     const html = response.body.toString('utf8');
     assert.equal(response.status, 200);
-    assert.match(html, /wss:\\/\\/127\\.0\\.0\\.1:17990\\/console/);
-    assert.match(html, /"ports":\\[\\d+,80,443,17990,17988\\]/);
-    assert.match(html, /"rewriteLoopback":true/);
-    assert.match(html, /remote\\/socket\\?session=/);
+    assert.ok(html.includes('wss://127.0.0.1:17990/console'));
+    assert.ok(html.includes('"ports":[' + port + ',80,443,17990,17988]'));
+    assert.ok(html.includes('"rewriteLoopback":true'));
+    assert.ok(html.includes('/api/v1/device-access/remote/socket?session='));
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
