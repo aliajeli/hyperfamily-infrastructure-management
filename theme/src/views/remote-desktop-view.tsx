@@ -475,6 +475,8 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
           {tab.notice && <div role="status" className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{tab.notice}</div>}
 
           {isBrowserTarget(tab.row) ? (
+            <>
+            {tab.row.device_type === 'nvr' && <div className="rounded-lg border border-info/20 bg-info/5 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">Hikvision live view uses device WebSocket ports 7681/7682 when plug-in-free streaming is supported. The optional LocalServiceComponents helper runs on the browser workstation and uses its own 127.0.0.1 ports; HyperFamily keeps those local addresses unchanged.</div>}
             <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <CardHeader className="shrink-0">
                 <div><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle></div>
@@ -494,6 +496,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
                 )}
               </CardContent>
             </Card>
+            </>
           ) : (
             <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <CardHeader className="shrink-0"><div><CardTitle className="flex items-center gap-2"><IconDeviceDesktop className="size-4 text-primary" /> Windows remote endpoint</CardTitle><CardDescription>Connect through the built-in HyperFamily RDP gateway. The remote desktop is rendered inside this tab.</CardDescription></div></CardHeader>

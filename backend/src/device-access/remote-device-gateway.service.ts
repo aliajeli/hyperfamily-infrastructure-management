@@ -101,7 +101,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       const base=remoteDeviceOrigin(Boolean(session.upstream_secure),session.upstream_ip,Number(session.upstream_port));
       let target:URL;
       try {
-        target=normalizeRemoteDeviceUrl(new URL(rawPath,base+'/'),session.upstream_ip);
+        target=normalizeRemoteDeviceUrl(new URL(rawPath,base+'/'),session.upstream_ip,session.target_type==='ilo');
       } catch {
         socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();

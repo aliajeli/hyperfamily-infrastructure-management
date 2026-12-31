@@ -314,7 +314,7 @@ test('iLO browser sessions allow only the management and documented console port
   const iloPorts = remoteDeviceAllowedPorts('ilo', 9443);
   const nvrPorts = remoteDeviceAllowedPorts('device', 8443);
   assert.deepEqual(iloPorts, [9443, 80, 443, 17990, 17988]);
-  assert.deepEqual(nvrPorts, [8443, 80, 443]);
+  assert.deepEqual(nvrPorts, [8443, 80, 443, 7681, 7682]);
 
   assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:17990/console'), ip, 9443, [17990, 17988]), true);
   assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50:17990/console'), ip, 9443, [17990, 17988]), true);
@@ -324,6 +324,17 @@ test('iLO browser sessions allow only the management and documented console port
   assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:17990/console'), ip, 8443), false);
   assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50:17988/media'), ip, 8443), false);
   assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.51:17990/console'), ip, 9443, [17990, 17988]), false);
+
+  // Hikvision plug-in-free preview uses device-side 7681/7682 WebSocket ports.
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('ws://172.18.168.50:7681/Streaming/channels/101'), ip, 8443, [7681, 7682]), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:7682/Streaming/channels/101'), ip, 8443, [7681, 7682]), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.51:7682/Streaming/channels/101'), ip, 8443, [7681, 7682]), false);
+
+  // Hikvision LocalServiceComponents runs on the workstation and must retain
+  // its own loopback endpoint rather than being redirected to the NVR.
+  const localService = 'ws://127.0.0.1:33686/system.webconnect; http://localhost:33687/detectport';
+  assert.equal(rewriteRemoteLoopbackReferences(localService, ip, false), localService);
+  assert.equal(normalizeRemoteDeviceUrl(new URL('ws://127.0.0.1:33686/system.webconnect'), ip, false).hostname, '127.0.0.1');
 });
 
 test('in-app remote session proxies NVR requests through the configured device address', async () => {
@@ -466,18 +477,18 @@ test('RDP tickets are single-use and bound to the signed-in user and fixed targe
 
 test('remote web proxy keeps same-device IP links inside HyperFamily and injects browser compatibility bridges', async () => {
   const page = `<!doctype html><html><head><title>Mock NVR</title></head><body>
-    <a id="login" target="_blank" href="http://127.0.0.2/login">Sign in</a>
+    <a id="login" target="_blank" href="http://127.0.0.1/login">Sign in</a>
     <img src="/assets/logo.png">
-    <script>window.remoteAsset = "https://localhost/assets/app.js";</script>
+    <script>window.remoteAsset = "http://127.0.0.1:33686/assets/app.js";</script>
   </body></html>`;
   const server = http.createServer((request, response) => {
     if (request.url === '/assets/app.js') {
       response.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      response.end('window.remoteAsset = "http://127.0.0.2/api"; window.remoteSocket = "wss://localhost/socket";');
+      response.end('window.remoteAsset = "http://127.0.0.1:33686/api"; window.remoteSocket = "ws://127.0.0.1:33687/socket";');
       return;
     }
     if (request.url === '/redirect') {
-      response.writeHead(302, { location: 'https://127.0.0.2/login' });
+      response.writeHead(302, { location: 'https://127.0.0.1/login' });
       response.end();
       return;
     }
@@ -515,16 +526,14 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);
     assert.match(htmlBody, /localStorage/);
-    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.2\/login"/);
-    assert.doesNotMatch(htmlBody, /https:\/\/localhost\/assets\/app\.js/);
+    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1\/login"/);
+    assert.ok(htmlBody.includes('http://127.0.0.1:33686/assets/app.js'));
 
     const script = await service.proxyRemoteRequest(session.token, '/assets/app.js', 'GET', {});
     const scriptBody = script.body.toString('utf8');
     assert.equal(script.status, 200);
-    assert.ok(scriptBody.includes('http://127.0.0.1/api'));
-    assert.ok(scriptBody.includes('wss://127.0.0.1/socket'));
-    assert.ok(!scriptBody.includes('127.0.0.2'));
-    assert.ok(!scriptBody.includes('localhost'));
+    assert.ok(scriptBody.includes('http://127.0.0.1:33686/api'));
+    assert.ok(scriptBody.includes('ws://127.0.0.1:33687/socket'));
 
     const redirect = await service.proxyRemoteRequest(session.token, '/redirect', 'GET', {});
     assert.equal(redirect.status, 302);

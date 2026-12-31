@@ -18,6 +18,10 @@ export function remoteDeviceAllowedPorts(targetType: 'ilo' | 'device', configure
   if (targetType === 'ilo') {
     ports.add(17990);
     ports.add(17988);
+  } else {
+    // Hikvision plug-in-free live view uses device-side WebSocket ports.
+    ports.add(7681);
+    ports.add(7682);
   }
   return [...ports].filter(port => Number.isInteger(port) && port >= 1 && port <= 65535);
 }
@@ -77,16 +81,16 @@ function isRemoteLoopbackHost(hostname: string): boolean {
  * browser is running on the device itself. In a proxied session, those URLs
  * must point back to the registered device, never the operator workstation.
  */
-export function normalizeRemoteDeviceUrl(url: URL, deviceIp: string): URL {
-  if (!isIPv4(deviceIp) || !isRemoteLoopbackHost(url.hostname)) return url;
+export function normalizeRemoteDeviceUrl(url: URL, deviceIp: string, rewriteLoopback = true): URL {
+  if (!rewriteLoopback || !isIPv4(deviceIp) || !isRemoteLoopbackHost(url.hostname)) return url;
   const normalized = new URL(url.href);
   normalized.hostname = deviceIp;
   return normalized;
 }
 
 /** Rewrites literal loopback origins in textual firmware assets (JS/JSON/XML/CSS/HTML). */
-export function rewriteRemoteLoopbackReferences(content: string, deviceIp: string): string {
-  if (!isIPv4(deviceIp)) return content;
+export function rewriteRemoteLoopbackReferences(content: string, deviceIp: string, rewriteLoopback = true): string {
+  if (!rewriteLoopback || !isIPv4(deviceIp)) return content;
   return content.replace(
     /((?:https?|wss?):\\?\/\\?\/|\\?\/\\?\/)(localhost\.?|127(?:\.\d{1,3}){3}|\[?::1\]?)(?=[:/\\?#"'<>\\s]|$)/gi,
     (match, prefix: string, hostname: string) => isRemoteLoopbackHost(hostname) ? prefix + deviceIp : match,
@@ -598,7 +602,7 @@ export class DeviceAccessService {
     const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
     let upstreamUrl: URL;
     try {
-      upstreamUrl = normalizeRemoteDeviceUrl(new URL(requestedPath,base+'/'),String(session.upstream_ip));
+      upstreamUrl = normalizeRemoteDeviceUrl(new URL(requestedPath,base+'/'),String(session.upstream_ip),session.target_type==='ilo');
     } catch {
       throw new BadRequestException('The remote resource URL is invalid.');
     }
@@ -753,7 +757,7 @@ export class DeviceAccessService {
 
     const location=upstream.headers.location;
     if(location){
-      const next=normalizeRemoteDeviceUrl(new URL(String(location),upstreamUrl),String(session.upstream_ip));
+      const next=normalizeRemoteDeviceUrl(new URL(String(location),upstreamUrl),String(session.upstream_ip),session.target_type==='ilo');
       if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port),additionalPorts)){
         resultHeaders.location=this.remoteProxyUrl(next.href,token);
       } else {
@@ -764,7 +768,7 @@ export class DeviceAccessService {
     let responseBody=upstream.body;
     const textualResponse=/^text\//i.test(contentType)||/(?:javascript|ecmascript|json|xml|svg\+xml|manifest)/i.test(contentType);
     if(textualResponse){
-      responseBody=Buffer.from(rewriteRemoteLoopbackReferences(responseBody.toString('utf8'),String(session.upstream_ip)),'utf8');
+      responseBody=Buffer.from(rewriteRemoteLoopbackReferences(responseBody.toString('utf8'),String(session.upstream_ip),session.target_type==='ilo'),'utf8');
     }
     if(contentType.toLowerCase().includes('text/html')){
       let html=responseBody.toString('utf8');
@@ -773,7 +777,7 @@ export class DeviceAccessService {
         const raw=value.trim();
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
         try{
-          const resolved=normalizeRemoteDeviceUrl(new URL(raw,upstreamUrl),String(session.upstream_ip));
+          const resolved=normalizeRemoteDeviceUrl(new URL(raw,upstreamUrl),String(session.upstream_ip),session.target_type==='ilo');
           if(!isAllowedRemoteDeviceUrl(resolved,String(session.upstream_ip),Number(session.upstream_port),additionalPorts))return value;
           return this.remoteProxyUrl(resolved.href,token);
         }catch{return value;}
@@ -790,13 +794,14 @@ export class DeviceAccessService {
         password,
         domain:session.domain??'',
         token,
+        rewriteLoopback:session.target_type==='ilo',
       }).replace(/</g,'\\u003c');
       const injected=`<script>(function(){
         const c=${loginConfig};
         const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';
         const wsProxy='/api/v1/device-access/remote/socket?session='+encodeURIComponent(c.token)+'&path=';
         const isLoopbackHost=hostname=>{const h=String(hostname).toLowerCase().replace(/^\[/,'').replace(/\]$/,'').replace(/\.$/,'');return h==='localhost'||h.endsWith('.localhost')||h==='::1'||/^127(?:\.\d{1,3}){3}$/.test(h)};
-        const isAllowed=u=>{if(isLoopbackHost(u.hostname))u.hostname=c.ip;return u.hostname===c.ip&&!u.username&&!u.password&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)))};
+        const isAllowed=u=>{if(c.rewriteLoopback&&isLoopbackHost(u.hostname))u.hostname=c.ip;return u.hostname===c.ip&&!u.username&&!u.password&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)))};
         const route=v=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(!isAllowed(u)||!['http:','https:'].includes(u.protocol))return v;return proxy+encodeURIComponent(u.href)}catch(e){return v}};
         const routeSocket=v=>{try{const u=new URL(String(v),c.base+c.path);if(!isAllowed(u))return v;u.protocol=u.protocol==='https:'||u.protocol==='wss:'?'wss:':'ws:';const p=new URL(wsProxy,location.href);p.protocol=location.protocol==='https:'?'wss:':'ws:';p.searchParams.set('path',u.href);return p.href}catch(e){return v}};
         try{
@@ -831,7 +836,7 @@ export class DeviceAccessService {
         try{
           if(String(value).trim().startsWith('data:'))return 'url('+quote+value+quote+')';
           const u=new URL(String(value),upstreamUrl);
-          const normalized=normalizeRemoteDeviceUrl(u,String(session.upstream_ip));
+          const normalized=normalizeRemoteDeviceUrl(u,String(session.upstream_ip),session.target_type==='ilo');
           return isAllowedRemoteDeviceUrl(normalized,String(session.upstream_ip),Number(session.upstream_port),additionalPorts)
             ? 'url('+quote+this.remoteProxyUrl(normalized.href,token)+quote+')'
             : 'url('+quote+value+quote+')';
