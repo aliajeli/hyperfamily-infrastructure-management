@@ -309,6 +309,42 @@ test('browser remote proxy normalizes device loopback URLs without allowing arbi
   assert.ok(!rewritten.includes('[::1]'));
 });
 
+test('iLO HTML console URLs stay inside the authenticated proxy on ports 17990 and 17988', async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html><head><title>iLO</title></head><body><script>window.consoleSocket = "wss://127.0.0.2:17990/console";</script></body></html>');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const port = server.address().port;
+    const credential = service.createCredential({
+      name: 'iLO browser proxy test', username: 'ilo-admin', password: 'iLO!BrowserProxy', domain: ''
+    }, actor);
+    service.saveIlo(branchId, {
+      name: 'iLO browser proxy test',
+      managementIp: '127.0.0.1',
+      esxiVersion: 'VMware ESXi 8.0 U3',
+      serverModel: 'HPE ProLiant DL380 Gen10',
+      credentialId: credential.id
+    }, actor);
+    service.saveDevice('ilo:' + branchId, port, credential.id, false, actor);
+
+    const session = service.startRemoteSession('ilo', branchId, actor);
+    const response = await service.proxyRemoteRequest(session.token, '/', 'GET', {});
+    const html = response.body.toString('utf8');
+    assert.equal(response.status, 200);
+    assert.match(html, /wss:\\/\\/127\\.0\\.0\\.1:17990\\/console/);
+    assert.match(html, /"ports":\\[\\d+,80,443,17990,17988\\]/);
+    assert.match(html, /"rewriteLoopback":true/);
+    assert.match(html, /remote\\/socket\\?session=/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('iLO browser sessions allow only the management and documented console ports', () => {
   const ip = '172.18.168.50';
   const iloPorts = remoteDeviceAllowedPorts('ilo', 9443);
