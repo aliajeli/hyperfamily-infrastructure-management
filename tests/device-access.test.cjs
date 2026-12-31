@@ -576,7 +576,7 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.throws(()=>service.remoteDiagnosticReport(session.diagnosticId,'another-user'),/not found/i);
     assert.equal(html.status, 200);
     const htmlBody = html.body.toString('utf8');
-    const injectedScript = htmlBody.match(/<script>([\\s\\S]*?)<\\/script>/);
+    const injectedScript = htmlBody.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(injectedScript, 'the remote page should contain the diagnostics script');
     assert.doesNotThrow(() => new vm.Script(injectedScript[1]), 'the injected diagnostics script must be valid JavaScript');
     assert.match(htmlBody, /remote\/content\?session=/);
