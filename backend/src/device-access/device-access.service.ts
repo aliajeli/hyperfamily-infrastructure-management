@@ -754,9 +754,17 @@ export class DeviceAccessService {
           // Automatically retry only a certificate-validation failure. The
           // exception is session-scoped, recorded in SQLite, and never enables
           // arbitrary destinations because the target IP remains fixed.
-          const response=await makeRequest(authorization,url,true);
-          persistDetectedTransport(url,true);
-          return response;
+          diagnose('upstream.tls_fallback.started','warning',{method:normalizedMethod,url:url.href,targetUrl:url.href,code:remoteErrorCode(error),message:'TLS certificate verification failed; retrying this registered device session with certificate verification disabled.',details:{protocol:url.protocol}});
+          try{
+            const response=await makeRequest(authorization,url,true);
+            persistDetectedTransport(url,true);
+            diagnose('upstream.tls_fallback.succeeded','warning',{method:normalizedMethod,url:url.href,targetUrl:url.href,code:remoteErrorCode(error),message:'The device responded after the session-scoped TLS certificate verification fallback.',details:{protocol:url.protocol,allowInvalidTls:true}});
+            return response;
+          }catch(fallbackError){
+            const fallback=fallbackError as NodeJS.ErrnoException;
+            diagnose('upstream.tls_fallback.failed','error',{method:normalizedMethod,url:url.href,targetUrl:url.href,code:String(fallback.code??''),message:fallback.message,details:{protocol:url.protocol}});
+            throw fallbackError;
+          }
         }
         throw error;
       }
@@ -877,13 +885,21 @@ export class DeviceAccessService {
       const injected=`<script>(function(){
         const c=${loginConfig};
         const report=(event,severity,fields={})=>{try{window.parent.postMessage({type:'HF_REMOTE_DIAGNOSTIC',diagnosticId:c.diagnosticId,event:{source:'browser',event,severity,...fields}},'*')}catch(e){}};
-        const describeUrl=value=>{try{return new URL(String(value),c.base+c.path).href}catch(e){return String(value).slice(0,800)}};
-        window.addEventListener('error',event=>report('javascript.error','error',{url:event.filename||'',message:event.message||'Script error',details:{line:event.lineno||0,column:event.colno||0}}));
+        const describeUrl=value=>{try{const u=new URL(String(value),c.base+c.path);const nested=u.searchParams.get('path');return nested&&/^https?:\/\//i.test(nested)?nested:u.href}catch(e){return String(value).slice(0,800)}};
+        const reportDocumentState=phase=>{try{const root=document.documentElement;const body=document.body;const metas=[...document.querySelectorAll('meta[http-equiv]')].filter(node=>String(node.httpEquiv).toLowerCase()==='refresh').length;report('document.lifecycle','info',{url:location.href,targetUrl:describeUrl(c.base+c.path),details:{phase,documentTitle:String(document.title||'').slice(0,160),readyState:document.readyState,domElementCount:root?root.getElementsByTagName('*').length:0,bodyTextLength:body?String(body.textContent||'').length:0,bodyHtmlLength:body?String(body.innerHTML||'').length:0,scriptCount:document.scripts.length,linkCount:document.querySelectorAll('link').length,formCount:document.forms.length,imageCount:document.images.length,frameCount:document.querySelectorAll('iframe,frame').length,metaRefreshCount:metas}})}catch(e){report('document.lifecycle.error','warning',{message:String(e&&e.message||e)})}};
+        window.addEventListener('error',event=>report('javascript.error','error',{url:event.filename||'',targetUrl:event.filename||'',message:event.message||'Script error',details:{line:event.lineno||0,column:event.colno||0,sourceFile:event.filename||'',errorName:String(event.error&&event.error.name||'')}}));
+        const resourceElementUrl=element=>element&&(element.currentSrc||element.src||element.href||element.data||element.action||'');
         document.addEventListener('error',event=>{
           const element=event.target;
           if(!element||element===window)return;
-          const raw=element.src||element.href||element.data||'';
-          if(raw)report('resource.load_error','error',{url:raw,targetUrl:describeUrl(raw),code:'RESOURCE_LOAD_ERROR',message:'Failed to load '+String(element.tagName||'resource')});
+          const raw=resourceElementUrl(element);
+          if(raw)report('resource.load_error','error',{url:raw,targetUrl:describeUrl(raw),code:'RESOURCE_LOAD_ERROR',message:'Failed to load '+String(element.tagName||'resource'),details:{tagName:String(element.tagName||'').toLowerCase(),resourceType:String(element.as||element.type||element.tagName||'').toLowerCase(),result:'error'}});
+        },true);
+        document.addEventListener('load',event=>{
+          const element=event.target;
+          if(!element||element===window||element===document)return;
+          const raw=resourceElementUrl(element);
+          if(raw)report('resource.load_success','info',{url:raw,targetUrl:describeUrl(raw),details:{tagName:String(element.tagName||'').toLowerCase(),resourceType:String(element.as||element.type||element.tagName||'').toLowerCase(),result:'load_event'}});
         },true);
         window.addEventListener('securitypolicyviolation',event=>{
           const blocked=String(event.blockedURI||'');
@@ -894,13 +910,109 @@ export class DeviceAccessService {
           });
         });
         window.addEventListener('unhandledrejection',event=>report('javascript.unhandled_rejection','error',{message:String(event.reason&&event.reason.message||event.reason||'Unhandled promise rejection')}));
-        report('browser.document_script_started','info',{targetUrl:c.base});
+        report('browser.document_script_started','info',{targetUrl:c.base,details:{readyState:document.readyState}});
+        reportDocumentState('instrumentation-start');
+        document.addEventListener('readystatechange',()=>reportDocumentState('readystatechange'));
+        document.addEventListener('DOMContentLoaded',()=>reportDocumentState('DOMContentLoaded'),{once:true});
+        window.addEventListener('load',()=>reportDocumentState('window.load'),{once:true});
+        window.addEventListener('pageshow',event=>reportDocumentState(event.persisted?'pageshow.persisted':'pageshow'));
+        window.addEventListener('pagehide',event=>report('document.pagehide','info',{url:location.href,targetUrl:describeUrl(c.base+c.path),details:{persisted:Boolean(event.persisted),readyState:document.readyState}}));
+        window.addEventListener('beforeunload',()=>report('document.beforeunload','warning',{url:location.href,targetUrl:describeUrl(c.base+c.path),details:{readyState:document.readyState}}));
+        window.addEventListener('hashchange',event=>report('navigation.hashchange','info',{url:event.newURL||location.href,targetUrl:describeUrl(event.newURL||location.href),details:{navigationType:'hashchange'}}));
+        window.addEventListener('popstate',()=>report('navigation.popstate','info',{url:location.href,targetUrl:describeUrl(location.href),details:{navigationType:'popstate'}}));
+        setTimeout(()=>reportDocumentState('after-2s'),2000);
+        setTimeout(()=>reportDocumentState('after-8s'),8000);
+        let resourceTraceCount=0;
+        let resourceTraceLimitReported=false;
+        const resourceTraceKeys=new Set();
+        const traceResource=entry=>{
+          try{
+            const key=String(entry.name)+'|'+String(entry.initiatorType)+'|'+Math.round(entry.startTime);
+            if(resourceTraceKeys.has(key))return;
+            resourceTraceKeys.add(key);
+            if(resourceTraceCount>=80){
+              if(!resourceTraceLimitReported){resourceTraceLimitReported=true;report('resource.trace_limit','warning',{message:'Resource timing capture reached its 80-entry limit.'})}
+              return;
+            }
+            resourceTraceCount++;
+            report('resource.timing','info',{url:String(entry.name),targetUrl:describeUrl(entry.name),details:{
+              resourceType:String(entry.initiatorType||'other'),initiatorType:String(entry.initiatorType||'other'),
+              startTimeMs:Math.round(entry.startTime||0),durationMs:Math.round(entry.duration||0),
+              responseEndMs:Math.round(entry.responseEnd||0),transferSize:Number(entry.transferSize||0),
+              encodedBodySize:Number(entry.encodedBodySize||0),decodedBodySize:Number(entry.decodedBodySize||0),
+              result:'timing_available'
+            }});
+          }catch(e){}
+        };
+        try{
+          const resourceObserver=new PerformanceObserver(list=>list.getEntries().forEach(traceResource));
+          resourceObserver.observe({type:'resource',buffered:true});
+        }catch(e){try{performance.getEntriesByType('resource').forEach(traceResource)}catch(ignored){}}
+        const diagnosticValue=value=>{
+          try{
+            if(value instanceof Error)return String(value.name||'Error')+': '+String(value.message||'');
+            if(typeof value==='string'||typeof value==='number'||typeof value==='boolean')return String(value);
+            return Object.prototype.toString.call(value);
+          }catch(e){return '[unavailable]'}
+        };
+        for(const method of ['error','warn']){
+          try{
+            const native=console[method];
+            if(typeof native!=='function')continue;
+            console[method]=function(...args){
+              try{report(method==='error'?'console.error':'console.warning',method==='error'?'error':'warning',{
+                message:args.slice(0,4).map(diagnosticValue).join(' ').slice(0,500),
+                details:{consoleMethod:method,argumentCount:args.length}
+              })}catch(e){}
+              return native.apply(console,args);
+            };
+          }catch(e){}
+        }
         const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';
         const wsProxy='/api/v1/device-access/remote/socket?session='+encodeURIComponent(c.token)+'&path=';
         const isLoopbackHost=hostname=>{const h=String(hostname).toLowerCase().replace(/^\[/,'').replace(/\]$/,'').replace(/\.$/,'');return h==='localhost'||h.endsWith('.localhost')||h==='::1'||/^127(?:\.\d{1,3}){3}$/.test(h)};
         const isAllowed=u=>{if(c.rewriteLoopback&&isLoopbackHost(u.hostname))u.hostname=c.ip;return u.hostname===c.ip&&!u.username&&!u.password&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)))};
         const route=v=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(!isAllowed(u)||!['http:','https:'].includes(u.protocol))return v;return proxy+encodeURIComponent(u.href)}catch(e){return v}};
         const routeSocket=v=>{try{const u=new URL(String(v),c.base+c.path);if(!isAllowed(u))return v;u.protocol=u.protocol==='https:'||u.protocol==='wss:'?'wss:':'ws:';const p=new URL(wsProxy,location.href);p.protocol=location.protocol==='https:'?'wss:':'ws:';p.searchParams.set('path',u.href);return p.href}catch(e){return v}};
+        const reportNavigation=(type,value)=>{
+          try{
+            const raw=String(value||location.href);
+            const routed=route(raw);
+            report('navigation.attempt','info',{url:raw,targetUrl:describeUrl(raw),details:{navigationType:type,routed:routed!==raw}});
+          }catch(e){}
+        };
+        const inspectMetaRefresh=meta=>{
+          try{
+            if(!meta||String(meta.httpEquiv||'').toLowerCase()!=='refresh'||meta.dataset.hfDiagnosticSeen==='1')return;
+            meta.dataset.hfDiagnosticSeen='1';
+            const content=String(meta.content||'');
+            const match=content.match(/^\s*(\d+(?:\.\d+)?)\s*;\s*url\s*=\s*(.*?)\s*$/i);
+            if(!match)return;
+            const delay=Number(match[1]);
+            const raw=match[2].replace(/^['"]|['"]$/g,'').trim();
+            const routed=route(raw);
+            report('navigation.meta_refresh','warning',{url:raw,targetUrl:describeUrl(raw),details:{navigationType:'meta-refresh',delaySeconds:delay,routed:routed!==raw}});
+            if(routed!==raw)meta.setAttribute('content',match[1]+'; url='+routed);
+          }catch(e){}
+        };
+        const scanMetaRefresh=()=>document.querySelectorAll('meta[http-equiv]').forEach(inspectMetaRefresh);
+        try{
+          const originalPushState=history.pushState.bind(history);
+          const originalReplaceState=history.replaceState.bind(history);
+          history.pushState=function(state,title,url){if(url!=null)reportNavigation('history.pushState',url);return originalPushState(state,title,url)};
+          history.replaceState=function(state,title,url){if(url!=null)reportNavigation('history.replaceState',url);return originalReplaceState(state,title,url)};
+        }catch(e){}
+        try{
+          scanMetaRefresh();
+          const metaObserver=new MutationObserver(records=>records.forEach(record=>{
+            if(record.type==='attributes'&&record.target instanceof HTMLMetaElement)inspectMetaRefresh(record.target);
+            for(const node of record.addedNodes||[]){
+              if(node instanceof HTMLMetaElement)inspectMetaRefresh(node);
+              if(node instanceof Element)node.querySelectorAll('meta[http-equiv]').forEach(inspectMetaRefresh);
+            }
+          }));
+          if(document.documentElement)metaObserver.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['content','http-equiv']});
+        }catch(e){}
         try{
           const f=window.fetch.bind(window);
           window.fetch=(input,init)=>{
@@ -909,7 +1021,8 @@ export class DeviceAccessService {
             const actual=input instanceof Request?(routed===raw?input:new Request(routed,input)):routed;
             const started=Date.now();
             return f(actual,{...(init||{}),credentials:'include'}).then(response=>{
-              if(!response.ok)report('fetch.http_error','error',{method:(init&&init.method)||'GET',url:raw,targetUrl:routed,statusCode:response.status,details:{elapsedMs:Date.now()-started}});
+              if(!response.ok)report('fetch.http_error','error',{method:(init&&init.method)||'GET',url:raw,targetUrl:describeUrl(raw),statusCode:response.status,details:{elapsedMs:Date.now()-started,result:'http_error'}});
+              else report('fetch.response','info',{method:(init&&init.method)||'GET',url:raw,targetUrl:describeUrl(raw),statusCode:response.status,details:{elapsedMs:Date.now()-started,result:'response_received'}});
               return response;
             },error=>{
               report('fetch.network_error','error',{method:(init&&init.method)||'GET',url:raw,targetUrl:routed,code:String(error&&error.name||'FETCH_ERROR'),message:String(error&&error.message||error)});
@@ -920,7 +1033,8 @@ export class DeviceAccessService {
           XMLHttpRequest.prototype.open=function(m,u,...rest){
             const raw=String(u),routed=route(raw),xhr=this,started=Date.now();
             this.addEventListener('loadend',()=>{
-              if(xhr.status===0||xhr.status>=400)report('xhr.http_or_network_error','error',{method:String(m),url:raw,targetUrl:routed,statusCode:xhr.status,details:{elapsedMs:Date.now()-started}});
+              if(xhr.status===0||xhr.status>=400)report('xhr.http_or_network_error','error',{method:String(m),url:raw,targetUrl:describeUrl(raw),statusCode:xhr.status,details:{elapsedMs:Date.now()-started,readyState:xhr.readyState,result:'error'}});
+              else report('xhr.response','info',{method:String(m),url:raw,targetUrl:describeUrl(raw),statusCode:xhr.status,details:{elapsedMs:Date.now()-started,readyState:xhr.readyState,result:'response_received'}});
             },{once:true});
             return xo.call(this,m,routed,...rest);
           };
@@ -941,9 +1055,9 @@ export class DeviceAccessService {
           Object.setPrototypeOf(RoutedWebSocket,NativeWebSocket);
           window.WebSocket=RoutedWebSocket;
           const nativeOpen=window.open.bind(window);
-          window.open=(u,target,features)=>{const routed=route(String(u));if(routed!==String(u)){window.location.href=routed;return null}return nativeOpen(u,target,features)};
-          document.addEventListener('click',event=>{const target=event.target;const anchor=target instanceof Element?target.closest('a[href]'):null;if(!anchor)return;const current=anchor.href;const routed=route(current);if(routed!==current){event.preventDefault();event.stopImmediatePropagation();window.location.href=routed}},true);
-          document.addEventListener('submit',event=>{const form=event.target;if(form instanceof HTMLFormElement){const current=form.action;const routed=route(current);if(routed!==current)form.action=routed}},true);
+          window.open=(u,target,features)=>{reportNavigation('window.open',u);const routed=route(String(u));if(routed!==String(u)){window.location.href=routed;return null}return nativeOpen(u,target,features)};
+          document.addEventListener('click',event=>{const target=event.target;const anchor=target instanceof Element?target.closest('a[href]'):null;if(!anchor)return;const current=anchor.href;const routed=route(current);reportNavigation('anchor.click',current);if(routed!==current){event.preventDefault();event.stopImmediatePropagation();window.location.href=routed}},true);
+          document.addEventListener('submit',event=>{const form=event.target;if(form instanceof HTMLFormElement){const current=form.action;const routed=route(current);reportNavigation('form.submit',current);if(routed!==current)form.action=routed}},true);
           const nativeSetAttribute=Element.prototype.setAttribute;
           Element.prototype.setAttribute=function(name,value){const key=String(name).toLowerCase();if(['href','src','action','poster','data-src','data-href'].includes(key))return nativeSetAttribute.call(this,name,route(String(value)));return nativeSetAttribute.call(this,name,value)};
           const memoryStorage=()=>{const values=new Map();return {get length(){return values.size},key:i=>Array.from(values.keys())[i]??null,getItem:k=>values.has(String(k))?values.get(String(k)):null,setItem:(k,v)=>values.set(String(k),String(v)),removeItem:k=>values.delete(String(k)),clear:()=>values.clear()}};

@@ -19,6 +19,8 @@ function shortText(value: unknown, max = 300): string {
   return value
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\b(password|passwd|token|session|ticket|sid|jwt|secret|authorization|cookie|api[_-]?key)\b\s*([=:])\s*[^&\s;,]+/gi, '$1$2[REDACTED]')
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(/\b(https?:\/\/[^\s"'<>]+)[?#][^\s"'<>]*/gi, '$1')
     .slice(0, max);
 }
 
@@ -50,7 +52,10 @@ function safeDetails(value: unknown): Record<string, string | number | boolean |
   const allowed = new Set([
     'redirected','contentType','contentLength','elapsedMs','readyState','closeCode',
     'closeReason','line','column','sourceFile','configuredPort','upstreamPort',
-    'protocol','frameLoaded','httpStatus','reason','host','port','path'
+    'protocol','frameLoaded','httpStatus','reason','host','port','path',
+    'phase','documentTitle','domElementCount','bodyTextLength','bodyHtmlLength','scriptCount','linkCount','formCount','imageCount','frameCount','metaRefreshCount',
+    'resourceType','initiatorType','tagName','result','durationMs','startTimeMs','responseEndMs','transferSize','encodedBodySize','decodedBodySize',
+    'navigationType','routed','delaySeconds','consoleMethod','argumentCount','readyState','allowInvalidTls'
   ]);
   const output: Record<string, string | number | boolean | null> = {};
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
