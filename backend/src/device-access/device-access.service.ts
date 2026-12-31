@@ -11,12 +11,28 @@ import { RdpGatewayService } from './rdp-gateway.service';
 
 type Input = Record<string, unknown>;
 
-export function isAllowedRemoteDeviceUrl(url: URL, ip: string, configuredPort: number) {
+export function remoteDeviceAllowedPorts(targetType: 'ilo' | 'device', configuredPort: number): number[] {
+  const ports = new Set([configuredPort, 80, 443]);
+  // HPE iLO serves the HTML5 Integrated Remote Console on 17990 and
+  // uses 17988 for Virtual Media. These ports are only enabled for iLO sessions.
+  if (targetType === 'ilo') {
+    ports.add(17990);
+    ports.add(17988);
+  }
+  return [...ports].filter(port => Number.isInteger(port) && port >= 1 && port <= 65535);
+}
+
+export function isAllowedRemoteDeviceUrl(
+  url: URL,
+  ip: string,
+  configuredPort: number,
+  additionalPorts: readonly number[] = [],
+) {
   const protocolOk = ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol);
   const port = Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80));
+  const allowedPorts = new Set([configuredPort, 80, 443, ...additionalPorts]);
   return protocolOk && url.hostname === ip && !url.username && !url.password &&
-    Number.isInteger(port) && port >= 1 && port <= 65535 &&
-    (port === configuredPort || port === 80 || port === 443);
+    Number.isInteger(port) && port >= 1 && port <= 65535 && allowedPorts.has(port);
 }
 
 function remoteErrorCode(error: unknown): string {
@@ -578,6 +594,7 @@ export class DeviceAccessService {
     if (!session) throw new NotFoundException('Remote session is missing or expired. Reopen the device from the inventory.');
 
     const secure=Boolean(session.upstream_secure);
+    const additionalPorts=remoteDeviceAllowedPorts(session.target_type,Number(session.upstream_port)).filter(port=>![80,443,Number(session.upstream_port)].includes(port));
     const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
     let upstreamUrl: URL;
     try {
@@ -585,7 +602,7 @@ export class DeviceAccessService {
     } catch {
       throw new BadRequestException('The remote resource URL is invalid.');
     }
-    if (!isAllowedRemoteDeviceUrl(upstreamUrl,String(session.upstream_ip),Number(session.upstream_port)) || !['http:','https:'].includes(upstreamUrl.protocol)) {
+    if (!isAllowedRemoteDeviceUrl(upstreamUrl,String(session.upstream_ip),Number(session.upstream_port),additionalPorts) || !['http:','https:'].includes(upstreamUrl.protocol)) {
       throw new BadRequestException('Remote links may only address the selected management device on its HTTP/HTTPS ports.');
     }
     let upstreamPort = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
@@ -737,7 +754,7 @@ export class DeviceAccessService {
     const location=upstream.headers.location;
     if(location){
       const next=normalizeRemoteDeviceUrl(new URL(String(location),upstreamUrl),String(session.upstream_ip));
-      if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port))){
+      if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port),additionalPorts)){
         resultHeaders.location=this.remoteProxyUrl(next.href,token);
       } else {
         return {status:502,headers:resultHeaders,body:Buffer.from('The management device redirected to another host or a non-approved protocol. Only links on the registered device IP can be opened in this session.','utf8')};
@@ -757,7 +774,7 @@ export class DeviceAccessService {
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
         try{
           const resolved=normalizeRemoteDeviceUrl(new URL(raw,upstreamUrl),String(session.upstream_ip));
-          if(!isAllowedRemoteDeviceUrl(resolved,String(session.upstream_ip),Number(session.upstream_port)))return value;
+          if(!isAllowedRemoteDeviceUrl(resolved,String(session.upstream_ip),Number(session.upstream_port),additionalPorts))return value;
           return this.remoteProxyUrl(resolved.href,token);
         }catch{return value;}
       };
@@ -768,7 +785,7 @@ export class DeviceAccessService {
         base:upstreamOrigin,
         path:upstreamUrl.pathname,
         ip:String(session.upstream_ip),
-        ports:[Number(session.upstream_port),80,443],
+        ports:remoteDeviceAllowedPorts(session.target_type,Number(session.upstream_port)),
         username:session.username,
         password,
         domain:session.domain??'',
@@ -814,8 +831,9 @@ export class DeviceAccessService {
         try{
           if(String(value).trim().startsWith('data:'))return 'url('+quote+value+quote+')';
           const u=new URL(String(value),upstreamUrl);
-          return isAllowedRemoteDeviceUrl(u,String(session.upstream_ip),Number(session.upstream_port))
-            ? 'url('+quote+this.remoteProxyUrl(u.href,token)+quote+')'
+          const normalized=normalizeRemoteDeviceUrl(u,String(session.upstream_ip));
+          return isAllowedRemoteDeviceUrl(normalized,String(session.upstream_ip),Number(session.upstream_port),additionalPorts)
+            ? 'url('+quote+this.remoteProxyUrl(normalized.href,token)+quote+')'
             : 'url('+quote+value+quote+')';
         }catch{return 'url('+quote+value+quote+')'}
       });

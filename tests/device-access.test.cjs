@@ -12,7 +12,7 @@ process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'device-access.sqli
 process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
-const { DeviceAccessService, remoteDeviceOrigin, normalizeRemoteDeviceUrl, rewriteRemoteLoopbackReferences, isAllowedRemoteDeviceUrl, isRemoteCertificateError, isRemoteProtocolError } = require('../backend-dist/device-access/device-access.service.js');
+const { DeviceAccessService, remoteDeviceOrigin, remoteDeviceAllowedPorts, normalizeRemoteDeviceUrl, rewriteRemoteLoopbackReferences, isAllowedRemoteDeviceUrl, isRemoteCertificateError, isRemoteProtocolError } = require('../backend-dist/device-access/device-access.service.js');
 const { RdpGatewayService, parseRdcRequest, buildRdcResponse, buildRdcError, authorizeRdpUpgrade } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
@@ -307,6 +307,23 @@ test('browser remote proxy normalizes device loopback URLs without allowing arbi
   assert.ok(rewritten.includes('https://example.com'));
   assert.ok(!rewritten.includes('127.0.0.1'));
   assert.ok(!rewritten.includes('[::1]'));
+});
+
+test('iLO browser sessions allow only the management and documented console ports', () => {
+  const ip = '172.18.168.50';
+  const iloPorts = remoteDeviceAllowedPorts('ilo', 9443);
+  const nvrPorts = remoteDeviceAllowedPorts('device', 8443);
+  assert.deepEqual(iloPorts, [9443, 80, 443, 17990, 17988]);
+  assert.deepEqual(nvrPorts, [8443, 80, 443]);
+
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:17990/console'), ip, 9443, [17990, 17988]), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50:17990/console'), ip, 9443, [17990, 17988]), true);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:17988/media'), ip, 9443, [17990, 17988]), true);
+
+  // NVR and ordinary device sessions must not inherit iLO-only service ports.
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('wss://172.18.168.50:17990/console'), ip, 8443), false);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.50:17988/media'), ip, 8443), false);
+  assert.equal(isAllowedRemoteDeviceUrl(new URL('https://172.18.168.51:17990/console'), ip, 9443, [17990, 17988]), false);
 });
 
 test('in-app remote session proxies NVR requests through the configured device address', async () => {

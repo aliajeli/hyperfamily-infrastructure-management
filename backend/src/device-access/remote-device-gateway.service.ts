@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { DatabaseService } from '../database/database.service';
-import { isAllowedRemoteDeviceUrl, normalizeRemoteDeviceUrl, remoteDeviceOrigin } from './device-access.service';
+import { isAllowedRemoteDeviceUrl, normalizeRemoteDeviceUrl, remoteDeviceAllowedPorts, remoteDeviceOrigin } from './device-access.service';
 
 const REMOTE_SOCKET_PATH = '/api/v1/device-access/remote/socket';
 const MAX_REMOTE_WS_MESSAGE = 8 * 1024 * 1024;
@@ -13,6 +13,7 @@ const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 
 type RemoteSessionRow = {
   id:string;
+  target_type:'ilo'|'device';
   upstream_ip:string;
   upstream_port:number;
   upstream_secure:number;
@@ -62,7 +63,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
     if(!token||token.length<32||token.length>256)return undefined;
     const tokenHash=createHash('sha256').update(token).digest('hex');
     return this.db.connection.prepare(`
-      SELECT id,upstream_ip,upstream_port,upstream_secure,allow_invalid_tls,cookies_json,expires_at
+      SELECT id,target_type,upstream_ip,upstream_port,upstream_secure,allow_invalid_tls,cookies_json,expires_at
       FROM device_remote_sessions WHERE token_hash=? AND expires_at>?
     `).get(tokenHash,Math.floor(Date.now()/1000)) as RemoteSessionRow|undefined;
   }
@@ -106,7 +107,8 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
         socket.destroy();
         return;
       }
-      if(!isAllowedRemoteDeviceUrl(target,session.upstream_ip,Number(session.upstream_port))){
+      const additionalPorts=remoteDeviceAllowedPorts(session.target_type,Number(session.upstream_port)).filter(port=>![80,443,Number(session.upstream_port)].includes(port));
+      if(!isAllowedRemoteDeviceUrl(target,session.upstream_ip,Number(session.upstream_port),additionalPorts)){
         socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();
         return;
