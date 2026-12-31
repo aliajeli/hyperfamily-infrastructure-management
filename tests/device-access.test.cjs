@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const vm = require('node:vm');
 const http = require('node:http');
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-device-access-'));
@@ -559,7 +560,7 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
       source:'browser',event:'websocket.error',severity:'error',method:'WEBSOCKET',
       url:'ws://127.0.0.1:33686/system.webconnect?session=SensitiveSessionValue',
       targetUrl:'wss://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket',
-      code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue',
+      code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue https://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket Bearer SensitiveBearerToken',
       details:{readyState:3,closeCode:1006,secret:'must-not-be-stored'}
     });
     const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
@@ -571,9 +572,13 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.ok(!diagnosticText.includes('SensitiveSessionValue'));
     assert.ok(!diagnosticText.includes('SensitiveConsoleTicket'));
     assert.ok(!diagnosticText.includes('SensitiveValue'));
+    assert.ok(!diagnosticText.includes('SensitiveBearerToken'));
     assert.throws(()=>service.remoteDiagnosticReport(session.diagnosticId,'another-user'),/not found/i);
     assert.equal(html.status, 200);
     const htmlBody = html.body.toString('utf8');
+    const injectedScript = htmlBody.match(/<script>([\\s\\S]*?)<\\/script>/);
+    assert.ok(injectedScript, 'the remote page should contain the diagnostics script');
+    assert.doesNotThrow(() => new vm.Script(injectedScript[1]), 'the injected diagnostics script must be valid JavaScript');
     assert.match(htmlBody, /remote\/content\?session=/);
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);

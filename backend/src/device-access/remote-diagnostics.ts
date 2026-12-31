@@ -55,7 +55,7 @@ function safeDetails(value: unknown): Record<string, string | number | boolean |
     'protocol','frameLoaded','httpStatus','reason','host','port','path',
     'phase','documentTitle','domElementCount','bodyTextLength','bodyHtmlLength','scriptCount','linkCount','formCount','imageCount','frameCount','metaRefreshCount',
     'resourceType','initiatorType','tagName','result','durationMs','startTimeMs','responseEndMs','transferSize','encodedBodySize','decodedBodySize',
-    'navigationType','routed','delaySeconds','consoleMethod','argumentCount','readyState','allowInvalidTls'
+    'navigationType','routed','delaySeconds','consoleMethod','argumentCount','readyState','errorName','allowInvalidTls'
   ]);
   const output: Record<string, string | number | boolean | null> = {};
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
