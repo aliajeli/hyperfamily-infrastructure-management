@@ -560,8 +560,8 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
       source:'browser',event:'websocket.error',severity:'error',method:'WEBSOCKET',
       url:'ws://127.0.0.1:33686/system.webconnect?session=SensitiveSessionValue',
       targetUrl:'wss://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket',
-      code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue https://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket Bearer SensitiveBearerToken',
-      details:{readyState:3,closeCode:1006,secret:'must-not-be-stored'}
+      code:'ECONNREFUSED',message:'connect ECONNREFUSED 172.18.168.80:17990 token=SensitiveValue https://172.18.168.80:17990/console?ticket=SensitiveConsoleTicket Bearer SensitiveBearerToken Authorization: Bearer SensitiveAuthorizationToken Cookie: session=SensitiveCookieSession; other=SensitiveCookieValue',
+      details:{readyState:3,closeCode:1006,secret:'must-not-be-stored',path:'https://172.18.168.80/admin?session=SensitivePathSession'}
     });
     const html = await service.proxyRemoteRequest(session.token, '/ui', 'GET', {});
     const diagnosticReport=service.remoteDiagnosticReport(session.diagnosticId,actor);
@@ -573,6 +573,10 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.ok(!diagnosticText.includes('SensitiveConsoleTicket'));
     assert.ok(!diagnosticText.includes('SensitiveValue'));
     assert.ok(!diagnosticText.includes('SensitiveBearerToken'));
+    assert.ok(!diagnosticText.includes('SensitiveAuthorizationToken'));
+    assert.ok(!diagnosticText.includes('SensitiveCookieSession'));
+    assert.ok(!diagnosticText.includes('SensitiveCookieValue'));
+    assert.ok(!diagnosticText.includes('SensitivePathSession'));
     assert.throws(()=>service.remoteDiagnosticReport(session.diagnosticId,'another-user'),/not found/i);
     assert.equal(html.status, 200);
     const htmlBody = html.body.toString('utf8');

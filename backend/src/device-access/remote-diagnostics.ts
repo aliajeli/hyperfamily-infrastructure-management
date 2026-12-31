@@ -18,7 +18,9 @@ function shortText(value: unknown, max = 300): string {
   if (typeof value !== 'string') return '';
   return value
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\b(password|passwd|token|session|ticket|sid|jwt|secret|authorization|cookie|api[_-]?key)\b\s*([=:])\s*[^&\s;,]+/gi, '$1$2[REDACTED]')
+    .replace(/\b(authorization)\b\s*([=:])\s*(?:bearer|basic)\s+[^\s;,]+/gi, '$1$2[REDACTED]')
+    .replace(/\b(cookie|set-cookie)\b\s*([=:])\s*[^; \t]+(?:[ \t]*;[ \t]*[^; \t]+)*/gi, '$1$2[REDACTED]')
+    .replace(/\b(password|passwd|passphrase|pwd|pass|token|access[_-]?token|refresh[_-]?token|session(?:[_-]?id)?|ticket|sid|jwt|secret|authorization|cookie|set-cookie|api[_-]?key)\b\s*([=:])\s*[^&\s;,]+/gi, '$1$2[REDACTED]')
     .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
     .replace(/\b(https?:\/\/[^\s"'<>]+)[?#][^\s"'<>]*/gi, '$1')
     .slice(0, max);
@@ -64,7 +66,7 @@ function safeDetails(value: unknown): Record<string, string | number | boolean |
     else if (typeof raw === 'boolean') output[key] = raw;
     else if (raw === null) output[key] = null;
     else if (typeof raw === 'string') {
-      output[key] = key.toLowerCase().includes('url') || key === 'sourceFile'
+      output[key] = key.toLowerCase().includes('url') || key === 'sourceFile' || key === 'path'
         ? safeUrl(raw).value
         : shortText(raw, 180);
     }
