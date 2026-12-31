@@ -48,6 +48,35 @@ export function remoteDeviceOrigin(secure: boolean, ip: string, port: number) {
   return `${scheme}://${ip}${port === defaultPort ? '' : ':' + port}`;
 }
 
+function isRemoteLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true;
+  const octets = host.split('.');
+  return octets.length === 4 && octets[0] === '127' &&
+    octets.every(octet => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+}
+
+/**
+ * Management firmware sometimes emits loopback URLs because it assumes the
+ * browser is running on the device itself. In a proxied session, those URLs
+ * must point back to the registered device, never the operator workstation.
+ */
+export function normalizeRemoteDeviceUrl(url: URL, deviceIp: string): URL {
+  if (!isIPv4(deviceIp) || !isRemoteLoopbackHost(url.hostname)) return url;
+  const normalized = new URL(url.href);
+  normalized.hostname = deviceIp;
+  return normalized;
+}
+
+/** Rewrites literal loopback origins in textual firmware assets (JS/JSON/XML/CSS/HTML). */
+export function rewriteRemoteLoopbackReferences(content: string, deviceIp: string): string {
+  if (!isIPv4(deviceIp)) return content;
+  return content.replace(
+    /((?:https?|wss?):\\?\/\\?\/|\\?\/\\?\/)(localhost\.?|127(?:\.\d{1,3}){3}|\[?::1\]?)(?=[:/\\?#"'<>\\s]|$)/gi,
+    (match, prefix: string, hostname: string) => isRemoteLoopbackHost(hostname) ? prefix + deviceIp : match,
+  );
+}
+
 @Injectable()
 export class DeviceAccessService {
   constructor(private readonly db: DatabaseService, private readonly rdpGateway: RdpGatewayService) {}
@@ -552,7 +581,7 @@ export class DeviceAccessService {
     const base=remoteDeviceOrigin(secure,session.upstream_ip,Number(session.upstream_port));
     let upstreamUrl: URL;
     try {
-      upstreamUrl = new URL(requestedPath,base+'/');
+      upstreamUrl = normalizeRemoteDeviceUrl(new URL(requestedPath,base+'/'),String(session.upstream_ip));
     } catch {
       throw new BadRequestException('The remote resource URL is invalid.');
     }
@@ -707,7 +736,7 @@ export class DeviceAccessService {
 
     const location=upstream.headers.location;
     if(location){
-      const next=new URL(String(location),upstreamUrl);
+      const next=normalizeRemoteDeviceUrl(new URL(String(location),upstreamUrl),String(session.upstream_ip));
       if(isAllowedRemoteDeviceUrl(next,String(session.upstream_ip),Number(session.upstream_port))){
         resultHeaders.location=this.remoteProxyUrl(next.href,token);
       } else {
@@ -716,6 +745,10 @@ export class DeviceAccessService {
     }
 
     let responseBody=upstream.body;
+    const textualResponse=/^text\//i.test(contentType)||/(?:javascript|ecmascript|json|xml|svg\+xml|manifest)/i.test(contentType);
+    if(textualResponse){
+      responseBody=Buffer.from(rewriteRemoteLoopbackReferences(responseBody.toString('utf8'),String(session.upstream_ip)),'utf8');
+    }
     if(contentType.toLowerCase().includes('text/html')){
       let html=responseBody.toString('utf8');
       html=html.replace(/<base\b[^>]*>/gi,'');
@@ -723,7 +756,7 @@ export class DeviceAccessService {
         const raw=value.trim();
         if(!raw||raw.startsWith('#')||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw))return value;
         try{
-          const resolved=new URL(raw,upstreamUrl);
+          const resolved=normalizeRemoteDeviceUrl(new URL(raw,upstreamUrl),String(session.upstream_ip));
           if(!isAllowedRemoteDeviceUrl(resolved,String(session.upstream_ip),Number(session.upstream_port)))return value;
           return this.remoteProxyUrl(resolved.href,token);
         }catch{return value;}
@@ -745,7 +778,8 @@ export class DeviceAccessService {
         const c=${loginConfig};
         const proxy='/api/v1/device-access/remote/content?session='+encodeURIComponent(c.token)+'&path=';
         const wsProxy='/api/v1/device-access/remote/socket?session='+encodeURIComponent(c.token)+'&path=';
-        const isAllowed=u=>u.hostname===c.ip&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)));
+        const isLoopbackHost=hostname=>{const h=String(hostname).toLowerCase().replace(/^\[/,'').replace(/\]$/,'').replace(/\.$/,'');return h==='localhost'||h.endsWith('.localhost')||h==='::1'||/^127(?:\.\d{1,3}){3}$/.test(h)};
+        const isAllowed=u=>{if(isLoopbackHost(u.hostname))u.hostname=c.ip;return u.hostname===c.ip&&!u.username&&!u.password&&['http:','https:','ws:','wss:'].includes(u.protocol)&&c.ports.includes(Number(u.port||(u.protocol==='https:'||u.protocol==='wss:'?443:80)))};
         const route=v=>{try{if(typeof v!=='string'||!v||/^(data:|blob:|javascript:|mailto:|tel:)/i.test(v))return v;const u=new URL(v,c.base+c.path);if(!isAllowed(u)||!['http:','https:'].includes(u.protocol))return v;return proxy+encodeURIComponent(u.href)}catch(e){return v}};
         const routeSocket=v=>{try{const u=new URL(String(v),c.base+c.path);if(!isAllowed(u))return v;u.protocol=u.protocol==='https:'||u.protocol==='wss:'?'wss:':'ws:';const p=new URL(wsProxy,location.href);p.protocol=location.protocol==='https:'?'wss:':'ws:';p.searchParams.set('path',u.href);return p.href}catch(e){return v}};
         try{
@@ -760,6 +794,8 @@ export class DeviceAccessService {
           window.WebSocket=RoutedWebSocket;
           const nativeOpen=window.open.bind(window);
           window.open=(u,target,features)=>{const routed=route(String(u));if(routed!==String(u)){window.location.href=routed;return null}return nativeOpen(u,target,features)};
+          document.addEventListener('click',event=>{const target=event.target;const anchor=target instanceof Element?target.closest('a[href]'):null;if(!anchor)return;const current=anchor.href;const routed=route(current);if(routed!==current){event.preventDefault();event.stopImmediatePropagation();window.location.href=routed}},true);
+          document.addEventListener('submit',event=>{const form=event.target;if(form instanceof HTMLFormElement){const current=form.action;const routed=route(current);if(routed!==current)form.action=routed}},true);
           const nativeSetAttribute=Element.prototype.setAttribute;
           Element.prototype.setAttribute=function(name,value){const key=String(name).toLowerCase();if(['href','src','action','poster','data-src','data-href'].includes(key))return nativeSetAttribute.call(this,name,route(String(value)));return nativeSetAttribute.call(this,name,value)};
           const memoryStorage=()=>{const values=new Map();return {get length(){return values.size},key:i=>Array.from(values.keys())[i]??null,getItem:k=>values.has(String(k))?values.get(String(k)):null,setItem:(k,v)=>values.set(String(k),String(v)),removeItem:k=>values.delete(String(k)),clear:()=>values.clear()}};

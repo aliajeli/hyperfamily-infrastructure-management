@@ -12,7 +12,7 @@ process.env.HYPERFAMILY_DATABASE_PATH = path.join(directory, 'device-access.sqli
 process.env.HYPERFAMILY_MIGRATIONS_DIR = path.join(__dirname, '..', 'backend', 'db', 'migrations');
 
 const { DatabaseService } = require('../backend-dist/database/database.service.js');
-const { DeviceAccessService, remoteDeviceOrigin, isAllowedRemoteDeviceUrl, isRemoteCertificateError, isRemoteProtocolError } = require('../backend-dist/device-access/device-access.service.js');
+const { DeviceAccessService, remoteDeviceOrigin, normalizeRemoteDeviceUrl, rewriteRemoteLoopbackReferences, isAllowedRemoteDeviceUrl, isRemoteCertificateError, isRemoteProtocolError } = require('../backend-dist/device-access/device-access.service.js');
 const { RdpGatewayService, parseRdcRequest, buildRdcResponse, buildRdcError, authorizeRdpUpgrade } = require('../backend-dist/device-access/rdp-gateway.service.js');
 
 let db;
@@ -285,6 +285,30 @@ test('remote origin normalization omits standard HTTP and HTTPS ports', () => {
   assert.equal(remoteDeviceOrigin(true, '172.18.168.30', 8443), 'https://172.18.168.30:8443');
 });
 
+test('browser remote proxy normalizes device loopback URLs without allowing arbitrary hosts', () => {
+  const deviceIp = '172.18.168.50';
+  for (const source of [
+    'http://127.0.0.1/login',
+    'https://127.12.34.56:443/ui',
+    'https://localhost:8443/redfish',
+    'wss://[::1]:443/socket',
+  ]) {
+    const normalized = normalizeRemoteDeviceUrl(new URL(source), deviceIp);
+    assert.equal(normalized.hostname, deviceIp, source);
+    assert.equal(isAllowedRemoteDeviceUrl(normalized, deviceIp, 8443), true, source);
+  }
+  const external = normalizeRemoteDeviceUrl(new URL('https://example.com/private'), deviceIp);
+  assert.equal(external.hostname, 'example.com');
+
+  const source = 'const api = "https://127.0.0.1/api"; const socket = "wss://[::1]:443/socket"; const external = "https://example.com";';
+  const rewritten = rewriteRemoteLoopbackReferences(source, deviceIp);
+  assert.ok(rewritten.includes('https://172.18.168.50/api'));
+  assert.ok(rewritten.includes('wss://172.18.168.50:443/socket'));
+  assert.ok(rewritten.includes('https://example.com'));
+  assert.ok(!rewritten.includes('127.0.0.1'));
+  assert.ok(!rewritten.includes('[::1]'));
+});
+
 test('in-app remote session proxies NVR requests through the configured device address', async () => {
   const server = http.createServer((request, response) => {
     response.writeHead(200, { 'content-type': 'text/plain' });
@@ -425,18 +449,23 @@ test('RDP tickets are single-use and bound to the signed-in user and fixed targe
 
 test('remote web proxy keeps same-device IP links inside HyperFamily and injects browser compatibility bridges', async () => {
   const page = `<!doctype html><html><head><title>Mock NVR</title></head><body>
-    <a id="login" target="_blank" href="http://127.0.0.1/login">Sign in</a>
+    <a id="login" target="_blank" href="http://127.0.0.2/login">Sign in</a>
     <img src="/assets/logo.png">
-    <script>window.remoteAsset = "http://127.0.0.1:19080/assets/app.js";</script>
+    <script>window.remoteAsset = "https://localhost/assets/app.js";</script>
   </body></html>`;
   const server = http.createServer((request, response) => {
+    if (request.url === '/assets/app.js') {
+      response.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      response.end('window.remoteAsset = "http://127.0.0.2/api"; window.remoteSocket = "wss://localhost/socket";');
+      return;
+    }
     if (request.url === '/redirect') {
-      response.writeHead(302, { location: 'https://127.0.0.1/login' });
+      response.writeHead(302, { location: 'https://127.0.0.2/login' });
       response.end();
       return;
     }
     if (request.url === '/external-redirect') {
-      response.writeHead(302, { location: 'http://127.0.0.2/private' });
+      response.writeHead(302, { location: 'http://192.0.2.10/private' });
       response.end();
       return;
     }
@@ -469,7 +498,16 @@ test('remote web proxy keeps same-device IP links inside HyperFamily and injects
     assert.match(htmlBody, /remote\/socket\?session=/);
     assert.match(htmlBody, /RoutedWebSocket/);
     assert.match(htmlBody, /localStorage/);
-    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.1\/login"/);
+    assert.doesNotMatch(htmlBody, /href="http:\/\/127\.0\.0\.2\/login"/);
+    assert.doesNotMatch(htmlBody, /https:\/\/localhost\/assets\/app\.js/);
+
+    const script = await service.proxyRemoteRequest(session.token, '/assets/app.js', 'GET', {});
+    const scriptBody = script.body.toString('utf8');
+    assert.equal(script.status, 200);
+    assert.ok(scriptBody.includes('http://127.0.0.1/api'));
+    assert.ok(scriptBody.includes('wss://127.0.0.1/socket'));
+    assert.ok(!scriptBody.includes('127.0.0.2'));
+    assert.ok(!scriptBody.includes('localhost'));
 
     const redirect = await service.proxyRemoteRequest(session.token, '/redirect', 'GET', {});
     assert.equal(redirect.status, 302);

@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { DatabaseService } from '../database/database.service';
-import { isAllowedRemoteDeviceUrl, remoteDeviceOrigin } from './device-access.service';
+import { isAllowedRemoteDeviceUrl, normalizeRemoteDeviceUrl, remoteDeviceOrigin } from './device-access.service';
 
 const REMOTE_SOCKET_PATH = '/api/v1/device-access/remote/socket';
 const MAX_REMOTE_WS_MESSAGE = 8 * 1024 * 1024;
@@ -100,7 +100,7 @@ export class RemoteDeviceGatewayService implements OnModuleDestroy {
       const base=remoteDeviceOrigin(Boolean(session.upstream_secure),session.upstream_ip,Number(session.upstream_port));
       let target:URL;
       try {
-        target=new URL(rawPath,base+'/');
+        target=normalizeRemoteDeviceUrl(new URL(rawPath,base+'/'),session.upstream_ip);
       } catch {
         socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();
