@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconBroadcast, IconCircleDot, IconDeviceDesktop, IconKey, IconLayoutDashboard, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX } from '@tabler/icons-react';
+import { IconBroadcast, IconCircleDot, IconDeviceDesktop, IconKey, IconLayoutDashboard, IconMaximize, IconMinimize, IconPlus, IconRefresh, IconShieldCheck, IconWifi, IconX } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -224,6 +224,7 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const [settings, setSettings] = useState({ launcherReady: false, teamviewerConfigured: false });
   const [tabs, setTabs] = useState<RemoteTab[]>([]);
   const [activeKey, setActiveKey] = useState('workspace');
+  const [browserFullscreen, setBrowserFullscreen] = useState(false);
   const [loading, setLoading] = useState(true);
   const tabsRef = useRef<RemoteTab[]>([]);
   const localDiagnosticEventsRef = useRef<Map<string, BufferedRemoteDiagnostic[]>>(new Map());
@@ -231,6 +232,15 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
   const [error, setError] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const initialTargetOpened = useRef(false);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const element = document.fullscreenElement;
+      setBrowserFullscreen(Boolean(element instanceof HTMLElement && element.classList.contains('remote-browser-session')));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -601,24 +611,61 @@ export function RemoteDesktopView({ targetType, targetId }: { targetType?: Targe
           {isBrowserTarget(tab.row) ? (
             <>
             {tab.row.device_type === 'nvr' && <div className="rounded-lg border border-info/20 bg-info/5 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">Hikvision live view uses device WebSocket ports 7681/7682 when plug-in-free streaming is supported. The optional LocalServiceComponents helper runs on the browser workstation and uses its own 127.0.0.1 ports; HyperFamily keeps those local addresses unchanged.</div>}
-            <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <CardHeader className="shrink-0">
-                <div className="flex min-w-0 items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle><div className="flex shrink-0 items-center gap-1">{tab.diagnosticId && <Button size="sm" variant="outline" onClick={() => void exportDiagnostics(tab)}>Export diagnostics</Button>}{tab.frameUrl && <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>}</div></div>
-              </CardHeader>
-              <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2">
-
-                {!tab.frameUrl ? (
+            {!tab.frameUrl ? (
+              <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <CardHeader className="shrink-0">
+                  <div className="flex min-w-0 items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><IconShieldCheck className="size-4 text-success" /> Embedded management session</CardTitle><div className="flex shrink-0 items-center gap-1">{tab.diagnosticId && <Button size="sm" variant="outline" onClick={() => void exportDiagnostics(tab)}>Export diagnostics</Button>}</div></div>
+                </CardHeader>
+                <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden pt-2">
                   <div className="grid min-h-0 flex-1 place-items-center rounded-lg border border-dashed border-border bg-secondary/10 p-8 text-center">
                     <div className="max-w-md"><div className="mx-auto grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary"><IconBroadcast className="size-7" /></div><p className="mt-3 text-sm font-semibold">{tab.busy ? 'Connecting to device…' : 'Management session is ready'}</p><p className="mt-1 text-xs leading-relaxed text-muted-foreground">Start or retry the embedded session. The connection is restricted to this registered device and expires after 20 minutes.</p><Button className="mt-4" size="sm" onClick={() => void connectTab(tab)} disabled={tab.busy || !tab.row.management_ip || !tab.row.credential_id}><IconWifi className="size-3.5" />{tab.busy ? 'Connecting…' : 'Connect inside HyperFamily'}</Button></div>
                   </div>
-                ) : (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-background">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 py-2"><div className="flex items-center gap-2 text-[10px] text-muted-foreground"><span className="size-2 rounded-full bg-success" /><span>Embedded management session</span>{tab.expiresAt && <span>· Expires {new Date(tab.expiresAt).toLocaleTimeString()}</span>}</div><Badge variant="success">Inside app</Badge></div>
-                    <iframe key={tab.frameUrl} data-hf-remote-diagnostic={tab.diagnosticId} title={tab.row.name + ' management interface'} src={tab.frameUrl} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" onLoad={() => { updateTab(tab.key, { frameLoading: false }); if(tab.diagnosticId) void recordRemoteDiagnostic(tab.diagnosticId,{source:'ui',event:'iframe.loaded',severity:'info',method:'GET',url:tab.frameUrl,details:{frameLoaded:true}}); }} className="min-h-0 w-full flex-1 border-0 bg-white" />
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="remote-browser-session flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-background">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-2 text-[10px] text-muted-foreground"><span className="size-2 shrink-0 rounded-full bg-success" /><span className="truncate">{tab.row.name} · Embedded management session</span>{tab.expiresAt && <span className="shrink-0">· Expires {new Date(tab.expiresAt).toLocaleTimeString()}</span>}</div>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    {tab.diagnosticId && <Button size="sm" variant="outline" onClick={() => void exportDiagnostics(tab)}>Export diagnostics</Button>}
+                    <Button size="sm" variant="outline" onClick={() => updateTab(tab.key, { frameUrl: '', frameLoading: false, expiresAt: '', notice: 'Remote view closed.' })}>Close session</Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-pressed={browserFullscreen}
+                      onClick={async (event) => {
+                        const surface = event.currentTarget.closest<HTMLDivElement>('.remote-browser-session');
+                        if (!surface) return;
+                        try {
+                          if (document.fullscreenElement === surface) await document.exitFullscreen();
+                          else await surface.requestFullscreen();
+                        } catch (cause) {
+                          updateTab(tab.key, { error: cause instanceof Error ? 'Fullscreen could not be enabled: ' + cause.message : 'Fullscreen is not available in this browser.' });
+                        }
+                      }}
+                    >
+                      {browserFullscreen ? <IconMinimize className="size-3.5" /> : <IconMaximize className="size-3.5" />}
+                      {browserFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                    </Button>
                   </div>
-                )}
-              </CardContent>
-            </Card>
+                </div>
+                <iframe
+                  key={tab.frameUrl}
+                  data-hf-remote-diagnostic={tab.diagnosticId}
+                  title={tab.row.name + ' management interface'}
+                  src={tab.frameUrl}
+                  sandbox="allow-scripts allow-forms allow-downloads"
+                  referrerPolicy="no-referrer"
+                  allow="fullscreen"
+                  allowFullScreen
+                  onLoad={() => {
+                    updateTab(tab.key, { frameLoading: false });
+                    if (tab.diagnosticId) void recordRemoteDiagnostic(tab.diagnosticId, { source: 'ui', event: 'iframe.loaded', severity: 'info', method: 'GET', url: tab.frameUrl, details: { frameLoaded: true } });
+                  }}
+                  className="remote-browser-frame block h-full min-h-0 w-full flex-1 border-0 bg-white"
+                />
+              </div>
+            )}
             </>
           ) : (
             <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
